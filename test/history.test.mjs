@@ -70,10 +70,16 @@ test("the board view carries each account's ledger, not its raw grants", t => {
   writeJSON(join(dir, "config.json"), { ...defaults, spread: 0, magpieDir: join(dir, "magpie") });
   const runner = new Runner(dir);
   runner.state.jobs.unshift({ id: "j", actions: ["travel"], accounts: ["cn:a"], status: "succeeded", logs: [log("2026-11-07T21:01:10", "猫猫归来：已领取 10 积分")] });
-  runner.board = { at: Date.now(), accounts: [{ id: "cn:a", key: "workbuddy#a", name: "a", realm: "cn", errors: {}, usage: { credit: 3 }, balance: { balance: 10, size: 10, packages: [], grants: [{ at: Date.now() - 60_000, credit: 10, name: "国内运营裂变包", left: 10 }] } }] };
-  const [row] = runner.boardView().accounts;
+  const account = { id: "cn:a", key: "workbuddy#a", name: "示例个人账号", realm: "cn", errors: {}, usage: { credit: 3 }, balance: { balance: 10, size: 10, packages: [], grants: [{ at: Date.now() - 60_000, credit: 10, name: "国内运营裂变包", left: 10 }] } };
+  const enterprise = { ...account, id: "cn:enterprise", key: "workbuddy#enterprise", name: "示例企业账号", enterprise: true,
+    balance: { ...account.balance, balance: 600, size: 800, grants: [{ at: Date.now(), name: "积分包", credit: 30, grantReason: "Buddy 加油站签到" }] } };
+  runner.board = { at: Date.now(), accounts: [account, enterprise] };
+  const [row, team] = runner.boardView().accounts;
   assert.equal(row.balance.grants, undefined);
   assert.deepEqual([row.ledger.gained, row.ledger.used, row.ledger.entries.length], [10, 3, 1]);
+  assert.equal(team.balance.grants, undefined);
+  assert.equal(team.balance.balance, 600, "the allowance is still shown separately");
+  assert.equal(team.ledger, undefined, "even an enterprise grant with a known reason never feeds personal receipts");
 });
 
 // WorkBuddy AI gives its daily activity reward as a reasonless Bonus Pack of 30 or 50.
@@ -91,6 +97,63 @@ test("a WorkBuddy AI Bonus Pack of 30 or 50 is its daily activity reward; elsewh
   balance.grants[0].grantReason = "活动发放";
   assert.deepEqual(ledger(balance, null, [], 0, now, 7, "intl").entries.map(e => [e.source, e.activityReward]),
     [["活动发放", true], ["每日活跃奖励", undefined], ["来源未确认", undefined]]);
+});
+
+test("international Bonus Pack sources do not override known categories or guess unknown rewards", () => {
+  const now = at("2026-11-28T22:00:00"), made = at("2026-11-28T02:45:00");
+  const cases = [
+    [undefined, "每日活跃奖励", "active", undefined],
+    ["活动发放", "活动发放", "campaign", true],
+    ["官方活动发放", "官方活动发放", "campaign", undefined],
+    ["成长抽奖", "成长抽奖", "other", undefined],
+    ["未知礼包", "未知礼包", "other", undefined],
+    ["Campaign gift", "Campaign gift", "active", true],
+    ["每日活跃奖励", "每日活跃奖励", "active", undefined]
+  ];
+  for (const [reason, source, module, flag] of cases) {
+    const balance = summarize([{ PackageName: "Bonus Pack", CapacitySize: 30, CapacityRemain: 24, CreateTime: made,
+      ...(reason && { AccountAttributes: [{ Key: "grantReason", Value: reason }] }) }], now);
+    const got = ledger(balance, { credit: 6 }, [], null, now, 7, "intl");
+    assert.deepEqual(got.earned, { day: "2026-11-28", total: 30, modules: { [module]: 30 } }, reason || "no reason");
+    assert.deepEqual([got.entries[0].source, got.entries[0].activityReward], [source, flag], reason || "no reason");
+    assert.deepEqual([got.gained, got.used, got.sources, balance.balance], [30, 6, [[source, 30]], 24]);
+  }
+
+  const grant = { at: made, credit: 30, name: "Bonus Pack", left: 30 };
+  const draw = [log("2026-11-28T02:45:30", "成长抽奖 1/1：30 积分", "intl:a")];
+  for (const reason of [undefined, "Campaign gift"]) {
+    const got = ledger({ grants: [{ ...grant, grantReason: reason }] }, {}, draw, null, now, 7, "intl");
+    assert.equal(got.entries[0].source, reason || "成长抽奖");
+    assert.equal(got.entries[0].activityReward, undefined, "a matching draw log rules out inferring a daily reward");
+    assert.deepEqual(got.earned.modules, { other: 30 });
+  }
+});
+
+test("China categorizes Buddy check-ins and only refines broad growth-plan grants with a matching log", () => {
+  const now = at("2026-11-28T22:00:00");
+  const packageRow = (time, credit, reason) => ({ PackageName: "示例积分包", CreateTime: at(time),
+    CapacitySize: credit, CapacityRemain: credit, AccountAttributes: [{ Key: "grantReason", Value: reason }] });
+  const balance = summarize([
+    packageRow("2026-11-28T00:05:00", 100, "Buddy 加油站签到"),
+    packageRow("2026-11-28T12:00:00", 7, "成长计划奖励"),
+    packageRow("2026-11-28T13:00:00", 50, "成长计划奖励"),
+    packageRow("2026-11-28T14:00:00", 30, "成长计划奖励"),
+    packageRow("2026-11-28T15:00:00", 10, "官方活动发放")
+  ], now);
+  const logs = [
+    log("2026-11-28T00:05:15", "体验「资料库」：已领奖，100 积分 / 5 能量"),
+    log("2026-11-28T12:01:00", "猫猫归来：已领取 7 积分"),
+    log("2026-11-28T13:01:00", "体验「资料库」：已领奖，50 积分 / 5 能量"),
+    log("2026-11-28T14:00:00", "猫猫归来：已领取 9 积分"),
+    log("2026-11-28T15:00:00", "猫猫归来：已领取 10 积分")
+  ];
+  const got = ledger(balance, { credit: 2 }, logs, null, now);
+  assert.deepEqual(got.earned, { day: "2026-11-28", total: 197,
+    modules: { campaign: 10, other: 30, growth: 50, travel: 7, checkin: 100 } });
+  assert.deepEqual(got.sources, [["Buddy 加油站签到", 100], ["成长计划奖励", 87], ["官方活动发放", 10]],
+    "retain upstream names in the ledger even when a log refines its dashboard category");
+  assert.deepEqual([got.gained, got.used, balance.balance], [197, 2, 197]);
+  assert.ok(got.entries.every(entry => !entry.activityReward));
 });
 
 // 获得 and 用掉 sit side by side, so both cover the same seven calendar days.

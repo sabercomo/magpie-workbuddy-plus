@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { setImmediate } from "node:timers/promises";
 import { defaults, version } from "../storage.mjs";
+import { ledger } from "../history.mjs";
 
 test("Magpie's installed row and sidebar share the bundled Plus icon", () => {
   const { magpie } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -396,6 +397,16 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   assert.match(heads[0], /^国内版 120 个人积分 · 1 个账号 1 个企业账号 · 额度单独列示 今日 0\/1 完成 · 成长 1\/3 · 近 7 天 \d+/);
   assert.match(heads[1], /^国际版 移到上面 0 个人积分 · 1 个账号 每日奖励 今日到账 \+30 · 近 7 天/);
   assert.doesNotMatch(heads[1], /成长|猫猫/);
+  const receiptsStatus = structuredClone(board), rewardNow = Date.now();
+  const intlReceipt = receiptsStatus.accounts.find(a => a.realm === "intl");
+  const received = reason => {
+    intlReceipt.ledger = ledger({ grants: [{ at: rewardNow, credit: 30, name: "Bonus Pack", left: 30, grantReason: reason }] }, {}, [], null, rewardNow, 7, "intl");
+    context.WBBoard.render(nodes.get("board"), receiptsStatus, rewardNow);
+    return text(all(nodes.get("board"), "wb-group-head")[1]);
+  };
+  assert.match(received("Campaign gift"), /每日奖励 今日到账 \+30/, "the status still reads the compatibility marker");
+  assert.match(received("成长抽奖"), /每日奖励 今日未到账/, "a 30-credit draw must not imply the daily activity reward");
+  context.WBBoard.render(nodes.get("board"), board);
   const listNames = () => all(nodes.get("board"), "wb-who").map(w => text(w).trim().split(/\s+/)[0]);
   assert.deepEqual(listNames(), ["国内测试", "企业号", "海外号"]);
   button(nodes.get("board"), "移到上面").onclick();

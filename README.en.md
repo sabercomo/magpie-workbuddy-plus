@@ -202,7 +202,7 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 | Web conversation | Defaults to 10:31, once a day. Creates a chat via workbuddy.ai, asks for a one-word reply, waits for completion and ends the chat. WorkBuddy normally lists two usage requests. |
 | Models and credits | Picks an available free model first. Hy3 was measured as free during its offer. With no usable free model it falls back to DeepSeek-V4.1-Flash (about 0.6 credits). You can choose a model in Settings. Only an explicit model quota refusal during conversation creation triggers a fallback. An account error, a full session list, or a failure after creation does not start a second conversation. |
 | Turn off web chats | Disable the daily web conversation in Settings or clear its slot. No activity reward is earned through the automated chat, but the streak continues. |
-| Reward arrival | Observed the following morning at 02:00–07:00 Beijing time. The board shows today's amount or that it hasn't arrived; credit history labels it a daily activity reward. |
+| Reward arrival | Observed the following morning at 02:00–07:00 Beijing time. The board shows the amount received today or that it has not arrived; the ledger preserves any upstream reason. Without a matching log, a 30- or 50-credit WorkBuddy AI Bonus Pack is inferred to be a daily activity reward only when its reason is missing or one of the two generic labels 「活动发放」 / `Campaign gift`. The summary gives a recognized category priority. |
 | Limits | Growth levels count real client use only; the plugin does not simulate them or list them on the board or in alerts. No Buddy travel is requested, tracked or displayed; rings show activity and growth only. |
 
 **Failures, sleep and restart**
@@ -223,7 +223,7 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 | Enterprise allowances | Separate from personal credits. Shows monthly team allowance, usage, reset time and daily team totals. Requests from this account are folded separately. |
 | Credit history | Seven days of grants, with time, amount, source, credit left and expiry, plus totals by source and spending. Same-name grants expire separately; each 「国内运营裂变包」 grant has its own 20 days. |
 | Today's receipts | China and international receipts are tracked separately by the Beijing calendar day of the grant, excluding enterprise allowances. One personal account uses a compact strip. With multiple personal accounts in a version, select a source to see what each account received from it, or click anywhere in the header row to expand or collapse it. Collapsing shows only the total and clears its source filter. Unattributed receipts go under Other; unread accounts are not counted as zero. |
-| Credit sources | Uses the grant reason first, then matching run history or Magpie check-in. Unmatched items are marked “source unconfirmed”; reason coverage needs live-account verification. |
+| Credit sources | The ledger preserves the upstream grant reason. If it is missing, the dashboard first matches a nearby run or Magpie check-in for the same account and amount, then tries the WorkBuddy AI daily-activity heuristic. With no evidence it shows “source unconfirmed.” The summary counts Buddy Station check-ins under Daily Check-in and only classifies broad growth-program grants as Growth Tasks or Buddy Travel when the corresponding log matches; otherwise they stay under Other. Other grant reasons need live-account verification. |
 | Charges | Up to 50 charged requests in the last seven days, with time, cost to two decimal places, model and client. Shows 10 initially; choose Show more for the rest. |
 | Request totals | Shows charged and free counts; earlier requests count only in totals. |
 | Growth and campaigns | Open the task count to see energy, Buddies, streak tiers and unfinished tasks. Campaigns show progress and claim state. Manual items such as invitations appear in Tasks only. |
@@ -536,6 +536,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a suffix such as `#v0.4.0`, remove it with `magpie plugin rm` and add the unpinned address. Set plugin options such as the port again. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.12 changes**
+
+- Correct the Today’s Receipts categories: count Buddy Station check-ins separately, and split growth-program grants only when their logs match. WorkBuddy AI no longer counts a draw or an explicitly unknown Bonus Pack reason as a daily activity reward. Receipt totals are unchanged.
 
 **v0.8.11 changes**
 
