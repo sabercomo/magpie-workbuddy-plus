@@ -222,7 +222,7 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 | Updates and balances | Read-only, refreshed every three minutes. China accounts signed in or out in Magpie appear within half a minute. Personal totals are separate by version, to two decimal places. |
 | Enterprise allowances | Separate from personal credits. Shows monthly team allowance, usage, reset time and daily team totals. Requests from this account are folded separately. |
 | Credit history | Seven days of grants, with time, amount, source, credit left and expiry, plus totals by source and spending. Same-name grants expire separately; each 「国内运营裂变包」 grant has its own 20 days. |
-| Today's receipts | China and international receipts are tracked separately by the Beijing calendar day of the grant, excluding enterprise allowances. One personal account uses a compact strip. With multiple personal accounts in a version, select a source to see what each account received from it, or collapse the card from the top right to show only the total and clear its source filter. Unattributed receipts go under Other; unread accounts are not counted as zero. |
+| Today's receipts | China and international receipts are tracked separately by the Beijing calendar day of the grant, excluding enterprise allowances. One personal account uses a compact strip. With multiple personal accounts in a version, select a source to see what each account received from it, or click anywhere in the header row to expand or collapse it. Collapsing shows only the total and clears its source filter. Unattributed receipts go under Other; unread accounts are not counted as zero. |
 | Credit sources | Uses the grant reason first, then matching run history or Magpie check-in. Unmatched items are marked “source unconfirmed”; reason coverage needs live-account verification. |
 | Charges | Up to 50 charged requests in the last seven days, with time, cost to two decimal places, model and client. Shows 10 initially; choose Show more for the rest. |
 | Request totals | Shows charged and free counts; earlier requests count only in totals. |
@@ -536,6 +536,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a suffix such as `#v0.4.0`, remove it with `magpie plugin rm` and add the unpinned address. Set plugin options such as the port again. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.11 changes**
+
+- Open the repository directly from the GitHub link beside the title. The entire Today’s Receipts header toggles the details for multiple accounts and stays on one line in narrow panels.
 
 **v0.8.10 changes**
 

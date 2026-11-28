@@ -20,6 +20,14 @@ class PageRejection extends Error {} // Validation before a job is created, neve
 const NETWORK_FAILURES = 3, NETWORK_PAUSE_MS = 10 * 60_000;
 const PAGE_REQUEST_MAX_AGE = 10 * 60_000;
 const CAMPAIGN_CLOSED_MAX_AGE = 10 * 60_000;
+const repositoryURL = "https://github.com/sabercomo/magpie-workbuddy-plus";
+
+export function repositoryCommand(platform = process.platform) {
+  if (platform === "darwin") return ["/usr/bin/open", repositoryURL];
+  if (platform === "win32") return ["rundll32.exe", "url.dll,FileProtocolHandler", repositoryURL];
+  return ["xdg-open", repositoryURL];
+}
+
 const actionNames = { all: "全部任务", activity: "连登活跃", tasks: "成长任务", sweep: "补领奖励", task: "单项任务", travel: "猫猫旅行", buddy: "Buddy 盲盒", compensation: "官方补偿", bonus: "连登福利", night: "夜猫子", web: "网页会话", inspect: "状态查询" };
 const logChannel = action => action === "web" ? "chat" : action === "inspect" ? "system" : "task";
 const visibleJob = job => !(job.actions?.length === 1 && job.actions[0] === "keepalive");
@@ -128,6 +136,7 @@ export class Runner {
     this.clientOptions = clientOptions;
     this.hostConfig = hostConfig;
     this.pageFile = pageFile;
+    this.repoRequests = new Map();
     this.board = { at: 0, accounts: [] };
     this.boardStale = true;
     this.state = readJSON(join(dir, "state.json"));
@@ -464,6 +473,27 @@ export class Runner {
     this.state.pageReceipts = [note, ...this.state.pageReceipts].filter((receipt, i) => i < 100 || Date.parse(receipt.at) >= cutoff);
     this.state.pageRequest = note;
   }
+  async openRepository(note) {
+    try {
+      // The browser may open only this bundled URL, not data from the page request.
+      const [file, ...args] = repositoryCommand();
+      await new Promise((resolve, reject) => {
+        const child = this.spawner(file, args, { stdio: "ignore", windowsHide: true, signal: AbortSignal.timeout(3500) });
+        child.once("error", reject);
+        child.once("exit", code => code === 0 ? resolve() : reject(new Error("browser opener failed")));
+      });
+      note.ok = true;
+    } catch { note.error = "无法打开浏览器"; }
+    return this.finishPageRequest(note);
+  }
+  finishPageRequest(note) {
+    if (!note.job) {
+      this.rememberPageReceipt(note);
+      this.save();
+    }
+    this.publish();
+    return note;
+  }
   // Hosts may deliver overlapping generations of saved options.
   pageRequest(request) {
     if (!request?.id) return this.state.pageRequest;
@@ -472,9 +502,15 @@ export class Runner {
       this.publish();
       return previous;
     }
+    if (this.repoRequests.has(id)) return this.repoRequests.get(id);
     const note = { id, action: request.action, at: new Date().toISOString(), ok: false };
     try {
       if (!(Date.now() - Number(request.at) < PAGE_REQUEST_MAX_AGE)) throw new PageRejection("页面请求已过期");
+      if (request.action === "open-github") {
+        const opening = this.openRepository(note).finally(() => this.repoRequests.delete(id));
+        this.repoRequests.set(id, opening);
+        return opening;
+      }
       if (request.action === "refresh") { this.boardStale = true; this.refreshBoard(0, request.accounts).catch(e => console.error(e)); }
       else if (["login", "login-intl"].includes(request.action)) this.login(request.action === "login-intl" ? "intl" : "cn");
       else if (["pause", "resume"].includes(request.action)) this.updateConfig({ enabled: request.action === "resume" });
@@ -500,12 +536,7 @@ export class Runner {
       else note.job = this.submit([request.action], request.accounts, "page", { task: request.task, pageReceipt: note }).id;
       note.ok = true;
     } catch (e) { note.error = e.message; if (e instanceof PageRejection) note.beforeDispatch = true; }
-    if (!note.job) {
-      this.rememberPageReceipt(note);
-      this.save();
-    }
-    this.publish();
-    return note;
+    return this.finishPageRequest(note);
   }
   busy(ids) {
     return this.state.jobs.some(job => ["queued", "running"].includes(job.status) && job.accounts.some(a => ids.includes(a)));

@@ -8,7 +8,7 @@ import { defaults, accounts, calendar, initialize, intlSchedules, legacySchedule
 import { WorkBuddyClient, isRestricted } from "../client.mjs";
 import { dropped } from "../network.mjs";
 import { EventEmitter } from "node:events";
-import { Runner, jobOutcome, magpieBin, shifted } from "../runner.mjs";
+import { Runner, jobOutcome, magpieBin, repositoryCommand, shifted } from "../runner.mjs";
 import { createService, answering } from "../server.mjs";
 import { WorkBuddyPlusPlugin, portOf, handoff } from "../index.mjs";
 import { actions } from "../engine.mjs";
@@ -589,6 +589,60 @@ test("add account runs Magpie's own browser sign-in once and reports how it went
   assert.deepEqual(spawned[3].args, ["plugin", "login", "workbuddy-ai", "1"]);
   assert.equal(abroad.boardView().signin.realm, "intl");
   assert.throws(() => new Runner(p.dir, {}, { spawner, magpie: () => "/fake/magpie" }).login("moon"), /未知的登录版本/);
+});
+
+test("the GitHub sidebar request opens only the fixed repository and is not replayed", { timeout: 5000 }, async t => {
+  const p = fixture(t), launches = [];
+  const spawner = (bin, args, options) => {
+    const child = new EventEmitter();
+    launches.push({ bin, args, options, child });
+    return child;
+  };
+  const runner = new Runner(p.dir, {}, { spawner });
+  const url = "https://github.com/sabercomo/magpie-workbuddy-plus";
+  assert.deepEqual(repositoryCommand("darwin"), ["/usr/bin/open", url]);
+  assert.deepEqual(repositoryCommand("win32"), ["rundll32.exe", "url.dll,FileProtocolHandler", url]);
+  assert.deepEqual(repositoryCommand("linux"), ["xdg-open", url]);
+  const request = { id: "github", action: "open-github", at: Date.now(), url: "https://example.test/not-the-repository" };
+  assert.equal((await runner.pageRequest({ ...request, id: "expired", at: Date.now() - 11 * 60_000 })).ok, false);
+  assert.equal(launches.length, 0);
+  const first = runner.pageRequest(request), duplicate = runner.pageRequest(request);
+  assert.equal(launches.length, 1);
+  assert.equal(launches[0].args.at(-1), "https://github.com/sabercomo/magpie-workbuddy-plus");
+  assert.notEqual(launches[0].options.shell, true);
+  assert.deepEqual(runner.state.jobs, []);
+  launches[0].child.emit("exit", 0);
+  const result = await first;
+  assert.equal(result.ok, true);
+  assert.deepEqual(await duplicate, result);
+  assert.deepEqual(await runner.pageRequest(request), result);
+  assert.equal(launches.length, 1);
+
+  const bad = runner.pageRequest({ ...request, id: "github-opener-error" });
+  launches[1].child.emit("error", new Error("internal process error"));
+  const rejected = await bad;
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.error, /无法打开浏览器/);
+  assert.doesNotMatch(JSON.stringify(rejected), /internal process error|example\.test/);
+
+  const { server } = createService({ runner });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api/page`;
+  const send = (id, headers) => fetch(base, {
+    method: "POST", headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify({ ...request, id })
+  });
+  const local = { "X-WorkBuddy-Plus": "1" };
+  assert.equal((await send("cross-site", { ...local, Origin: "https://example.test" })).status, 403);
+  assert.equal((await send("no-header", {})).status, 403);
+  assert.equal(launches.length, 2);
+  const response = send("via-http", local);
+  for (let tries = 0; launches.length === 2 && tries < 100; tries++) await delay(5);
+  assert.equal(launches.length, 3);
+  launches[2].child.emit("exit", 0);
+  assert.equal((await (await response).json()).ok, true, "HTTP waits for the asynchronous receipt");
+  assert.equal(launches.length, 3);
 });
 
 test("the magpie command is found outside a LaunchAgent's bare PATH", t => {

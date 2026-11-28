@@ -1043,46 +1043,62 @@
     card.dataset.earnedRealm = kind;
     const realmLabel = kind === "intl" ? "国际版" : "国内版";
     card.setAttribute("aria-label", `${realmLabel}今日获得`);
-    const lead = el("div", "wb-earned-lead");
-    lead.append(el("span", "wb-label", "今日获得"), el("strong", `wb-earned-total${ready.length ? " wb-gain" : ""}`, earnedText(ready.length ? total : null)));
-    if (!compact) lead.append(el("span", "wb-sub", `${personal.length} 个个人账号 · 不含企业额度`));
+    const amount = earnedText(ready.length ? total : null);
     const missing = personal.length - ready.length;
-    if (missing) lead.append(el("span", "wb-sub", ready.length ? `${missing} 个账号积分未更新` : "积分流水未更新"));
-    const top = el("div", `wb-earned-top${single ? "" : " with-fold"}`);
-    top.append(lead);
-    card.append(top);
+    const missingText = missing ? ready.length ? `${missing} 个账号积分未更新` : "积分流水未更新" : "";
+    const lead = el("span", "wb-earned-lead");
+    lead.append(el("span", "wb-label", "今日获得"), el("strong", `wb-earned-total${ready.length ? " wb-gain" : ""}`, amount));
     if (single) {
-      const inline = el("div", "wb-earned-inline");
-      for (const m of mods) inline.append(el("span", "wb-sub", `${m.label} ${earnedText(m.value)}`));
-      if (mods.length) top.append(inline);
+      const top = el("div", "wb-earned-top"), inline = el("div", "wb-earned-inline");
+      const labels = missingText ? [missingText] : mods.map(m => `${m.label} ${earnedText(m.value)}`);
+      for (const label of labels) inline.append(el("span", "wb-sub", label));
+      if (labels.length) inline.title = labels.join(" · ");
+      top.append(lead);
+      if (labels.length) top.append(inline);
+      card.append(top);
       return { card, filter };
     }
-    const controls = el("div", "wb-earned-controls"), fold = el("button", "wb-earned-fold");
+    const fold = el("button", "wb-row wb-earned-row"), details = el("div");
     const focusControl = selector => layout?.content.querySelector?.(`[data-earned-realm="${kind}"] ${selector}`)?.focus({ preventScroll: true });
+    details.id = `wb-earned-details-${kind}`;
+    details.hidden = folded;
     fold.type = "button";
     fold.setAttribute("aria-expanded", String(!folded));
-    fold.setAttribute("aria-label", `${folded ? "展开" : "收起"}${realmLabel}今日获得`);
-    fold.append(el("span", undefined, folded ? "展开" : "收起"), icon('<path d="m4 6 4 4 4-4"/>', 11));
+    fold.setAttribute("aria-controls", details.id);
+    fold.setAttribute("aria-label", `${realmLabel}今日获得 ${amount}`);
+    if (missingText) {
+      fold.title = missingText;
+      fold.setAttribute("aria-description", missingText);
+    }
+    const caret = el("span", "wb-chevron", "›");
+    caret.setAttribute("aria-hidden", "true");
+    fold.append(lead, caret);
     fold.onclick = () => {
       if (folded) earnedFolded.delete(kind);
       else { earnedFolded.add(kind); earnedFilter.delete(kind); }
       again();
-      focusControl(".wb-earned-fold");
+      focusControl(".wb-earned-row");
     };
+    card.append(fold, details);
+    if (folded) return { card, filter };
     const select = key => {
       if (key === filter) earnedFilter.delete(kind); else earnedFilter.set(kind, key);
       again();
       focusControl(`[data-earned-module="${key}"]`);
     };
+    const meta = el("div", "wb-earned-meta");
+    meta.append(el("span", "wb-sub", `${personal.length} 个个人账号 · 不含企业额度`));
+    if (missingText) meta.append(el("span", "wb-sub", missingText));
     if (filter) {
       const clear = el("button", "wb-link-btn", `${earnedLabel.get(filter)} · 清除筛选`);
       clear.type = "button";
       clear.onclick = () => select(filter);
-      controls.append(clear);
+      meta.append(clear);
     }
-    controls.append(fold);
-    top.append(controls);
-    if (folded || !mods.length) return { card, filter };
+    if (!mods.length) {
+      details.append(meta);
+      return { card, filter };
+    }
     const bar = el("div", "wb-earned-bar"), buttons = el("div", "wb-earned-mods");
     bar.setAttribute("aria-hidden", "true");
     buttons.setAttribute("role", "group");
@@ -1106,7 +1122,7 @@
       button.append(label, el("strong", undefined, earnedText(m.value)));
       buttons.append(button);
     }
-    card.append(bar, buttons);
+    details.append(bar, buttons, meta);
     return { card, filter };
   }
 

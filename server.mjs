@@ -52,7 +52,7 @@ export function createService({ dir = dataDir, runner = new Runner(dir), stop = 
         runner.refreshBoard(0, value.accounts).catch(e => console.error(e));
         return send(202, runner.boardView());
       }
-      if (url.pathname === "/api/page") return send(200, runner.pageRequest(value));
+      if (url.pathname === "/api/page") return send(200, await runner.pageRequest(value));
       if (url.pathname === "/api/login") return send(202, runner.login(value.realm));
       if (url.pathname === "/api/page-target") return send(200, runner.addPageTarget(value.file));
       // A plugin updated to a newer version asks this service to step aside so

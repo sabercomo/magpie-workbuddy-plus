@@ -13,6 +13,17 @@ test("Magpie's installed row and sidebar share the bundled Plus icon", () => {
   assert.equal(magpie.icon, `data:image/svg+xml;base64,${icon.toString("base64")}`);
 });
 
+test("GitHub is a top-level action beside both titles", () => {
+  const local = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  const magpie = readFileSync(new URL("../page/index.html", import.meta.url), "utf8");
+  const titleAction = /<h1>WorkBuddy Plus<\/h1>\s*<([^>]+)>\s*GitHub/;
+  const anchor = local.match(titleAction)?.[1];
+  assert.match(anchor || "", /^a\s/);
+  assert.match(anchor, /href="https:\/\/github\.com\/sabercomo\/magpie-workbuddy-plus"(?=\s|$)/);
+  assert.match(anchor, /target="_blank" rel="noopener noreferrer"/);
+  assert.match(magpie.match(titleAction)?.[1] || "", /^button\b[^>]*data-action="open-github"/);
+});
+
 // Exercise the shipped page script with a small DOM fixture. This checks
 // button/account selection, two-level navigation, board views, task center,
 // models catalog, and schedule editing without contacting a vendor.
@@ -517,14 +528,29 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   context.WBBoard.render(nodes.get("board"), multi);
   calls.length = 0;
   const card = realm => findNode(nodes.get("board"), n => n.dataset?.earnedRealm === realm);
-  const fold = realm => findNode(findNode(card(realm), n => n.className === "wb-earned-top with-fold"), n => n.className === "wb-earned-fold");
+  const fold = realm => card(realm).children.find(n => n.tag === "button" && n.className?.includes("wb-earned-row"));
+  const details = realm => findNode(card(realm), n => n.id === fold(realm).getAttribute("aria-controls"));
+  const content = findNode(nodes.get("board"), n => n.className === "wb-page").lastChild;
+  content.querySelector = selector => {
+    const [, realm, target] = /^\[data-earned-realm="([^"]+)"\] (.*)$/.exec(selector) || [];
+    if (target === ".wb-earned-row") return fold(realm);
+    const module = /^\[data-earned-module="([^"]+)"\]$/.exec(target)?.[1];
+    if (module) return findNode(card(realm), n => n.dataset?.earnedModule === module);
+  };
   const selectedTravel = () => findNode(card("cn"), n => n.dataset?.earnedModule === "travel");
   assert.equal(fold("cn").getAttribute("aria-expanded"), "true");
   assert.doesNotMatch(text(card("cn")), /选择模块/);
+  assert.equal(fold("cn").type, "button");
+  assert.match(text(fold("cn")), /今日获得\s+\+115/);
+  assert.doesNotMatch(text(fold("cn")), /个人账号|清除筛选|收起/);
+  assert.match(text(details("cn")), /不含企业额度/);
+  assert.equal(details("cn").hidden, false);
   selectedTravel().onclick();
   assert.equal(selectedTravel().getAttribute("aria-pressed"), "true");
   fold("cn").onclick();
   assert.equal(fold("cn").getAttribute("aria-expanded"), "false");
+  assert.equal(details("cn").hidden, true);
+  assert.equal(context.document.activeElement, fold("cn"));
   assert.equal(fold("intl").getAttribute("aria-expanded"), "true");
   assert.match(text(card("cn")), /今日获得\s+\+115/);
   assert.ok(!findNode(card("cn"), n => n.className === "wb-earned-mods"));
