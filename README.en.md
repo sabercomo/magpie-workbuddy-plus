@@ -223,7 +223,7 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 | Enterprise allowances | Separate from personal credits. Shows monthly team allowance, usage, reset time and daily team totals. Requests from this account are folded separately. |
 | Credit history | Seven days of grants, with time, amount, source, credit left and expiry, plus totals by source and spending. Same-name grants expire separately; each 「国内运营裂变包」 grant has its own 20 days. |
 | Today's receipts | China and international receipts are tracked separately by the Beijing calendar day of the grant, excluding enterprise allowances. One personal account uses a compact strip. With multiple personal accounts in a version, select a source to see what each account received from it, or click anywhere in the header row to expand or collapse it. Collapsing shows only the total and clears its source filter. Unattributed receipts go under Other; unread accounts are not counted as zero. |
-| Credit sources | The ledger preserves the upstream grant reason. If it is missing, the dashboard first matches a nearby run or Magpie check-in for the same account and amount, then tries the WorkBuddy AI daily-activity heuristic. With no evidence it shows “source unconfirmed.” The summary counts Buddy Station check-ins under Daily Check-in and only classifies broad growth-program grants as Growth Tasks or Buddy Travel when the corresponding log matches; otherwise they stay under Other. Other grant reasons need live-account verification. |
+| Credit sources | The ledger preserves the upstream grant reason. If it is missing, the dashboard first matches a nearby run or Magpie check-in for the same account and amount, then tries the WorkBuddy AI daily-activity heuristic. With no evidence it shows “source unconfirmed.” The summary counts Buddy Station check-ins under Daily Check-in and only splits broad growth-program grants when a Growth Task, Buddy Travel or streak redemption record matches. A streak redemption requires a unique match on the same account's tier amount and grant timing. Otherwise the credits stay under Other. Other grant reasons need live-account verification. |
 | Charges | Up to 50 charged requests in the last seven days, with time, cost to two decimal places, model and client. Shows 10 initially; choose Show more for the rest. |
 | Request totals | Shows charged and free counts; earlier requests count only in totals. |
 | Growth and campaigns | Open the task count to see energy, Buddies, streak tiers and unfinished tasks. Campaigns show progress and claim state. Manual items such as invitations appear in Tasks only. |
@@ -536,6 +536,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a suffix such as `#v0.4.0`, remove it with `magpie plugin rm` and add the unpinned address. Set plugin options such as the port again. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.13 changes**
+
+- Today’s Receipts counts growth-program credits as Streak Rewards only when a unique redemption log for the same account matches the configured tier amount and grant time. Unmatched receipts stay under Other; totals are unchanged.
 
 **v0.8.12 changes**
 

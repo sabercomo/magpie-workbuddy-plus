@@ -36,6 +36,24 @@ export function sourceOf(grant, logs, signed) {
   return "";
 }
 
+// The old success log has a tier ID but no number. Resolve it from the
+// same account's tier table and accept only a one-to-one match within 5s.
+function matchRedemptions(grants, logs, tiers) {
+  const credits = new Map(), matched = new Map();
+  for (const [tier, credit] of tiers) credits.set(tier, credits.has(tier) && credits.get(tier) !== credit ? null : credit);
+  if (!credits.size) return matched;
+  const broad = grants.filter(g => g.grantReason === "成长计划奖励");
+  for (const log of logs) {
+    const tier = /^已兑换连登 (\d+d) 档位$/.exec(log.message)?.[1], credit = credits.get(tier);
+    if (!(credit > 0)) continue;
+    const time = Date.parse(log.at);
+    const candidates = broad.filter(g => g.credit === credit &&
+      (Math.abs(g.at - time) <= 5000 || (g.start && Math.abs(g.start - time) <= 5000)));
+    for (const grant of candidates) matched.set(grant, !matched.has(grant) && candidates.length === 1);
+  }
+  return matched;
+}
+
 // The board's share: the grants of the last seven calendar days (Beijing's,
 // today included: the same days the usage total covers), newest first, what
 // each came from, their total by source, and what was used meanwhile.
@@ -44,19 +62,22 @@ export function sourceOf(grant, logs, signed) {
 // marker used by the status panel, but a known module takes precedence.
 export const reward = (g, realm) => realm === "intl" && /^Bonus Pack$/i.test(String(g.name || "").trim()) && [30, 50].includes(g.credit);
 
-export function ledger(balance, usage, logs, signed, now = Date.now(), days = 7, realm = "cn") {
+export function ledger(balance, usage, logs, signed, now = Date.now(), days = 7, realm = "cn", tierCredits = []) {
   const midnight = t => Date.parse(`${beijingDay.format(t)}T00:00:00+08:00`);
   const since = midnight(now - (days - 1) * 86400_000), start = midnight(now);
   const earned = { day: beijingDay.format(now), total: 0, modules: {} };
-  const entries = (balance?.grants || []).filter(g => g.at >= since).map(({ grantReason, ...grant }) => {
+  const grants = (balance?.grants || []).filter(g => g.at >= since);
+  const redemptions = matchRedemptions(grants, logs, tierCredits);
+  const entries = grants.map(original => {
+    const { grantReason, ...grant } = original;
     const recorded = sourceOf(grant, logs, signed);
     const activityReward = !recorded && (!grantReason || genericActivityReasons.has(grantReason)) && reward(grant, realm);
     const source = grantReason || recorded || (activityReward ? "每日活跃奖励" : "来源未确认");
     if (grant.at >= start && grant.at <= now) {
-      // The growth program covers multiple modules; only those with matched
-      // task or travel logs can be split out of Other. Keep the ledger label.
+      // Use matched evidence for the broad growth label, without replacing it in the ledger.
       const matchedGrowth = grantReason === "成长计划奖励" && (recorded === "成长任务" || recorded === "猫猫旅行");
-      const group = modules.get(matchedGrowth ? recorded : source) || (activityReward ? "active" : "other");
+      const matchedStreak = !recorded && redemptions.get(original) === true;
+      const group = matchedStreak ? "streak" : modules.get(matchedGrowth ? recorded : source) || (activityReward ? "active" : "other");
       earned.total = round(earned.total + grant.credit);
       earned.modules[group] = round((earned.modules[group] || 0) + grant.credit);
     }

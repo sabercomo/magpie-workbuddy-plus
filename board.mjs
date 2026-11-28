@@ -197,11 +197,18 @@ export async function travel(client) {
 
 async function streak(client) {
   const s = await client.request("/activity/growth/streak");
-  const next = s?.redemption_status?.tiers?.find(t => t.tier === s?.streak?.next_tier);
+  const tiers = Array.isArray(s?.redemption_status?.tiers) ? s.redemption_status.tiers : [];
+  const nextId = s?.streak?.next_tier;
+  const next = nextId ? tiers.find(t => t?.tier === nextId) : null;
+  const tierCredits = tiers.flatMap(t => {
+    const credit = Number(t?.credit);
+    return typeof t?.tier === "string" && /^\d+d$/.test(t.tier) &&
+      ["number", "string"].includes(typeof t.credit) && Number.isFinite(credit) && credit > 0 ? [[t.tier, credit]] : [];
+  });
   const heatmap = await client.request("/activity/growth/heatmap");
   return {
     days: s?.streak?.days ?? 0, makeupCards: s?.makeup_cards?.balance ?? 0, active: !!heatmap?.today?.is_active,
-    nextTier: next ? { days: next.days, remaining: s.streak.next_tier_remaining ?? 0, credit: next.credit || 0, energy: next.energy || 0 } : null
+    nextTier: next ? { days: next.days, remaining: s.streak.next_tier_remaining ?? 0, credit: next.credit || 0, energy: next.energy || 0 } : null, tierCredits
   };
 }
 

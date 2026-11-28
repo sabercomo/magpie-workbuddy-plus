@@ -156,6 +156,52 @@ test("China categorizes Buddy check-ins and only refines broad growth-plan grant
   assert.ok(got.entries.every(entry => !entry.activityReward));
 });
 
+test("a broad growth grant enters streak only for a unique, nearby redemption of its exact amount", () => {
+  const now = at("2026-11-10T22:00:00"), made = at("2026-11-10T20:00:01");
+  const grant = { at: made, credit: 150, name: "示例积分包", left: 150, grantReason: "成长计划奖励" };
+  const redemption = log("2026-11-10T20:00:02", "已兑换连登 28d 档位");
+  const tiers = [["28d", 150], ["14d", 50]];
+  const ledgerOf = (grants, logs, credits = tiers) => ledger({ grants }, { credit: 3 }, logs, null, now, 7, "cn", credits);
+  const got = ledgerOf([grant, { ...grant, at: made + 10_000, credit: 50 }], [redemption]);
+  assert.deepEqual(got.earned, { day: "2026-11-10", total: 200, modules: { streak: 150, other: 50 } });
+  assert.deepEqual([got.gained, got.used, got.sources], [200, 3, [["成长计划奖励", 200]]]);
+  const delayed = { ...grant, at: made + 60_000, start: made };
+  assert.deepEqual(ledgerOf([delayed], [redemption]).earned.modules, { streak: 150 }, "a recorded cycle start is separate from the posting time");
+
+  for (const [grants, logs, credits, why] of [
+    [[grant], [], tiers, "amount alone"],
+    [[grant], [redemption], [], "missing tier amounts"],
+    [[grant], [redemption], [["28d", 149]], "different configured amount"],
+    [[grant], [redemption], [["28d", 150], ["28d", 149]], "conflicting tier amounts"],
+    [[{ ...grant, at: made + 7000 }], [redemption], tiers, "after the strict matching window"],
+    [[grant, { ...grant, at: made + 2000 }], [redemption], tiers, "two candidate grants"],
+    [[grant], [redemption, log("2026-11-10T20:00:03", "已兑换连登 28d 档位")], tiers, "two candidate redemptions"],
+    [[grant], [log("2026-11-10T20:00:02", "连登兑换、补签与抽奖检查完毕")], tiers, "no successful redemption"],
+    [[grant], [redemption, log("2026-11-10T20:00:02", "成长抽奖 1/1：150 积分")], tiers, "a same-amount draw is conflicting evidence"]
+  ]) {
+    assert.deepEqual(ledgerOf(grants, logs, credits).earned.modules, { other: grants.length * 150 }, why);
+  }
+  assert.deepEqual(ledgerOf([{ ...grant, grantReason: "官方活动发放" }], [redemption]).earned.modules, { campaign: 150 },
+    "a specific upstream reason outranks the redemption log");
+});
+
+test("the board uses only the account's own redemption record and does not publish tier evidence", t => {
+  const dir = mkdtempSync(join(tmpdir(), "wb-plus-redemption-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  initialize(dir); mkdirSync(join(dir, "magpie"));
+  writeJSON(join(dir, "config.json"), { ...defaults, spread: 0, magpieDir: join(dir, "magpie") });
+  const runner = new Runner(dir), now = Date.now(), date = new Date(now).toISOString();
+  const account = id => ({ id, realm: "cn", name: "示例账号", errors: {}, streak: { days: 7, tierCredits: [["7d", 9]] },
+    balance: { balance: 9, size: 9, packages: [], grants: [{ at: now, credit: 9, name: "示例积分包", grantReason: "成长计划奖励" }] } });
+  runner.state.jobs.unshift({ id: "j", actions: ["bonus"], accounts: ["cn:a", "cn:b"], status: "succeeded",
+    logs: [{ at: date, account: "cn:a", message: "已兑换连登 7d 档位" }] });
+  runner.board = { at: now, accounts: [account("cn:a"), account("cn:b")] };
+  const [a, b] = runner.boardView().accounts;
+  assert.deepEqual(a.ledger.earned.modules, { streak: 9 });
+  assert.deepEqual(b.ledger.earned.modules, { other: 9 });
+  assert.deepEqual([a.streak, b.streak], [{ days: 7 }, { days: 7 }]);
+});
+
 // 获得 and 用掉 sit side by side, so both cover the same seven calendar days.
 test("the ledger's week is seven calendar days in Beijing, the days its usage total covers", () => {
   const now = at("2026-11-10T22:00:00"), grant = time => ({ at: at(time), credit: 5, name: "x", left: 5 });

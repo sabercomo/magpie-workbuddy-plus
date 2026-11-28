@@ -460,12 +460,13 @@ export class Runner {
   }
   // An account as the board shows it: its check-in (Magpie's for China, its
   // own for WorkBuddy AI) and its credit history. The raw grants stay here.
-  withLedger({ balance, checkinUpstream, ...a }, key, found, day) {
+  withLedger({ balance, checkinUpstream, streak, ...a }, key, found, day) {
     const signed = found.records[`workbuddy|${key}`];
     const checkinGrant = signed?.outcome === "claimed" ? { at: Date.parse(signed.claimed || signed.at), credit: Number(signed.credit) } : null;
     const logs = this.state.jobs.flatMap(job => job.accounts.includes(a.id) ? job.logs.filter(l => l.account === a.id) : []);
     const shown = balance ? (({ grants, ...rest }) => rest)(balance) : balance;
-    return { ...a, balance: shown, checkin: a.realm === "intl" ? a.checkin : checkin(found, key, day, checkinUpstream, this.config().timezone), ...(!a.enterprise && balance?.grants ? { ledger: ledger(balance, a.usage, logs, checkinGrant, Date.now(), 7, a.realm) } : {}) };
+    const { tierCredits, ...streakView } = streak || {};
+    return { ...a, balance: shown, ...(streak ? { streak: streakView } : {}), checkin: a.realm === "intl" ? a.checkin : checkin(found, key, day, checkinUpstream, this.config().timezone), ...(!a.enterprise && balance?.grants ? { ledger: ledger(balance, a.usage, logs, checkinGrant, Date.now(), 7, a.realm, tierCredits) } : {}) };
   }
   rememberPageReceipt(note) {
     const cutoff = Date.parse(note.at) - PAGE_REQUEST_MAX_AGE;

@@ -163,7 +163,7 @@ test("one failing part leaves the rest of an account's board readable", async ()
   assert.equal(row.balance.balance, 3);
   assert.match(row.errors.usage, /denied/);
   assert.deepEqual(row.travel, { state: "traveling", name: "团子", location: "咖啡馆", departAt: 100_000, arriveAt: 200_000, limitReached: false, reward: 0 });
-  assert.deepEqual(row.streak, { days: 8, makeupCards: 1, active: true, nextTier: { days: 14, remaining: 6, credit: 50, energy: 3 } });
+  assert.deepEqual(row.streak, { days: 8, makeupCards: 1, active: true, nextTier: { days: 14, remaining: 6, credit: 50, energy: 3 }, tierCredits: [["14d", 50]] });
   assert.deepEqual(row.growth, { energy: 30, earned: 110, spent: 80, draws: 1, buddies: 2, rarity: { R: 1, SR: 1 }, current: ["团子"] });
   assert.match(row.errors.tasks, /unexpected endpoint/);
   const enterprise = await collect({ ...account, enterprise: true }, client, defaults);
