@@ -74,7 +74,7 @@ export function summarize(rows, now = Date.now()) {
     lots: [...g.lots].map(([expires, balance]) => ({ balance: round(balance), expires })).sort((x, y) => (x.expires || Infinity) - (y.expires || Infinity)) }));
   const packages = all.filter(g => g.balance > 0).sort((a, b) => (a.expires || Infinity) - (b.expires || Infinity) || b.balance - a.balance);
   return { balance: round(all.reduce((s, g) => s + g.balance, 0)), size: round(all.reduce((s, g) => s + g.size, 0)), packages,
-    grants: grants.filter(g => g.credit > 0).sort((x, y) => y.at - x.at).slice(0, 120) };
+    grants: grants.filter(g => g.credit > 0).sort((x, y) => y.at - x.at) };
 }
 
 // An enterprise login has no packages; its credits are a monthly allowance on

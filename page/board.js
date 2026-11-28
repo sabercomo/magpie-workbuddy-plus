@@ -43,6 +43,11 @@
   let alertDisclosure, taskFilter = "all", taskGroup = "account";
   let realm = ["intl", "ent"].includes(remembered.get()) ? remembered.get() : "cn", byRate = false, onlyPromo = false, modelSearch = "", lockedOpen = true;
   const expanded = new Set(), unfolded = new Set(), grown = new Set();
+  const earnedFilter = new Map(), earnedFolded = new Set();
+  const earnedDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" });
+  const earnedModules = [["checkin", "每日签到"], ["growth", "成长任务"], ["campaign", "运营活动"],
+    ["travel", "猫猫旅行"], ["streak", "连登福利"], ["active", "每日活跃奖励"], ["other", "其他"]];
+  const earnedLabel = new Map(earnedModules);
   const seenCharges = new Map(), firstPaint = new Set();
   const chargeKey = e => `${e.at}|${e.credit}|${e.model}|${e.client || ""}`;
   let hooks = {};
@@ -1020,7 +1025,92 @@
     return grid;
   }
 
-  function account(a, now) {
+  const earnedText = value => value == null ? "—" : `${value > 0 ? "+" : ""}${fine(value)}`;
+  const earningsOf = (a, day) => !a.enterprise && a.ledger?.earned?.day === day ? a.ledger.earned : null;
+  const earnedValue = (snapshot, filter) => snapshot ? filter ? snapshot.modules?.[filter] || 0 : snapshot.total : null;
+
+  function earnedCard(kind, rows, day) {
+    const personal = rows.filter(a => !a.enterprise);
+    if (!personal.length) return {};
+    const snapshots = personal.map(a => earningsOf(a, day)), ready = snapshots.filter(Boolean);
+    const total = ready.reduce((sum, snapshot) => sum + snapshot.total, 0);
+    const mods = earnedModules.map(([key, label], i) => ({ key, label, i, value: ready.reduce((sum, s) => sum + (s.modules?.[key] || 0), 0) })).filter(m => m.value > 0);
+    const single = personal.length === 1, folded = !single && earnedFolded.has(kind);
+    const compact = single || folded, card = el("section", `wb-earned${compact ? " compact" : ""}`);
+    const picked = earnedFilter.get(kind);
+    const filter = !compact && mods.some(m => m.key === picked) ? picked : null;
+    if (!filter) earnedFilter.delete(kind);
+    card.dataset.earnedRealm = kind;
+    const realmLabel = kind === "intl" ? "国际版" : "国内版";
+    card.setAttribute("aria-label", `${realmLabel}今日获得`);
+    const lead = el("div", "wb-earned-lead");
+    lead.append(el("span", "wb-label", "今日获得"), el("strong", `wb-earned-total${ready.length ? " wb-gain" : ""}`, earnedText(ready.length ? total : null)));
+    if (!compact) lead.append(el("span", "wb-sub", `${personal.length} 个个人账号 · 不含企业额度`));
+    const missing = personal.length - ready.length;
+    if (missing) lead.append(el("span", "wb-sub", ready.length ? `${missing} 个账号积分未更新` : "积分流水未更新"));
+    const top = el("div", `wb-earned-top${single ? "" : " with-fold"}`);
+    top.append(lead);
+    card.append(top);
+    if (single) {
+      const inline = el("div", "wb-earned-inline");
+      for (const m of mods) inline.append(el("span", "wb-sub", `${m.label} ${earnedText(m.value)}`));
+      if (mods.length) top.append(inline);
+      return { card, filter };
+    }
+    const controls = el("div", "wb-earned-controls"), fold = el("button", "wb-earned-fold");
+    const focusControl = selector => layout?.content.querySelector?.(`[data-earned-realm="${kind}"] ${selector}`)?.focus({ preventScroll: true });
+    fold.type = "button";
+    fold.setAttribute("aria-expanded", String(!folded));
+    fold.setAttribute("aria-label", `${folded ? "展开" : "收起"}${realmLabel}今日获得`);
+    fold.append(el("span", undefined, folded ? "展开" : "收起"), icon('<path d="m4 6 4 4 4-4"/>', 11));
+    fold.onclick = () => {
+      if (folded) earnedFolded.delete(kind);
+      else { earnedFolded.add(kind); earnedFilter.delete(kind); }
+      again();
+      focusControl(".wb-earned-fold");
+    };
+    const select = key => {
+      if (key === filter) earnedFilter.delete(kind); else earnedFilter.set(kind, key);
+      again();
+      focusControl(`[data-earned-module="${key}"]`);
+    };
+    if (filter) {
+      const clear = el("button", "wb-link-btn", `${earnedLabel.get(filter)} · 清除筛选`);
+      clear.type = "button";
+      clear.onclick = () => select(filter);
+      controls.append(clear);
+    }
+    controls.append(fold);
+    top.append(controls);
+    if (folded || !mods.length) return { card, filter };
+    const bar = el("div", "wb-earned-bar"), buttons = el("div", "wb-earned-mods");
+    bar.setAttribute("aria-hidden", "true");
+    buttons.setAttribute("role", "group");
+    buttons.setAttribute("aria-label", "按模块查看今日获得");
+    for (const m of mods) {
+      const pct = `${fine(Math.round(m.value / total * 1000) / 10)}%`, color = `wb-earned-tone-${m.i}`;
+      const seg = el("span", color);
+      seg.style.flexGrow = String(m.value);
+      seg.title = `${m.label} ${earnedText(m.value)}（${pct}）`;
+      if (filter && filter !== m.key) seg.className += " dim";
+      bar.append(seg);
+      const button = el("button", "wb-earned-module");
+      button.type = "button";
+      button.dataset.earnedModule = m.key;
+      button.setAttribute("aria-pressed", String(filter === m.key));
+      button.onclick = () => select(m.key);
+      button.onpointerenter = () => { if (!filter) seg.className += " hot"; };
+      button.onpointerleave = () => { if (!filter) seg.className = color; };
+      const label = el("span", "wb-earned-module-label");
+      label.append(el("i", color), el("span", undefined, m.label), el("span", "wb-sub", pct));
+      button.append(label, el("strong", undefined, earnedText(m.value)));
+      buttons.append(button);
+    }
+    card.append(bar, buttons);
+    return { card, filter };
+  }
+
+  function account(a, now, earnings) {
     const wrap = el("div", "wb-acct"), row = el("button", "wb-row"), panel = el("div", "wb-detail"), inner = el("div", "wb-detail-in");
     const id = `wb-detail-${String(a.id).replace(/[^\w-]/g, "_")}`, open = expanded.has(a.id);
     row.type = "button";
@@ -1039,8 +1129,25 @@
     if (r) { const holder = el("span", "wb-rings-box"); holder.title = `今日活跃${r.active ? "✓" : "✗"}${r.trip === null ? "" : ` · 猫猫旅行 ${Math.round(r.trip * 100)}%`} · 成长任务 ${a.tasks ? `${a.tasks.claimed}/${a.tasks.total}` : "—"}`; holder.append(rings(r)); glance.append(holder); }
     else glance.append(el("span", "wb-rings-box"));
     glance.append(spark(a.usage));
-    row.append(el("span", "wb-avatar", Array.from(a.name || "?")[0]), who, money, glance, el("span", "wb-chevron", "›"));
+    row.append(el("span", "wb-avatar", Array.from(a.name || "?")[0]), who, money);
+    if (earnings) {
+      const snapshot = earningsOf(a, earnings.day), value = earnedValue(snapshot, earnings.filter);
+      const earned = el("span", `wb-earned-value${value > 0 ? " wb-gain" : " wb-sub"}`, earnedText(value));
+      earned.title = a.enterprise ? "企业额度不计入" : value == null ? "积分流水未更新" : `${earnedLabel.get(earnings.filter) || "今日获得"} ${earnedText(value)} 积分`;
+      row.append(earned);
+      row.className += " wb-row-earnings";
+    }
+    row.append(glance, el("span", "wb-chevron", "›"));
 
+    if (earnings) {
+      const snapshot = earningsOf(a, earnings.day);
+      const items = earnedModules.filter(([key]) => snapshot?.modules?.[key] > 0);
+      if (items.length) {
+        const sources = el("div", "wb-earned-detail");
+        for (const [key, label] of items) sources.append(el("span", key === earnings.filter ? "wb-gain" : "wb-sub", `${label} ${earnedText(snapshot.modules[key])}`));
+        inner.append(sources);
+      }
+    }
     inner.append(detail(a, now));
     panel.append(inner);
     row.onclick = () => {
@@ -1055,17 +1162,22 @@
   }
 
   function listView(rows, now) {
-    const box = el("div", "wb-view-list");
+    const box = el("div", "wb-view-list"), day = earnedDay.format(now);
     builds(rows).forEach(([kind, mine], i) => {
       const group = el("section", "wb-group"), list = el("div", "wb-list");
       group.setAttribute("aria-label", kind === "intl" ? "国际版" : "国内版");
-      if (i === 0) {
-        const head = el("div", "wb-row wb-list-head");
-        head.append(el("span"), el("span", undefined, "账号"), el("span", undefined, "积分 · 按作废先后"), el("span", undefined, "今日 · 7 天"), el("span"));
+      const earned = earnedCard(kind, mine, day);
+      if (i === 0 || earned.card) {
+        const head = el("div", `wb-row wb-list-head${earned.card ? " wb-row-earnings" : ""}`);
+        head.append(el("span"), el("span", undefined, "账号"), el("span", undefined, "积分 · 按作废先后"));
+        if (earned.card) head.append(el("span", "wb-earned-value", earned.filter ? `今日 · ${earnedLabel.get(earned.filter)}` : "今日获得"));
+        head.append(el("span", undefined, "今日 · 7 天"), el("span"));
         list.append(head);
       }
-      for (const a of mine) list.append(account(a, now));
-      group.append(groupHead(kind, mine, now, i === 0), list);
+      for (const a of mine) list.append(account(a, now, earned.card ? { day, filter: earned.filter } : null));
+      group.append(groupHead(kind, mine, now, i === 0));
+      if (earned.card) group.append(earned.card);
+      group.append(list);
       box.append(group);
     });
     box.append(el("p", "wb-legend", "圆环由外到内：今日活跃、猫猫旅行、成长任务。积分条：红 = 2 天内作废，橙 = 10 天内，浅色 = 长期有效。"));
@@ -1073,13 +1185,16 @@
   }
 
   function ringsView(rows, now) {
-    const box = el("div", "wb-view-rings");
+    const box = el("div", "wb-view-rings"), day = earnedDay.format(now);
     if (focus && !rows.some(a => a.id === focus)) focus = null;
     box.append(segs([["all", "全部"], ...rows.map(a => [a.id, a.enterprise ? "企业" : a.name])], focus || "all", v => { focus = v === "all" ? null : v; again(); }, "选择账号"));
     if (!focus) {
       builds(rows).forEach(([kind, mine], i) => {
         const group = el("section", "wb-group"), grid = el("div", "wb-ringcards");
-        group.append(groupHead(kind, mine, now, i === 0, true), grid);
+        const { card: earned, filter } = earnedCard(kind, mine, day);
+        group.append(groupHead(kind, mine, now, i === 0, true));
+        if (earned) group.append(earned);
+        group.append(grid);
         box.append(group);
         for (const a of mine) {
           const card = el("button", "wb-ringcard"), r = today(a, now);
@@ -1088,6 +1203,8 @@
           card.append(r ? rings(r, true) : el("div", "wb-ring-none", "企业账号"), el("strong", undefined, a.name),
             el("span", "wb-sub", a.balance?.size ? `${num(a.balance.balance)} 积分${a.enterprise ? ` / 每月 ${num(a.balance.size)}` : ""}` : a.enterprise ? "没有企业额度" : "没有积分包"),
             el("span", "wb-sub", r ? (done === all ? "今日全部完成" : `今日完成 ${done}/${all}`) : `近 7 天 ${num(a.usage?.credit)} 积分`));
+          const value = earnedValue(earningsOf(a, day), filter);
+          if (value != null) card.append(el("span", "wb-gain", `${earnedLabel.get(filter) || "今日获得"} ${earnedText(value)}`));
           card.onclick = () => { focus = a.id; again(); };
           grid.append(card);
         }
@@ -1161,7 +1278,7 @@
     const sum = k => personal.reduce((s, a) => s + (a.growth?.[k] || 0), 0);
     widget("s", "", "能量", el("strong", "wb-w-big", num(sum("energy"))), el("span", "wb-w-foot", `Buddy ${num(sum("buddies"))} 只 · 抽奖 ${num(sum("draws"))} 次${personal.length > 1 ? ` · ${personal.length} 个号` : ""}`));
 
-    const credits = widget("m", "", "个人可用积分 · 企业额度另列");
+    const credits = widget("m", "", "个人可用积分 · 企业额度另列"), day = earnedDay.format(now);
     const hasTwoRealms = rows.some(abroad) && rows.some(a => !abroad(a));
     if (!hasTwoRealms) credits.append(el("strong", "wb-w-corner", fine(personal.reduce((s, a) => s + (a.balance?.balance || 0), 0))));
     let heading = null;
@@ -1174,7 +1291,10 @@
       }
       if (!a.balance?.size) { credits.append(el("div", "wb-sub", `${a.name}：${a.enterprise ? "没有企业额度" : "没有积分包"}`)); continue; }
       const row = el("div", "wb-w-acct");
-      row.append(line(el("span", "wb-name", a.name), el("span", "wb-num", num(a.balance.balance))), meter(a.balance, now));
+      const headline = line(el("span", "wb-name", a.name), el("span", "wb-num", num(a.balance.balance)));
+      const received = earnedValue(earningsOf(a, day));
+      if (received != null) headline.append(el("span", "wb-sub", `今日获得 ${earnedText(received)}`));
+      row.append(headline, meter(a.balance, now));
       credits.append(row);
     }
 

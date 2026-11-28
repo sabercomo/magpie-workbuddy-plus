@@ -4,6 +4,11 @@
 // match a credited amount and time in the run log or Magpie's check-in.
 const round = n => Math.round(n * 100) / 100;
 const near = 5 * 60_000;
+const beijingDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" });
+const modules = new Map([
+  ["每日签到", "checkin"], ["成长任务", "growth"], ["运营活动", "campaign"], ["官方活动发放", "campaign"],
+  ["猫猫旅行", "travel"], ["连登福利", "streak"], ["连登奖励", "streak"], ["每日活跃奖励", "active"]
+]);
 
 const sources = [
   [/^猫猫归来：已领取/, "猫猫旅行"],
@@ -38,7 +43,9 @@ export function sourceOf(grant, logs, signed) {
 export const reward = (g, realm) => realm === "intl" && /^Bonus Pack$/i.test(String(g.name || "").trim()) && [30, 50].includes(g.credit);
 
 export function ledger(balance, usage, logs, signed, now = Date.now(), days = 7, realm = "cn") {
-  const day = t => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(t), since = Date.parse(`${day(now - (days - 1) * 86400_000)}T00:00:00+08:00`);
+  const midnight = t => Date.parse(`${beijingDay.format(t)}T00:00:00+08:00`);
+  const since = midnight(now - (days - 1) * 86400_000), start = midnight(now);
+  const earned = { day: beijingDay.format(now), total: 0, modules: {} };
   const entries = (balance?.grants || []).filter(g => g.at >= since).map(({ grantReason, ...grant }) => {
     const recorded = sourceOf(grant, logs, signed);
     const activityReward = !recorded && reward(grant, realm);
@@ -46,9 +53,15 @@ export function ledger(balance, usage, logs, signed, now = Date.now(), days = 7,
     return { ...grant, source, ...(grantReason && activityReward ? { activityReward } : {}) };
   });
   const bySource = new Map();
-  for (const e of entries) bySource.set(e.source, round((bySource.get(e.source) || 0) + e.credit));
+  for (const e of entries) {
+    bySource.set(e.source, round((bySource.get(e.source) || 0) + e.credit));
+    if (e.at < start || e.at > now) continue;
+    const group = modules.get(e.source) || (e.activityReward ? "active" : "other");
+    earned.total = round(earned.total + e.credit);
+    earned.modules[group] = round((earned.modules[group] || 0) + e.credit);
+  }
   return {
     gained: round(entries.reduce((s, e) => s + e.credit, 0)), used: round(usage?.credit || 0),
-    sources: [...bySource].sort((a, b) => b[1] - a[1]), entries: entries.slice(0, 40)
+    sources: [...bySource].sort((a, b) => b[1] - a[1]), entries: entries.slice(0, 40), earned
   };
 }

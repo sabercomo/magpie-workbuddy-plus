@@ -100,6 +100,9 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   board.accounts[0].expires = Date.now() - 60_000;
   board.accounts[2].expires = Date.now() + 3600_000;
   board.accounts[1].balance = { balance: 42.75, size: 2000, packages: [] };
+  const receiptDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format();
+  board.accounts[0].ledger.earned = { day: receiptDay, total: 110, modules: { checkin: 100, travel: 10 } };
+  board.accounts[2].ledger.earned = { day: receiptDay, total: 30, modules: { active: 30 } };
   const bodyEl = new Element("body");
   let failConfig = false, snapshot = { config: status.config, accounts: status.accounts, jobs: [] };
   const polls = new Map();
@@ -359,7 +362,11 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   const find = (node, cls) => typeof node === "string" ? undefined : node.className === cls ? node : node.children.map(c => find(c, cls)).find(Boolean);
   assert.match(text(find(nodes.get("board"), "wb-col-r")), /猫猫旅行[\s\S]*扣分明细 · 近 7 天/);
   assert.doesNotMatch(text(find(nodes.get("board"), "wb-col-l")), /扣分明细/);
-  assert.deepEqual([...new Set(all(nodes.get("board"), "wb-row").map(r => r.attributes?.["aria-expanded"]).filter(Boolean))], ["false"]);
+  const receiptRows = all(nodes.get("board"), "wb-row wb-row-earnings").filter(r => r.tag === "button");
+  assert.deepEqual(receiptRows.map(r => r.getAttribute("aria-expanded")), ["false", "false", "false"]);
+  const receipts = all(nodes.get("board"), "wb-earned compact");
+  assert.deepEqual(receipts.map(n => text(findNode(n, c => c.className?.startsWith("wb-earned-total"))).trim()), ["+110", "+30"], "one personal account is compact in either version, even alongside an enterprise account");
+  assert.deepEqual(receiptRows.map(r => text(findNode(r, n => n.className?.startsWith("wb-earned-value"))).trim()), ["+110", "—", "+30"]);
   const notes = all(nodes.get("board"), "wb-alert-more");
   assert.equal(notes.length, 1);
   assert.ok(!notes[0].open);
@@ -500,6 +507,33 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   button(nodes.get("board"), "小组件").onclick();
   const widgetTotal = findNode(nodes.get("board"), n => n.className?.includes("wb-w-realm"));
   assert.equal(text(widgetTotal).replace(/\s+/g, " ").trim(), "国内版 120.25", "widget subtotals also exclude enterprise allowance and keep fractions");
+
+  const multi = structuredClone(board);
+  for (const a of multi.accounts.filter(a => !a.enterprise)) {
+    multi.accounts.push({ ...a, id: a.id + "-backup", name: a.name + "备用",
+      ledger: { ...a.ledger, earned: { day: receiptDay, total: 5, modules: { other: 5 } } } });
+  }
+  context.WBBoard.setMode("list");
+  context.WBBoard.render(nodes.get("board"), multi);
+  calls.length = 0;
+  const card = realm => findNode(nodes.get("board"), n => n.dataset?.earnedRealm === realm);
+  const fold = realm => findNode(findNode(card(realm), n => n.className === "wb-earned-top with-fold"), n => n.className === "wb-earned-fold");
+  const selectedTravel = () => findNode(card("cn"), n => n.dataset?.earnedModule === "travel");
+  assert.equal(fold("cn").getAttribute("aria-expanded"), "true");
+  assert.doesNotMatch(text(card("cn")), /选择模块/);
+  selectedTravel().onclick();
+  assert.equal(selectedTravel().getAttribute("aria-pressed"), "true");
+  fold("cn").onclick();
+  assert.equal(fold("cn").getAttribute("aria-expanded"), "false");
+  assert.equal(fold("intl").getAttribute("aria-expanded"), "true");
+  assert.match(text(card("cn")), /今日获得\s+\+115/);
+  assert.ok(!findNode(card("cn"), n => n.className === "wb-earned-mods"));
+  const cnGroup = findNode(nodes.get("board"), n => n.className === "wb-group" && n.getAttribute("aria-label") === "国内版");
+  assert.deepEqual(all(cnGroup, "wb-acct").map(r => text(findNode(r, n => n.className?.startsWith("wb-earned-value"))).trim()), ["+110", "+5", "—"]);
+  fold("cn").onclick();
+  assert.equal(selectedTravel().getAttribute("aria-pressed"), "false");
+  assert.equal(fold("cn").getAttribute("aria-expanded"), "true");
+  assert.deepEqual(calls, []);
 });
 
 test("magpie page wires board tabs, task actions, schedule pill and settings", async () => {

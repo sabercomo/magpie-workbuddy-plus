@@ -99,3 +99,18 @@ test("the ledger's week is seven calendar days in Beijing, the days its usage to
   const got = ledger({ grants: [grant("2026-11-10T20:56:00"), grant("2026-11-04T00:00:30"), grant("2026-11-03T23:30:00")] }, { credit: 1 }, [], 0, now);
   assert.deepEqual([got.entries.length, got.gained], [2, 10], "11-03 23:30 is inside the last 168 hours but before the week's first day");
 });
+
+test("today's Beijing receipts include grants before display truncation, with unknown sources kept in other", () => {
+  const midnight = at("2026-11-10T00:00:00"), now = midnight + 3600_000;
+  const row = (at, credit, reason) => ({ CreateTime: at, CapacitySize: credit, CapacityRemain: 0,
+    ...(reason ? { AccountAttributes: [{ Key: "grantReason", Value: reason }] } : {}) });
+  const balance = summarize([
+    ...Array.from({ length: 125 }, (_, i) => row(midnight + i, 1.25, "成长任务")),
+    row(midnight + 1000, 3, "官方活动发放"), row(midnight + 2000, 0.5),
+    row(midnight - 1, 100, "每日签到"), row(now + 1, 90, "猫猫旅行")
+  ], now);
+  const got = ledger(balance, {}, [], null, now);
+  assert.equal(got.entries.length, 40);
+  assert.deepEqual(got.earned, { day: "2026-11-10", total: 159.75, modules: { other: 0.5, campaign: 3, growth: 156.25 } });
+  assert.equal(ledger({ grants: [] }, {}, [], null, now).earned.total, 0);
+});
