@@ -317,6 +317,162 @@ test("the heartbeat merges new deductions by request id and skips repeats", asyn
   assert.deepEqual(acct().usage.recent.map(r => r.credit), [2, 1]);
 });
 
+function heartbeatFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), "wb-plus-beat-")), magpieDir = join(dir, "magpie");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const authFile = join(magpieDir, "plugin-auth.json");
+  const login = { type: "oauth", uid: "u1", access: "fixture-access" };
+  writeJSON(authFile, { workbuddy: login });
+  writeJSON(join(dir, "config.json"), { ...defaults, magpieDir });
+  return { dir, authFile, login };
+}
+
+test("balance and deductions keep their cadence while history and catalogs have separate refresh periods", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-29T04:00:00Z") });
+  const { dir } = heartbeatFixture(t), calls = { balance: 0, deductions: 0, history: 0, models: 0 };
+  const row = (requestId, credit, requestTime) => ({ requestId, credit, model: "glm", requestTime, input: "not for the board" });
+  const old = row("old", 3, "2026-10-28 10:00:00"), recent = row("recent", 1, "2026-10-29 11:59:00"), added = row("added", 2, "2026-10-29 12:00:30");
+  const fetcher = async (url, options) => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith("/get-user-resource")) return ok({ Accounts: [{ PackageName: "fixture", CapacityRemain: ++calls.balance }] });
+    if (pathname === "/v3/config") { calls.models++; return ok({ agents: [{ name: "cli", models: ["glm"] }] }); }
+    if (!pathname.endsWith("/get-user-request-usage")) return ok({});
+    if (JSON.parse(options.body).pageSize === 200) { calls.deductions++; return ok({ data: [recent, added] }); }
+    calls.history++;
+    return ok({ data: calls.history === 1 ? [old, recent] : [old, recent, added] });
+  };
+  const runner = new Runner(dir, { gap: 0, fetcher });
+  const view = () => runner.boardView(), refresh = () => runner.refreshBoard(3 * 60_000);
+  await refresh();
+  const firstModels = view().models.at;
+  assert.deepEqual(calls, { balance: 1, deductions: 0, history: 1, models: 1 });
+  t.mock.timers.tick(60_000);
+  await runner.heartbeat();
+  assert.deepEqual(view().accounts[0].usage.recent.map(r => r.credit), [2, 1, 3], "new deductions merge with the 7-day list without duplicating the overlap");
+  assert.equal(view().accounts[0].usage.credit, 4, "recent deductions do not replace official totals");
+  assert.doesNotMatch(JSON.stringify(view()), /not for the board|"rid"/);
+
+  t.mock.timers.tick(2 * 60_000);
+  await refresh();
+  assert.deepEqual(calls, { balance: 2, deductions: 1, history: 1, models: 1 });
+  assert.equal(view().accounts[0].balance.balance, 2);
+  assert.deepEqual(view().accounts[0].usage.recent.map(r => r.credit), [2, 1, 3]);
+  assert.equal(view().models.at, firstModels);
+  t.mock.timers.tick(12 * 60_000);
+  await refresh();
+  assert.deepEqual(calls, { balance: 3, deductions: 1, history: 2, models: 1 });
+  assert.equal(view().accounts[0].usage.credit, 6);
+  t.mock.timers.tick(15 * 60_000);
+  await refresh();
+  assert.deepEqual(calls, { balance: 4, deductions: 1, history: 3, models: 2 });
+});
+
+test("history refreshes at local midnight and cached history and models do not follow a reused login slot", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-29T15:57:00Z") });
+  const { dir, authFile, login } = heartbeatFixture(t), histories = [], catalogs = [];
+  const fetcher = async (url, options) => {
+    const { pathname } = new URL(url), uid = options.headers["X-User-Id"];
+    if (pathname.endsWith("/get-user-resource")) return ok({ Accounts: [] });
+    if (pathname === "/v3/config") { catalogs.push(uid); return ok({ agents: [{ name: "cli", models: [uid] }] }); }
+    if (pathname.endsWith("/get-user-request-usage")) {
+      histories.push(JSON.parse(options.body).endTime);
+      return ok({ data: [{ requestId: uid, credit: uid === "u1" ? 1 : 2, requestTime: "2026-10-29 23:55:00" }] });
+    }
+    return ok({});
+  };
+  const runner = new Runner(dir, { gap: 0, fetcher });
+  const refresh = () => runner.refreshBoard(3 * 60_000);
+  await refresh();
+  t.mock.timers.tick(3 * 60_000);
+  await refresh();
+  assert.deepEqual(histories, ["2026-10-29 23:59:59", "2026-10-30 23:59:59"]);
+  assert.deepEqual(catalogs, ["u1"]);
+  assert.equal(runner.boardView().accounts[0].usage.days.at(-1).date, "2026-10-30");
+
+  writeJSON(authFile, { workbuddy: { ...login, uid: "u2" } });
+  await refresh();
+  const { accounts, models } = runner.boardView();
+  assert.deepEqual(histories, ["2026-10-29 23:59:59", "2026-10-30 23:59:59", "2026-10-30 23:59:59"]);
+  assert.deepEqual(catalogs, ["u1", "u2"]);
+  assert.deepEqual(accounts.map(a => [a.id, a.usage.recent.map(r => r.credit)]), [["cn:u2", [2]]]);
+  assert.deepEqual(models.cn.models.map(m => m.id), ["u2"]);
+
+  writeJSON(authFile, {});
+  await refresh();
+  assert.deepEqual(runner.boardView().accounts, []);
+  assert.equal(runner.boardView().models.cn, undefined);
+});
+
+test("a stalled heartbeat cannot roll back a refreshed board or republish its stale deductions", { timeout: 3000 }, async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-29T04:00:00Z") });
+  const { dir, authFile, login } = heartbeatFixture(t), pageFile = join(dir, "page", "data.js");
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const row = (requestId, credit) => ({ requestId, credit, model: "glm", requestTime: "2026-10-29 11:59:00" });
+  let fullCredit = 1, stall = true;
+  const fetcher = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/get-user-resource")) return ok({ Accounts: [] });
+    if (!path.endsWith("/get-user-request-usage")) return ok({});
+    if (JSON.parse(options.body).pageSize !== 200) return ok({ data: [row("full", fullCredit)] });
+    if (!stall) return ok({ data: [] });
+    started.resolve();
+    await release.promise;
+    return ok({ data: [row("stale", 3)] });
+  };
+  const runner = new Runner(dir, { gap: 0, fetcher }, { pageFile });
+  const usage = () => runner.boardView().accounts.map(a => [a.id, a.usage.recent.map(r => r.credit)]);
+  await runner.refreshBoard();
+  assert.deepEqual(usage(), [["cn:u1", [1]]]);
+  const pending = runner.heartbeat();
+  let fresh;
+  try {
+    await started.promise;
+    fullCredit = 8;
+    writeJSON(authFile, { workbuddy: login, "workbuddy#u2": { ...login, uid: "u2" } });
+    t.mock.timers.tick(15 * 60_000);
+    await runner.refreshBoard();
+    assert.deepEqual(usage(), [["cn:u1", [8]], ["cn:u2", [8]]]);
+    fresh = readFileSync(pageFile, "utf8");
+  } finally { release.resolve(); await pending; }
+  assert.deepEqual(usage(), [["cn:u1", [8]], ["cn:u2", [8]]]);
+  assert.equal(readFileSync(pageFile, "utf8"), fresh);
+
+  stall = false;
+  await runner.heartbeat();
+  assert.deepEqual(usage(), [["cn:u1", [8]], ["cn:u2", [8]]], "the discarded poll did not poison the next beat's cache");
+});
+
+test("a heartbeat without a usable cursor sends a five-minute window, including across midnight", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-29T04:02:37Z") });
+  const { dir } = heartbeatFixture(t), windows = [];
+  let rows = [];
+  const fetcher = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/get-user-resource")) return ok({ Accounts: [] });
+    if (!path.endsWith("/get-user-request-usage")) return ok({});
+    const { pageSize, startTime, endTime } = JSON.parse(options.body);
+    if (pageSize === 200) windows.push([startTime, endTime]);
+    return ok({ data: rows });
+  };
+  const runner = new Runner(dir, { gap: 0, fetcher });
+  await runner.refreshBoard();
+  await runner.heartbeat();
+  t.mock.timers.setTime(Date.parse("2026-10-29T16:02:37Z"));
+  rows = [{ requestId: "deduction", model: "glm", credit: 1, requestTime: "2026-10-30 00:01:59" }];
+  await runner.heartbeat();
+  rows = [];
+  t.mock.timers.tick(60_000);
+  await runner.heartbeat(); // the valid cursor still takes precedence
+  t.mock.timers.tick(60 * 60_000);
+  await runner.heartbeat();
+  assert.deepEqual(windows, [
+    ["2026-10-29 11:57:37", "2026-10-29 23:59:59"],
+    ["2026-10-29 23:57:37", "2026-10-30 23:59:59"],
+    ["2026-10-30 00:01:59", "2026-10-30 23:59:59"],
+    ["2026-10-30 00:58:37", "2026-10-30 23:59:59"]
+  ]);
+});
+
 test("task board puts claimable first, then what the scheduler does; what nothing here can do is left out", () => {
   const now = Date.parse("2026-10-29T12:00:00+08:00");
   const got = taskBoard([

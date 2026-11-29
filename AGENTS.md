@@ -99,7 +99,7 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
   - 小程序序列化任务（`Sequential_Tasks_*`）与带 `pace` 的对话任务必须保留按真人节奏等待与逐次 `checkpoint`，不可改为并发连发。
   - `campaign.mjs` 的云端 App 会话需校验 `appBox`（`https:`、无账密/参数/端口绕过、域名在 `appBoxDomains` 白名单内、`redirect: "error"`），且在 `campaignApp !== true` 时自动跳过；`campaignStatus` 保持只读。
 - **熔断与幂等保护**：
-  - 保留 `engine.mjs` 的连续 3 天 `/v2/report` 400 暂停自动上报、`runner.mjs` 的连续 3 次网络故障暂停 10 分钟、上游风控（`isRestricted`）当日暂停该账号自动任务、`webagent.mjs` 缺 `CODEBUDDY_API_KEY`（`10034`）当日暂停自动网页会话，以及手动触发对这些限制的显式重试/清除语义。
+  - 保留 `engine.mjs` 的连续 3 天 `/v2/report` 400 暂停自动上报、`runner.mjs` 的同线路连续 3 次网络故障暂停新定时任务 10 分钟（只有共用同一代理才跨版本共享，同线路成功联机才解除）、上游风控（`isRestricted`）当日暂停该账号自动任务、`webagent.mjs` 缺 `CODEBUDDY_API_KEY`（`10034`）当日暂停自动网页会话，以及手动触发对这些限制的显式重试/清除语义。
   - 保留 `pageRequest` 的 `request.id` 去重与 10 分钟过期校验、`tick` 的 7 天 `slots` / `reports` 清理与重启后 `running`/`queued` → `interrupted` 恢复语义。
 
 ### 3.4 测试标准

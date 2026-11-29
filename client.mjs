@@ -75,6 +75,7 @@ export class WorkBuddyClient {
     this.signal = signal;
     this.limits = limits;
     this.lastRequest = 0;
+    this.networkResponses = 0;
     this.site = sites[account.realm] || sites.cn;
   }
 
@@ -107,7 +108,9 @@ export class WorkBuddyClient {
     const signal = this.signal ? AbortSignal.any([this.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
     try {
       // Omitting proxy lets Bun inherit HTTP(S)_PROXY, even for saved direct mode.
-      return await this.fetcher(url, { ...init, signal, proxy: this.proxy || false });
+      const response = await this.fetcher(url, { ...init, signal, proxy: this.proxy || false });
+      this.networkResponses++;
+      return response;
     } catch (error) {
       const refused = /^Proxy refused to open a tunnel: (\d{3}\b.*)/i.exec(error.message);
       if (refused) throw new Error(`HTTP 代理无法连接 ${new URL(url).hostname}（${refused[1]}）。请检查代理节点和分流；可直连时，到设置清空对应代理再刷新。`, { cause: error });

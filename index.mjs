@@ -181,7 +181,7 @@ export const WorkBuddyPlusPlugin = async (input, options) => {
       execute: args => rpc("/api/run", args)
     },
     board: {
-      description: "WorkBuddy Plus 国内版与国际版账号的积分余额与积分包到期、近 7 天官方用量、猫猫旅行状态和连登天数。约每 10 分钟刷新；不会返回登录密钥。",
+      description: "WorkBuddy Plus 国内版与国际版账号的积分余额与积分包到期、近 7 天官方用量、猫猫旅行状态和连登天数。余额约每 3 分钟、近 7 天用量约每 15 分钟刷新；不会返回登录密钥。",
       args: { type: "object", properties: {}, additionalProperties: false },
       execute: () => rpc("/api/board")
     },
