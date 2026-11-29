@@ -22,18 +22,42 @@ const sources = [
 ];
 const amountOf = message => { const m = String(message).match(/([\d.]+)\s*积分/); return m ? Number(m[1]) : null; };
 
-export function sourceOf(grant, logs, signed) {
-  let best = null;
-  for (const log of logs) {
-    const t = Date.parse(log.at), gap = Math.min(Math.abs(t - grant.at), grant.start ? Math.abs(t - grant.start) : Infinity);
-    if (!(gap <= near)) continue;
-    const hit = sources.find(([pattern]) => pattern.test(log.message));
-    if (!hit || amountOf(log.message) !== grant.credit) continue;
-    if (!best || gap < best.gap) best = { gap, label: hit[1] };
+// A success record can explain at most one grant. Do not break time ties
+// by input order, or reassign an unused record to its next-best candidate.
+function nearestGrants(grants, credit, time, useStart) {
+  let gap = Infinity, indices = [];
+  for (const [i, grant] of grants.entries()) {
+    if (grant.credit !== credit) continue;
+    const distance = Math.min(Math.abs(time - grant.at), useStart && grant.start ? Math.abs(time - grant.start) : Infinity);
+    if (!(distance <= near)) continue;
+    if (distance < gap) { gap = distance; indices = [i]; }
+    else if (distance === gap) indices.push(i);
   }
-  if (best) return best.label;
-  if (signed?.credit === grant.credit && Math.abs(signed.at - grant.at) <= near) return "每日签到";
-  return "";
+  return { gap, indices };
+}
+
+function matchSources(grants, logs, signed) {
+  const best = new Map();
+  for (const log of logs) {
+    const hit = sources.find(([pattern]) => pattern.test(log.message));
+    if (!hit) continue;
+    const { gap, indices } = nearestGrants(grants, amountOf(log.message), Date.parse(log.at), true);
+    for (const i of indices) {
+      const previous = best.get(i);
+      if (!previous || gap < previous.gap) best.set(i, { gap, label: indices.length === 1 ? hit[1] : "" });
+      else if (gap === previous.gap) best.set(i, { gap, label: "" });
+    }
+  }
+  // Magpie's check-in is a fallback, not a second chance to use a receipt.
+  if (signed) {
+    const { gap, indices } = nearestGrants(grants, signed.credit, signed.at, false);
+    for (const i of indices) if (!best.has(i)) best.set(i, { gap, label: indices.length === 1 ? "每日签到" : "" });
+  }
+  return best;
+}
+
+export function sourceOf(grant, logs, signed) {
+  return matchSources([grant], logs, signed).get(0)?.label || "";
 }
 
 // The old success log has a tier ID but no number. Resolve it from the
@@ -66,22 +90,28 @@ export function ledger(balance, usage, logs, signed, now = Date.now(), days = 7,
   const midnight = t => Date.parse(`${beijingDay.format(t)}T00:00:00+08:00`);
   const since = midnight(now - (days - 1) * 86400_000), start = midnight(now);
   const earned = { day: beijingDay.format(now), total: 0, modules: {} };
-  const grants = (balance?.grants || []).filter(g => g.at >= since);
+  // Include earlier rows when matching, even if the display window excludes
+  // them: midnight and the display cutoff do not renew a success record.
+  const grants = balance?.grants || [];
+  const recordedSources = matchSources(grants, logs, signed);
   const redemptions = matchRedemptions(grants, logs, tierCredits);
-  const entries = grants.map(original => {
+  const entries = grants.flatMap((original, i) => {
+    if (!(original.at >= since)) return [];
     const { grantReason, ...grant } = original;
-    const recorded = sourceOf(grant, logs, signed);
-    const activityReward = !recorded && (!grantReason || genericActivityReasons.has(grantReason)) && reward(grant, realm);
+    const evidence = recordedSources.get(i), recorded = evidence?.label || "";
+    const activityReward = !evidence && (!grantReason || genericActivityReasons.has(grantReason)) && reward(grant, realm);
     const source = grantReason || recorded || (activityReward ? "每日活跃奖励" : "来源未确认");
     if (grant.at >= start && grant.at <= now) {
       // Use matched evidence for the broad growth label, without replacing it in the ledger.
-      const matchedGrowth = grantReason === "成长计划奖励" && (recorded === "成长任务" || recorded === "猫猫旅行");
-      const matchedStreak = !recorded && redemptions.get(original) === true;
+      // A competing or ambiguous redemption must not be silently relabeled
+      // as growth; a strict redemption must also have no competing log.
+      const matchedGrowth = grantReason === "成长计划奖励" && !redemptions.has(original) && (recorded === "成长任务" || recorded === "猫猫旅行");
+      const matchedStreak = !evidence && redemptions.get(original) === true;
       const group = matchedStreak ? "streak" : modules.get(matchedGrowth ? recorded : source) || (activityReward ? "active" : "other");
       earned.total = round(earned.total + grant.credit);
       earned.modules[group] = round((earned.modules[group] || 0) + grant.credit);
     }
-    return { ...grant, source, ...(grantReason && activityReward ? { activityReward } : {}) };
+    return [{ ...grant, source, ...(grantReason && activityReward ? { activityReward } : {}) }];
   });
   const bySource = new Map();
   for (const e of entries) bySource.set(e.source, round((bySource.get(e.source) || 0) + e.credit));
