@@ -1,4 +1,4 @@
-# WorkBuddy Plus Windows read-only diagnostic, review draft 0.1.
+# WorkBuddy Plus Windows read-only diagnostic.
 # Windows PowerShell 5.1; no external dependencies or configuration writes.
 [CmdletBinding()]
 param(

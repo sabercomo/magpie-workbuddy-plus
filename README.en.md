@@ -539,6 +539,14 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.15 changes**
+
+- One background process owns each data directory, even across different ports. Upgrades still wait for active jobs before taking over.
+- Scheduled slots store their outcomes separately from execution history. A completed slot does not rerun after a restart just because its job record has been pruned.
+- Connection failure counts, pauses and recovery are scoped to each route. China and WorkBuddy AI share a pause only when they use the same proxy; a successful international direct connection does not clear a China proxy pause.
+- Balances still refresh about every three minutes, and deductions are still polled every minute. Seven-day usage and model catalogs now refresh about every 15 and 30 minutes, respectively. Late deduction polls cannot overwrite a new snapshot, and a poll without a usable cursor starts five minutes back.
+- The source includes a [read-only Windows background diagnostic](scripts/diagnose-windows.ps1) for local ports, TCP and HTTP. It does not change system settings or start or stop the service.
+
 **v0.8.14 changes**
 
 - Fix Today’s Receipts reusing one reward record for multiple grants of the same amount. Each ordinary reward record can match at most one grant. Credits whose source cannot be confirmed stay under Other; receipt totals are unchanged.
