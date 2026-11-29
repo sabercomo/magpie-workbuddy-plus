@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { catalog, creditsOf, enterpriseModels, intlModels, reasoningOf } from "../models.mjs";
+import { pickModel, fallback } from "../webagent.mjs";
+
+test("automatic selection never treats an expired cached discount as free", () => {
+  const list = { models: [{ id: "hy3", rate: 1, promo: { rate: 0, until: 1000 } }] };
+  assert.equal(pickModel(list, "auto", 999).id, "hy3");
+  assert.equal(pickModel(list, "auto", 1000).id, fallback);
+});
 
 const now = Date.parse("2026-11-02T15:00:00+08:00");
 const config = {

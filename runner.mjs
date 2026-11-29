@@ -18,11 +18,32 @@ import { syncChoices, syncView } from "./sync/view.mjs";
 class PageRejection extends Error {} // Validation before a job is created, never an execution error.
 
 const NETWORK_FAILURES = 3, NETWORK_PAUSE_MS = 10 * 60_000;
+const HISTORY_MAX_AGE = 15 * 60_000, MODELS_MAX_AGE = 30 * 60_000;
 const PAGE_REQUEST_MAX_AGE = 10 * 60_000;
 const CAMPAIGN_CLOSED_MAX_AGE = 10 * 60_000;
 const actionNames = { all: "全部任务", activity: "连登活跃", tasks: "成长任务", sweep: "补领奖励", task: "单项任务", travel: "猫猫旅行", buddy: "Buddy 盲盒", compensation: "官方补偿", bonus: "连登福利", night: "夜猫子", web: "网页会话", inspect: "状态查询" };
 const logChannel = action => action === "web" ? "chat" : action === "inspect" ? "system" : "task";
 const visibleJob = job => !(job.actions?.length === 1 && job.actions[0] === "keepalive");
+const retryable = status => ["failed", "partial", "deferred", "interrupted"].includes(status);
+
+function networkRoute(config, realm) {
+  let proxy = proxyFor(config, realm);
+  if (!proxy) return realm === "intl" ? "direct:intl" : "direct:cn";
+  // Equivalent URLs share the route, but the key must never expose proxy credentials.
+  try { proxy = new URL(proxy).href; } catch {}
+  return `proxy:${createHash("sha256").update(proxy).digest("hex")}`;
+}
+
+const boardSource = (config, a) => [config.magpieDir, a.id, a.key, a.auth.enterpriseId, a.auth.domain];
+const usageScope = (config, a) => JSON.stringify([...boardSource(config, a), config.timezone]);
+function recentUsage(first, other, oldestDay) {
+  const rows = new Map([...other, ...first].map(r => [r.rid, r]));
+  return [...rows.values()].filter(r => r.when.slice(0, 10) >= oldestDay).sort((a, b) => b.at - a.at).slice(0, 50);
+}
+function usageView(sample) {
+  if (!sample.summary) return;
+  return { ...sample.summary, recent: sample.recent.map(({ rid, when, ...row }) => row), ...(sample.synced ? { synced: new Date(sample.synced).toISOString() } : {}) };
+}
 
 // A LaunchAgent's PATH is only the system's, so the usual install places
 // (Magpie's own ~/.local/bin link, Homebrew, the app) are looked in too. On
@@ -130,7 +151,11 @@ export class Runner {
     this.pageFile = pageFile;
     this.board = { at: 0, accounts: [] };
     this.boardStale = true;
+    this.usageSamples = new Map();
+    this.modelSnapshot = null;
     this.state = readJSON(join(dir, "state.json"));
+    delete this.state.network; // The old global pause has no attributable route.
+    delete this.state.usage; // Restart seeds deductions from fresh reads, not an old login slot.
     this.state.pageReceipts ??= this.state.pageRequest ? [this.state.pageRequest] : [];
     this.controllers = new Map();
     this.active = 0;
@@ -142,6 +167,11 @@ export class Runner {
       job.finished = new Date().toISOString();
       for (const row of job.queue || []) if (["queued", "running"].includes(row.status)) row.status = "interrupted";
       job.logs.push({ at: job.finished, message: "服务重启中断了执行；定时任务会在重试窗口补跑" });
+    }
+    const jobs = new Map(this.state.jobs.map(job => [job.id, job]));
+    for (const slot of Object.values(this.state.slots)) {
+      const job = jobs.get(slot.job);
+      if (job) { slot.status = job.status; slot.finished = job.finished; }
     }
     this.save();
   }
@@ -180,6 +210,24 @@ export class Runner {
       if (!activities.size) this.campaignClosures.delete(account);
     }
   }
+  networkPause(config, realm, now = Date.now()) {
+    const state = this.state.networkByRoute?.[networkRoute(config, realm)];
+    return state?.pausedUntil > now ? state : null;
+  }
+  networkNotice(config, now) {
+    const groups = new Map();
+    for (const [realm, label] of [["cn", "国内版"], ["intl", "国际版"]]) {
+      const pause = this.networkPause(config, realm, now);
+      if (pause) groups.set(pause, [...(groups.get(pause) || []), label]);
+    }
+    if (!groups.size) return null;
+    const latest = [...groups.keys()].reduce((a, b) => a.pausedUntil >= b.pausedUntil ? a : b);
+    const message = [...groups].map(([pause, labels]) => {
+      const time = groups.size > 1 ? `暂停至 ${calendar(new Date(pause.pausedUntil), config.timezone).time}；` : "";
+      return `${labels.join("、")}：${time}${pause.last?.message || "手动执行仍可用"}`;
+    }).join("；");
+    return { until: latest.pausedUntil, at: latest.last?.at, message };
+  }
   // The check-in is read on every publish: Magpie claims it at midnight,
   // between board refreshes.
   boardView() {
@@ -190,7 +238,6 @@ export class Runner {
       try { sync.choices = syncChoices(readJSON(join(config.magpieDir, "plugin-auth.json")), sync.target); } catch { sync.choices = []; }
     }
     const onDay = value => value && calendar(new Date(value), config.timezone).day === day;
-    const network = this.state.network;
     const jobs = [], prizeReminders = [], pastPrizeJobs = [];
     const personal = new Set(this.board.accounts.filter(a => !a.enterprise).map(a => a.id));
     for (const job of this.state.jobs) {
@@ -227,7 +274,7 @@ export class Runner {
         };
       }), models: this.board.models || null,
       intl: { enabled: config.intlEnabled && !syncPaused, web: config.intlWeb !== false, accounts: this.board.accounts.filter(a => a.realm === "intl").length }, request: this.state.pageRequest || null, pageReceipts: this.state.pageReceipts, today: this.today(config, new Date(), syncPaused), signin: this.signin,
-      networkPaused: network?.pausedUntil > Date.now() ? { until: network.pausedUntil, at: network.last?.at, message: network.last?.message } : null,
+      networkPaused: this.networkNotice(config, now),
       jobs, prizeReminders, pastPrizeJobs
     };
   }
@@ -243,7 +290,8 @@ export class Runner {
       : limited ? "limited" : Object.values(limits).some(l => l.resets > now) ? "quota" : failures >= 3 ? "failed" : failures ? "attention" : "normal";
     const active = this.state.jobs.flatMap(j => j.queue || []).find(r => r.account === account.id && r.status === "running");
     const next = this.today(config).slots.find(s => s.kind.startsWith("intl-") === (account.realm === "intl") && s.status === "upcoming" && !s.paused);
-    return { state, failures, lastSuccess: successful?.results.find(r => r.ok)?.at || successful?.job.finished || successful?.job.started || null, cooldownUntil: Math.max(active?.retryAt || 0, this.state.network?.pausedUntil || 0), next: !account.enterprise && !["disabled", "paused", "restricted"].includes(state) && next ? next.runAt : null };
+    const pause = this.networkPause(config, account.realm, now);
+    return { state, failures, lastSuccess: successful?.results.find(r => r.ok)?.at || successful?.job.finished || successful?.job.started || null, cooldownUntil: Math.max(active?.retryAt || 0, pause?.pausedUntil || 0), next: !account.enterprise && !["disabled", "paused", "restricted"].includes(state) && next ? next.runAt : null };
   }
   // Magpie may load the plugin from a folder other than the one this service
   // runs from (a GitHub install beside the LaunchAgent copy); its page reads
@@ -300,7 +348,7 @@ export class Runner {
     const slots = plan(config).flatMap(({ kind, times, on }) => times.map(at => {
       const record = this.state.slots[`${day}:${kind}:${at}`], job = record && this.state.jobs.find(j => j.id === record.job), runAt = shifted(day, kind, at, this.spread(config), this.salt());
       // The night task only counts 23:00–08:00; past that window a missed slot is gone.
-      const status = job ? job.status : runAt > time ? "upcoming" : kind === "night" && time >= "08:00" ? "missed" : "pending";
+      const status = job?.status ?? record?.status ?? (runAt > time ? "upcoming" : kind === "night" && time >= "08:00" ? "missed" : "pending");
       return { kind, at, runAt, status, attempts: record?.attempts || 0, ...(on && !syncPaused ? {} : { paused: true }) };
     })).sort((a, b) => a.at.localeCompare(b.at) || a.kind.localeCompare(b.kind));
     return { timezone: config.timezone, spread: this.spread(config), slots, next: slots.find(s => s.status === "upcoming" && !s.paused) || null };
@@ -325,6 +373,27 @@ export class Runner {
     if (removed.length) { this.state.pageTargets = targets.filter(f => !removed.includes(f)); this.save(); }
     return written;
   }
+  async refreshModels(config, list) {
+    const mine = list.find(a => a.realm === "cn" && !a.enterprise), firm = list.find(a => a.realm === "cn" && a.enterprise), abroad = intlAccount(config);
+    const now = Date.now();
+    const scope = JSON.stringify([firm, mine, abroad].map(a => a && [...boardSource(config, a), a.name, a.auth.expires, a.auth.expires > 0 && a.auth.expires <= now]));
+    const saved = this.modelSnapshot;
+    if (saved?.scope === scope && now < saved.until) return saved.models;
+    const models = { at: now };
+    const client = account => new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions });
+    for (const [kind, account, read] of [
+      ["ent", firm, a => enterpriseModels(client(a))],
+      ["cn", mine, a => chinaModels(client(a))],
+      ["intl", abroad, a => intlModels(a, { proxy: proxyFor(config, "intl"), ...(this.clientOptions.fetcher ? { fetcher: this.clientOptions.fetcher } : {}) })]
+    ]) {
+      if (!account) continue;
+      try { models[kind] = await read(account); }
+      catch (e) { models[kind] = { error: e.message.slice(0, 160) }; }
+    }
+    const offers = Object.values(models).flatMap(r => r.models || []).map(m => m.promo?.until).filter(t => t > now);
+    this.modelSnapshot = { scope, models, until: Math.min(now + MODELS_MAX_AGE, ...offers) };
+    return models;
+  }
   refreshBoard(maxAge = 0, ids) {
     if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !this.list().some(a => a.id === id)))) throw new Error("账号列表无效");
     if (this.boarding) return this.boarding;
@@ -337,7 +406,9 @@ export class Runner {
     this.boardStale = false;
     const config = this.config();
     this.boarding = (async () => {
-      const list = this.list(), rows = ids?.length ? this.board.accounts.filter(row => !ids.includes(row.id) && list.some(a => a.id === row.id)) : [];
+      const list = this.list(), scopes = new Map(list.map(a => [a.id, usageScope(config, a)]));
+      const samples = new Map([...this.usageSamples].filter(([id, sample]) => scopes.get(id) === sample.scope));
+      const rows = ids?.length ? this.board.accounts.filter(row => !ids.includes(row.id) && samples.has(row.id)) : [];
       for (const [id, activities] of this.campaignClosures) {
         for (const [code, until] of activities) if (until <= Date.now()) activities.delete(code);
         if (!activities.size || !list.some(a => a.id === id)) this.campaignClosures.delete(id);
@@ -354,8 +425,11 @@ export class Runner {
           } else if (!mine[model] || entry.checked >= (mine[model].checked || 0)) mine[model] = entry;
         }
       }
+      const collected = [];
       for (const account of list.filter(a => !ids?.length || ids.includes(a.id))) {
-        const row = await collect(account, new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions, taskCache: this.taskCache }), config, memory[account.id] ||= {});
+        const at = Date.now(), day = calendar(new Date(at), config.timezone).day;
+        const saved = samples.get(account.id), history = saved?.day !== day || at - saved.at >= HISTORY_MAX_AGE;
+        const row = await collect(account, new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions, taskCache: this.taskCache }), config, memory[account.id] ||= {}, undefined, { history, usageIds: true });
         // The long cache is display-only, used on a failed read. Execution never
         // trusts it for accepting or claiming tasks.
         const snapshots = this.state.taskSnapshots ||= {};
@@ -363,24 +437,31 @@ export class Runner {
         else if (row.errors.tasks && snapshots[account.id] && Date.now() - snapshots[account.id].at < config.progressCacheHours * 3600_000) {
           row.tasks = { ...snapshots[account.id].tasks, cachedAt: snapshots[account.id].at };
         }
-        rows.push({ ...row, key: account.key });
+        collected.push({ row, key: account.key, saved, history, at, day });
       }
       for (const id of Object.keys(this.state.taskSnapshots || {})) if (!list.some(a => a.id === id)) delete this.state.taskSnapshots[id];
       this.save();
-      // One personal login reads China's list; an enterprise login reads its enterprise's own.
-      const models = { at: Date.now() }, china = list.filter(a => a.realm !== "intl"), mine = china.find(a => !a.enterprise), firm = china.find(a => a.enterprise), abroad = intlAccount(config);
-      if (firm) {
-        try { models.ent = await enterpriseModels(new WorkBuddyClient(firm, config, { gap: 300, ...this.clientOptions })); }
-        catch (e) { models.ent = { error: e.message.slice(0, 160) }; }
+      const models = await this.refreshModels(config, list);
+      // Commit the summaries with the board. A heartbeat that finished while
+      // these reads were in flight already added its deductions to saved.recent.
+      for (const { row, key, saved, history, at, day } of collected) {
+        const sample = saved || { scope: scopes.get(row.id), recent: [] };
+        if (history) {
+          sample.at = at;
+          sample.error = row.errors.usage;
+          if (row.usage) {
+            const { recent, ...summary } = row.usage;
+            sample.summary = summary;
+            sample.recent = recentUsage(recent, sample.recent, summary.days[0].date);
+          } else if (saved?.day !== day) delete sample.summary;
+          sample.day = day;
+        }
+        row.usage = usageView(sample);
+        if (sample.error) row.errors.usage = sample.error;
+        samples.set(row.id, sample);
+        rows.push({ ...row, key });
       }
-      if (mine) {
-        try { models.cn = await chinaModels(new WorkBuddyClient(mine, config, { gap: 300, ...this.clientOptions })); }
-        catch (e) { models.cn = { error: e.message.slice(0, 160) }; }
-      }
-      if (abroad) {
-        try { models.intl = await intlModels(abroad, { proxy: proxyFor(config, "intl"), ...(this.clientOptions.fetcher ? { fetcher: this.clientOptions.fetcher } : {}) }); }
-        catch (e) { models.intl = { error: e.message.slice(0, 160) }; }
-      }
+      this.usageSamples = samples;
       this.board = { at: Date.now(), accounts: rows, models };
       return this.board;
     })().finally(() => { this.boarding = null; this.publish(); });
@@ -389,10 +470,9 @@ export class Runner {
   }
   // The minute-by-minute read that keeps deductions fresh between the heavier
   // full refreshes. It pulls only the requests since each account's cursor,
-  // folds them into state.usage, and rewrites the board's recent list in place
+  // merges them into the board's recent list without replacing the summary
   // — no re-reading balances, travel, tasks or the seven-day paging. A 429 or
   // a refused read parks that account for a few minutes instead of retrying.
-  usage_() { return (this.state.usage ||= {}); }
   async heartbeat() {
     if (this.boarding) return this.board; // a full refresh is already reading; skip this beat
     const config = this.config(), board = this.board;
@@ -401,30 +481,17 @@ export class Runner {
     // each is matched back to its board row by id to fold the result on.
     let logins;
     try { logins = this.list(); } catch { return board; }
-    const enabled = new Set(logins.filter(a => a.enabled !== false).map(a => a.id));
-    const usage = this.usage_(), skipped = this.state.usageSkip ||= {};
-    const keyOf = a => String(a.key || a.id);
-    const pad5 = t => { const c = calendar(new Date(t - 5 * 60_000), config.timezone); return `${c.day} ${c.time}`; };
-    const day7 = new Date(Date.now() - 6 * 86400_000).setHours(0, 0, 0, 0);
-    const next = await Promise.all(logins.map(async login => {
-      const k = keyOf(login);
-      if (!enabled.has(login.id) || Date.now() < (skipped[k] || 0)) return;
-      const rec = usage[k] ||= { rows: [], lastAt: "", synced: 0 };
+    const skipped = this.state.usageSkip ||= {};
+    const oldest = calendar(new Date(Date.now() - 6 * 86400_000), config.timezone).day;
+    const results = await Promise.all(logins.map(async login => {
+      const k = String(login.key || login.id), sample = this.usageSamples.get(login.id);
+      if (login.enabled === false || sample?.scope !== usageScope(config, login) || Date.now() < (skipped[k] || 0)) return;
       // A cursor older than an hour, or none at all, starts a fresh window.
-      const since = rec.lastAt && Date.now() - rec.synced < 3600_000 ? rec.lastAt : pad5(Date.now());
+      const since = sample.lastAt && Date.now() - sample.synced < 3600_000 ? sample.lastAt : "";
       try {
         const { rows } = await usageSince(new WorkBuddyClient(login, config, { gap: 300, ...this.clientOptions }), config.timezone, since);
-        if (!rows.length) { rec.synced = Date.now(); delete skipped[k]; return; }
-        const known = new Set(rec.rows.map(r => r.rid));
-        const fresh = rows.filter(r => !known.has(r.rid));
-        if (fresh.length) {
-          rec.rows = [...fresh.map(({ rid, at, credit, model, client }) => ({ rid, at, credit, ...(model ? { model } : {}), ...(client ? { client } : {}) })), ...rec.rows];
-          rec.rows.sort((x, y) => y.at - x.at);
-          rec.rows = rec.rows.filter(r => r.at >= day7).slice(0, 500);
-          rec.lastAt = rows[0].when || rec.lastAt;
-        }
-        rec.synced = Date.now();
         delete skipped[k];
+        return { id: login.id, sample, rows, at: Date.now() };
       } catch (e) {
         // 429 (or any refusal) parks the account; one stuck login shouldn't
         // keep hammering upstream or drag the rest of the beat down.
@@ -432,18 +499,20 @@ export class Runner {
         else skipped[k] = Date.now() + 60_000;
       }
     }));
-    await Promise.all(next);
-    // Fold the merged rows back onto the board's accounts (recent list only).
+    // Discard a superseded poll before it can update either the board or its usage cache.
+    if (this.board !== board) return this.board;
+    const accounts = new Map(board.accounts.map(a => [a.id, a]));
     let touched = false;
-    for (const a of board.accounts) {
-      const rec = usage[keyOf(a)];
-      if (!rec || !rec.rows.length || !a.usage) continue;
-      const keep = (a.usage.recent || []).length || 50;
-      const merged = rec.rows.slice(0, Math.max(keep, 10)).map(({ rid, when, ...rest }) => rest);
-      // Personal accounts can count their charged requests from the rows.
-      if (!a.enterprise) a.usage = { ...a.usage, recent: merged, charges: Math.max(a.usage.charges || 0, rec.rows.length), free: a.usage.free };
-      else a.usage = { ...a.usage, recent: merged };
-      a.usage.synced = new Date(rec.synced).toISOString();
+    for (const result of results) {
+      if (!result) continue;
+      const { id, sample, rows, at } = result;
+      sample.synced = at;
+      if (rows.length) sample.lastAt = rows[0].when;
+      if (!rows.length && !sample.recent.length) continue;
+      sample.recent = recentUsage(rows, sample.recent, oldest);
+      const a = accounts.get(id);
+      if (!a || !sample.summary) continue;
+      a.usage = usageView(sample);
       touched = true;
     }
     if (touched) { this.board = { ...board, at: board.at }; this.publish(); }
@@ -510,7 +579,7 @@ export class Runner {
   busy(ids) {
     return this.state.jobs.some(job => ["queued", "running"].includes(job.status) && job.accounts.some(a => ids.includes(a)));
   }
-  submit(requestedActions, ids, trigger = "manual", { task, retryOf, accountActions, pageReceipt } = {}) {
+  submit(requestedActions, ids, trigger = "manual", { task, retryOf, accountActions, pageReceipt, slot } = {}) {
     if (!Array.isArray(requestedActions) || !requestedActions.length || requestedActions.some(a => !actions.includes(a))) throw new PageRejection("无效的操作");
     if (requestedActions.includes("task") && (typeof task !== "string" || !/^[A-Za-z0-9_.-]{1,80}$/.test(task))) throw new PageRejection("无效的任务");
     const single = requestedActions.includes("task") ? task : undefined;
@@ -521,13 +590,20 @@ export class Runner {
     const job = { id: randomUUID(), actions: requestedActions, ...(single ? { task: single } : {}), accounts: selected.map(a => a.id), trigger, status: "queued", created: new Date().toISOString(), logs: [], results: [], retries: [], ...(retryOf ? { retryOf } : {}), queue: selected.map(a => ({ account: a.id, actions: accountActions?.[a.id] || requestedActions, status: "queued", completed: 0, total: (accountActions?.[a.id] || requestedActions).length })) };
     const { jobs, pageRequest, pageReceipts } = this.state;
     this.state.jobs = [job, ...jobs].filter((j, i) => i < 100 || ["queued", "running"].includes(j.status));
+    if (slot) {
+      job.day = slot.day;
+      job.attempt = (slot.previous?.attempts || 0) + 1;
+      this.state.slots[slot.key] = { job: job.id, attempts: job.attempt, status: job.status };
+    }
     if (pageReceipt) this.rememberPageReceipt({ ...pageReceipt, job: job.id, ok: true });
     try { this.save(); }
     catch (error) {
       Object.assign(this.state, { jobs, pageRequest, pageReceipts });
+      if (slot?.previous) this.state.slots[slot.key] = slot.previous;
+      else if (slot) delete this.state.slots[slot.key];
       throw error;
     }
-    this.run(job, selected).catch(e => {
+    this.run(job, selected, slot?.key).catch(e => {
       // A persistence/programming failure must remain visible to the process
       // supervisor; normal per-action upstream errors are recorded by run().
       console.error(e);
@@ -560,7 +636,7 @@ export class Runner {
   }
   retry(id, pageReceipt) {
     const previous = this.state.jobs.find(j => j.id === id);
-    if (!previous || !["failed", "partial", "deferred", "interrupted"].includes(previous.status)) throw new PageRejection("没有需要重试的操作");
+    if (!previous || !retryable(previous.status)) throw new PageRejection("没有需要重试的操作");
     const accountActions = {};
     for (const account of previous.accounts) {
       const failures = previous.results.filter(r => r.account === account && !r.ok).map(r => r.action);
@@ -572,17 +648,18 @@ export class Runner {
     if (!ids.length) throw new PageRejection("没有需要重试的操作");
     return this.submit([...new Set(Object.values(accountActions).flat())], ids, "manual", { task: previous.task, retryOf: previous.id, accountActions, pageReceipt });
   }
-  async run(job, list) {
-    const controller = new AbortController(), round = { stop: false };
+  async run(job, list, slotKey) {
+    const controller = new AbortController(), stoppedRoutes = new Set();
+    const scheduled = job.trigger.startsWith("schedule:");
     this.controllers.set(job.id, controller);
     const pending = [];
     for (const [index, snapshot] of list.entries()) {
-      if (index && job.trigger.startsWith("schedule:") && this.spread() > 0) {
+      if (index && scheduled && this.spread() > 0) {
         try { await delay(this.pace(), undefined, { signal: controller.signal }); }
         catch (e) { if (!controller.signal.aborted) throw e; break; }
       }
-      if (round.stop || controller.signal.aborted) break;
-      pending.push(this.runAccount(job, snapshot, controller, round));
+      if (controller.signal.aborted || (scheduled && stoppedRoutes.size && stoppedRoutes.has(networkRoute(this.config(), snapshot.realm)))) break;
+      pending.push(this.runAccount(job, snapshot, controller, stoppedRoutes));
     }
     await Promise.all(pending);
     for (const row of job.queue) if (row.status === "queued") row.status = controller.signal.aborted ? "cancelled" : "interrupted";
@@ -590,18 +667,22 @@ export class Runner {
     job.status = outcome.status;
     job.counts = outcome.counts;
     job.finished = new Date().toISOString();
+    const slot = this.state.slots[slotKey];
+    if (slot?.job === job.id) { slot.status = job.status; slot.finished = job.finished; }
     this.controllers.delete(job.id);
     this.boardStale = true;
     this.save();
     this.publish();
   }
-  async runAccount(job, snapshot, controller, round) {
+  async runAccount(job, snapshot, controller, stoppedRoutes) {
     const row = job.queue.find(r => r.account === snapshot.id);
     const acquired = await this.acquire(controller.signal);
     if (!acquired) { row.status = "cancelled"; return; }
     try {
-      if (controller.signal.aborted || round.stop) { row.status = controller.signal.aborted ? "cancelled" : "interrupted"; return; }
+      if (controller.signal.aborted) { row.status = "cancelled"; return; }
       const config = this.config();
+      const route = networkRoute(config, snapshot.realm);
+      if (stoppedRoutes.has(route)) { row.status = "interrupted"; return; }
       const scheduled = job.trigger.startsWith("schedule:");
       if (scheduled && syncView(config.magpieDir)?.paused) { row.status = "interrupted"; return; }
       const account = this.list().find(a => a.id === snapshot.id);
@@ -636,6 +717,7 @@ export class Runner {
         row.action = action; row.retryAt = 0;
         log(`开始${actionNames[action]}`);
         const result = { account: account.id, action, ok: false };
+        const responses = client.networkResponses;
         let stop = false;
         try {
           result.data = await perform(action, client, context);
@@ -645,13 +727,10 @@ export class Runner {
             this.save();
             log("账号限制标记已清除");
           }
-          if (this.state.network) {
-            this.state.network.failures = 0;
-            if (this.state.network.pausedUntil) {
-              delete this.state.network.pausedUntil;
-              delete this.state.network.last;
-              log("网络/代理已恢复，自动任务暂停已解除");
-            }
+          const network = this.state.networkByRoute?.[route];
+          if (network && client.networkResponses > responses) {
+            delete this.state.networkByRoute[route];
+            if (network.pausedUntil) log("网络/代理已恢复，自动任务暂停已解除");
           }
         } catch (e) {
           if (controller.signal.aborted) break;
@@ -660,7 +739,8 @@ export class Runner {
           if (e.partial) { result.partial = true; result.counts = e.counts; }
           if (dropped(e)) {
             result.network = true;
-            const network = this.state.network ||= { failures: 0 };
+            const routes = this.state.networkByRoute ||= {};
+            const network = routes[route] ||= { failures: 0 };
             network.failures = (network.failures || 0) + 1;
             network.last = { at: new Date().toISOString(), message: e.message.slice(0, 240), ...(e.diagnostic ? { diagnostic: String(e.diagnostic).slice(0, 240) } : {}) };
             if (network.failures >= NETWORK_FAILURES) {
@@ -672,7 +752,7 @@ export class Runner {
             }
             this.save();
             stop = true;
-            round.stop = true;
+            stoppedRoutes.add(route);
           } else if (e.restricted) {
             result.restricted = true;
             this.state.restricted ||= {};
@@ -707,14 +787,16 @@ export class Runner {
     const config = this.config();
     if (syncView(config.magpieDir, +now)?.paused) return;
     const { day, time } = calendar(now, config.timezone);
-    if (this.state.network?.pausedUntil > now.getTime()) return;
-    if (this.state.network?.pausedUntil) {
-      delete this.state.network.pausedUntil;
-      this.save();
+    const current = new Set([networkRoute(config, "cn"), networkRoute(config, "intl")]);
+    let changed = false;
+    for (const [route, network] of Object.entries(this.state.networkByRoute || {})) {
+      if (network.pausedUntil && network.pausedUntil <= +now) { delete network.pausedUntil; changed = true; }
+      if (!current.has(route) && !network.pausedUntil) { delete this.state.networkByRoute[route]; changed = true; }
     }
+    if (changed) this.save();
     // Each build keeps its own slots for personal accounts.
     for (const { kind, times, realm, actions: group, on } of plan(config)) {
-      if (!on) continue;
+      if (!on || this.networkPause(config, realm, +now)) continue;
       const ids = this.list().filter(a => a.enabled && !a.paused && !a.enterprise && a.realm === realm && this.state.restricted?.[a.id]?.day !== day).map(a => a.id);
       if (!ids.length || this.busy(ids)) continue;
       for (const slot of times) {
@@ -724,15 +806,10 @@ export class Runner {
         const key = `${day}:${kind}:${slot}`;
         const previous = this.state.slots[key];
         if (previous) {
-          const old = this.state.jobs.find(j => j.id === previous.job);
-          if (old && !["failed", "partial", "deferred", "interrupted"].includes(old.status)) continue;
-          if (previous.attempts >= 3 || (old && now - new Date(old.finished) < 15 * 60_000)) continue;
+          // With no outcome in a legacy record, don't assume it failed and replay it.
+          if (!retryable(previous.status) || previous.attempts >= 3 || now - new Date(previous.finished) < 15 * 60_000) continue;
         }
-        const job = this.submit(group, ids, `schedule:${kind}:${slot}`);
-        job.day = day;
-        job.attempt = (previous?.attempts || 0) + 1;
-        if (previous) job.retryOf = previous.job;
-        this.state.slots[key] = { job: job.id, attempts: (previous?.attempts || 0) + 1 };
+        this.submit(group, ids, `schedule:${kind}:${slot}`, { retryOf: previous?.job, slot: { key, day, previous } });
         // Retain a week of slot/event deduplication, rather than an unbounded ledger.
         const cutoff = calendar(new Date(now - 7 * 86400_000), config.timezone).day;
         for (const k of Object.keys(this.state.slots)) if (k.slice(0, 10) < cutoff) delete this.state.slots[k];

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -124,8 +124,51 @@ test("timer slots survive restart and do not run twice at the same minute", asyn
   runner.tick(new Date("2026-10-29T01:00:00Z")); await settled(runner);
   assert.equal(runner.state.jobs.length, 1);
   assert.equal(runner.state.jobs[0].status, "succeeded");
+  const file = join(p.dir, "state.json"), old = readJSON(file), key = "2026-10-29:tasks:09:00";
+  old.slots[key] = { job: old.slots[key].job, attempts: 1 }; // legacy record still has matching history
+  writeJSON(file, old);
   new Runner(p.dir).tick(new Date("2026-10-29T01:00:30Z"));
-  assert.equal(readJSON(join(p.dir, "state.json")).jobs.length, 1);
+  const restored = readJSON(file);
+  assert.equal(restored.jobs.length, 1);
+  assert.equal(restored.slots[key].status, "succeeded");
+});
+
+test("a successful slot survives job history eviction and a restart without rerunning", async t => {
+  const p = fixture(t), config = p.config();
+  config.enabled = true; config.schedules.tasks = ["09:00", "09:10"];
+  writeJSON(join(p.dir, "config.json"), config);
+  let calls = 0;
+  const client = { gap: 0, fetcher: async () => { calls++; return Response.json({ code: 0, data: { tasks: [] } }); } };
+  const runner = new Runner(p.dir, client), due = new Date("2026-10-29T01:00:00Z");
+  runner.tick(due);
+  await settled(runner);
+  const first = runner.state.jobs[0], key = "2026-10-29:tasks:09:00";
+  assert.equal(first.status, "succeeded");
+  assert.ok(calls > 0);
+
+  // Fill the visible history and let a real submission evict the successful job.
+  runner.state.jobs.unshift(...Array.from({ length: 99 }, (_, i) => ({ ...first, id: `history-${i}` })));
+  runner.submit(["inspect"], ["cn:u1"]);
+  await settled(runner);
+  assert.equal(runner.state.jobs.length, 100);
+  assert.ok(!runner.state.jobs.some(j => j.id === first.id));
+  config.schedules.tasks.unshift("08:50");
+  writeJSON(join(p.dir, "config.json"), config);
+  const legacyKey = "2026-10-29:tasks:08:50";
+  runner.state.slots[legacyKey] = { job: "evicted-before-the-upgrade", attempts: 1 };
+  runner.save();
+  const before = calls, restarted = new Runner(p.dir, client);
+  restarted.tick(new Date("2026-10-29T01:01:00Z"));
+  await settled(restarted);
+  assert.equal(calls, before, "no requests for the completed slot");
+  assert.equal(restarted.state.slots[key].job, first.id);
+  assert.equal(restarted.state.slots[legacyKey].attempts, 1, "an unknown legacy outcome is not retried");
+  assert.equal(restarted.today(config, due).slots.find(s => s.at === "09:00").status, "succeeded");
+
+  restarted.tick(new Date("2026-10-29T01:10:00Z"));
+  await settled(restarted);
+  assert.ok(calls > before, "a different due slot still runs");
+  assert.equal(restarted.state.jobs[0].trigger, "schedule:tasks:09:10");
 });
 
 test("the sweep slot runs its claim-only action without reporting events", async t => {
@@ -349,25 +392,36 @@ test("handoff verifies the listener when a service restarts without an observabl
 });
 
 test("a rate limit is retried, then defers the slot instead of failing it", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-29T01:10:00Z") });
   const p = fixture(t), config = p.config();
   config.enabled = true; config.schedules.tasks = ["09:10"];
   writeJSON(join(p.dir, "config.json"), config);
   let calls = 0, limited = true;
   const waits = [];
   const fetcher = async () => { calls++; return limited ? new Response("{}", { status: 429, headers: { "Retry-After": "2" } }) : Response.json({ code: 0, data: { tasks: [] } }); };
-  const runner = new Runner(p.dir, { gap: 0, fetcher, wait: async ms => { waits.push(ms); } });
-  runner.tick(new Date("2026-10-29T01:10:00Z")); await settled(runner);
+  const client = { gap: 0, fetcher, wait: async ms => { waits.push(ms); } };
+  const runner = new Runner(p.dir, client);
+  runner.tick(); await settled(runner);
   const first = runner.state.jobs[0];
   assert.equal(first.status, "deferred");
   assert.equal(calls, 3);
   assert.deepEqual(waits, [2000, 2000]);
   assert.match(first.logs.at(-1).message, /被限流/);
-  // Once the limit lifts, the slot's next retry runs and goes through.
+  // After eviction and restart, a known failure still observes the retry interval.
+  runner.state.jobs = [];
+  runner.save();
+  const restarted = new Runner(p.dir, client);
   limited = false;
-  first.finished = new Date("2026-10-29T01:10:30Z").toISOString();
-  runner.tick(new Date("2026-10-29T01:26:00Z")); await settled(runner);
-  assert.equal(runner.state.jobs.length, 2);
-  assert.ok(runner.state.jobs.some(j => j.status === "succeeded"));
+  t.mock.timers.tick(15 * 60_000 - 1);
+  restarted.tick();
+  assert.equal(restarted.state.jobs.length, 0);
+  assert.equal(calls, 3);
+  t.mock.timers.tick(1);
+  restarted.tick(); await settled(restarted);
+  assert.equal(restarted.state.jobs.length, 1);
+  assert.equal(restarted.state.jobs[0].status, "succeeded");
+  assert.equal(restarted.state.jobs[0].retryOf, first.id);
+  assert.equal(restarted.state.jobs[0].attempt, 2);
 });
 
 test("an upstream restriction pauses that account's automatic runs for the day", async t => {
@@ -472,7 +526,6 @@ test("consecutive network failures pause scheduled runs; a manual success clears
   for (let i = 0; i < 3; i++) { runner.submit(["tasks"], ["cn:u1"], `schedule:test:${i}`); await settled(runner); }
   assert.equal(calls, 3, "each failed job stops at its first network request");
   assert.equal(runner.state.jobs.length, 3);
-  assert.ok(runner.state.network.pausedUntil > Date.now());
   assert.match(runner.state.jobs[0].logs.at(-1).message, /网络\/代理连续失败 3 次/);
   assert.ok(runner.boardView().networkPaused?.until > Date.now());
 
@@ -482,9 +535,115 @@ test("consecutive network failures pause scheduled runs; a manual success clears
   assert.equal(runner.state.jobs.length, before);
   runner.clientOptions = { gap: 0, fetcher: async () => Response.json({ code: 0, data: { tasks: [] } }) };
   runner.submit(["tasks"], ["cn:u1"], "manual"); await settled(runner);
-  assert.equal(runner.state.network.pausedUntil, undefined);
-  assert.equal(runner.state.network.failures, 0);
+  assert.equal(runner.boardView().networkPaused, null);
   assert.match(runner.state.jobs[0].logs.map(l => l.message).join("\n"), /网络\/代理已恢复/);
+});
+
+const fixtureProxy = "http://fixture-user:fixture-proxy-secret@proxy.example.test";
+function networkFixture(t, intlProxy, proxy = fixtureProxy) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-29T01:10:00Z") });
+  const p = fixture(t), config = p.config();
+  Object.assign(config, { proxy, intlProxy, enabled: true, intlEnabled: true });
+  config.schedules.tasks = ["09:10"];
+  config.intlSchedules.daily = ["09:10"];
+  writeJSON(join(p.dir, "config.json"), config);
+  writeJSON(join(p.magpieDir, "plugin-auth.json"), { workbuddy: p.auth, "workbuddy-ai": { ...p.auth, uid: "u2" } });
+  const calls = [], failing = new Set();
+  const clientOptions = { gap: 0, fetcher: async (_url, init) => {
+    const uid = init.headers["X-User-Id"];
+    calls.push({ uid, proxy: init.proxy });
+    if (failing.has(uid)) throw Object.assign(new Error("ECONNREFUSED"), { code: "ECONNREFUSED" });
+    return Response.json({ code: 0, data: { tasks: [], streak: { days: 1 } } });
+  } };
+  const start = () => {
+    const runner = new Runner(p.dir, clientOptions);
+    runner.board.accounts = [{ id: "cn:u1", realm: "cn" }, { id: "intl:u2", realm: "intl" }];
+    return runner;
+  };
+  return { ...p, calls, failing, start };
+}
+
+test("different network routes neither block nor recover each other", async t => {
+  for (const [name, intlProxy, proxy, effectiveIntl] of [
+    ["international direct", "direct", fixtureProxy, false],
+    ["different proxies", "http://intl.example.test:8080", fixtureProxy, "http://intl.example.test:8080"],
+    ["different proxy credentials", "http://intl-user:other-secret@proxy.example.test", fixtureProxy, "http://intl-user:other-secret@proxy.example.test"],
+    ["both versions direct", "", "", false]
+  ]) await t.test(name, async t => {
+    const p = networkFixture(t, intlProxy, proxy);
+    let runner = p.start();
+    const run = async ids => { const job = runner.submit(["inspect"], ids); await settled(runner); return job; };
+    p.failing.add("u1");
+    const mixed = await run(["cn:u1", "intl:u2"]);
+    assert.deepEqual(mixed.results.map(r => [r.account, r.ok]), [["cn:u1", false], ["intl:u2", true]], "a failed route does not stop another route in the same batch");
+    assert.equal(p.calls.find(c => c.uid === "u2")?.proxy, effectiveIntl);
+    await run(["cn:u1"]);
+    assert.equal((await run(["intl:u2"])).status, "succeeded");
+    await run(["cn:u1"]);
+    assert.equal(runner.boardView().networkPaused?.until, Date.now() + 10 * 60_000, "successes on another route do not reset the failure count");
+
+    runner = p.start();
+    const view = runner.boardView();
+    assert.match(view.networkPaused.message, /国内版/);
+    assert.doesNotMatch(view.networkPaused.message, /国际版/);
+    assert.deepEqual(view.accounts.map(a => a.health.cooldownUntil), [view.networkPaused.until, 0]);
+    const before = p.calls.length;
+    runner.tick(); await settled(runner);
+    assert.equal(runner.state.jobs[0].trigger, "schedule:intl-daily:09:10");
+    assert.equal(runner.state.jobs[0].status, "succeeded");
+    assert.deepEqual([...new Set(p.calls.slice(before).map(c => c.uid))], ["u2"]);
+    assert.equal((await run(["intl:u2"])).status, "succeeded");
+    assert.equal(runner.boardView().networkPaused?.until, view.networkPaused.until);
+    assert.doesNotMatch(JSON.stringify([readJSON(join(p.dir, "state.json")), runner.status(), runner.boardView()]), /fixture-proxy-secret|other-secret/);
+
+    p.failing.clear();
+    assert.equal((await run(["cn:u1"])).status, "succeeded");
+    assert.equal(runner.boardView().networkPaused, null);
+    runner.tick(); await settled(runner);
+    assert.equal(runner.state.jobs[0].trigger, "schedule:tasks:09:10");
+    assert.equal(runner.state.jobs[0].status, "succeeded");
+  });
+});
+
+test("a shared proxy shares failures, pause and successful recovery across versions", async t => {
+  for (const [name, intlProxy] of [["inherited", ""], ["explicit equivalent URL", fixtureProxy + ":80/"]]) await t.test(name, async t => {
+    const p = networkFixture(t, intlProxy), runner = p.start();
+    const run = async (action, ids) => { const job = runner.submit([action], ids); await settled(runner); return job; };
+    p.failing.add("u1").add("u2");
+    const mixed = await run("inspect", ["cn:u1", "intl:u2"]);
+    assert.deepEqual(mixed.results.map(r => r.account), ["cn:u1"], "a failed shared route stops further accounts on that route");
+    await run("inspect", ["intl:u2"]);
+    await run("inspect", ["cn:u1"]);
+    const view = runner.boardView();
+    assert.ok(view.networkPaused?.until > Date.now());
+    assert.match(view.networkPaused.message, /国内版、国际版/);
+    assert.deepEqual(view.accounts.map(a => a.health.cooldownUntil), [view.networkPaused.until, view.networkPaused.until]);
+    const before = p.calls.length;
+    runner.tick(); await settled(runner);
+    assert.equal(p.calls.length, before);
+    assert.ok(!runner.state.jobs.some(j => j.trigger.startsWith("schedule:")));
+
+    await run("sweep", ["intl:u2"]); // this action is skipped without touching the proxy
+    assert.equal(p.calls.length, before);
+    assert.equal(runner.boardView().networkPaused?.until, view.networkPaused.until);
+    p.failing.clear();
+    assert.equal((await run("inspect", ["intl:u2"])).status, "succeeded");
+    assert.equal(runner.boardView().networkPaused, null);
+    runner.tick(); await settled(runner);
+    assert.deepEqual(runner.state.jobs.filter(j => j.trigger.startsWith("schedule:")).map(j => j.status), ["succeeded", "succeeded"]);
+  });
+});
+
+test("an upgrade does not assign a legacy global network pause to an unknown route", async t => {
+  const p = networkFixture(t, "direct"), stateFile = join(p.dir, "state.json");
+  const state = readJSON(stateFile);
+  state.network = { failures: 0, pausedUntil: Date.now() + 60_000 };
+  writeJSON(stateFile, state);
+  const runner = p.start();
+  assert.equal(runner.boardView().networkPaused, null);
+  assert.ok(!("network" in readJSON(stateFile)));
+  runner.tick(); await settled(runner);
+  assert.deepEqual(new Set(p.calls.map(c => c.uid)), new Set(["u1", "u2"]));
 });
 
 test("the board lists today's slots with how each went and which is next", async t => {
@@ -856,6 +1015,70 @@ test("a port held by another program makes the service exit and say why; a WorkB
   assert.match(taken.out, /已有 WorkBuddy Plus 在运行，本进程待命/);
   const duplicate = await start({ config: {} }, true);
   assert.equal(duplicate.code, 0, "an independent Windows plugin launch must not leave a waiting process");
+});
+
+test("standalone services cannot share a data directory across ports and can recover after a crash", { timeout: 10000 }, async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "wb-plus-owner-"))), copy = join(dir, "plugin");
+  const children = [];
+  t.after(async () => {
+    for (const { child, closed } of children) { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await closed; }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(join(copy, "page"), { recursive: true });
+  const root = new URL("../", import.meta.url);
+  for (const name of readdirSync(root).filter(n => n.endsWith(".mjs") || ["package.json", "sync"].includes(n))) {
+    cpSync(new URL(name, root), join(copy, name), { recursive: true });
+  }
+  const sockets = [createServer(), createServer()];
+  await Promise.all(sockets.map(server => new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve))));
+  const [a, b] = sockets.map(server => server.address().port);
+  await Promise.all(sockets.map(server => new Promise(resolve => server.close(resolve))));
+  const shared = join(dir, "state"), magpie = join(dir, "magpie");
+  const start = (port, data = shared) => {
+    const child = spawn(process.execPath, [join(copy, "server.mjs")], {
+      env: { ...process.env, WORKBUDDY_PLUS_DIR: data, WORKBUDDY_PLUS_MAGPIE_DIR: magpie, WORKBUDDY_PLUS_PORT: String(port), WORKBUDDY_PLUS_WINDOWS_LAUNCH: "" },
+      stdio: ["ignore", "ignore", "pipe"]
+    });
+    const proc = { child, base: `http://127.0.0.1:${port}`, stderr: "", closed: new Promise((resolve, reject) => child.once("error", reject).once("close", resolve)) };
+    child.stderr.on("data", chunk => { proc.stderr += chunk; });
+    children.push(proc);
+    return proc;
+  };
+  const status = proc => fetch(proc.base + "/api/status", { signal: AbortSignal.timeout(200) });
+  const ready = async proc => {
+    for (let i = 0; i < 100 && proc.child.exitCode === null; i++) {
+      if ((await status(proc).catch(() => null))?.ok) return;
+      await delay(10);
+    }
+    assert.fail(`service did not start: ${proc.stderr}`);
+  };
+  const owner = start(a);
+  await ready(owner);
+  const stateFile = join(shared, "state.json"), original = readFileSync(stateFile, "utf8") + "\n";
+  writeFileSync(stateFile, original);
+  const contender = start(b);
+  const outcome = await Promise.race([contender.closed, ready(contender).then(() => "listening", () => contender.closed)]);
+  assert.equal(outcome, 1, "another port cannot create a second owner");
+  assert.match(contender.stderr, /数据目录已被另一个后台使用/);
+  await assert.rejects(status(contender));
+  assert.equal(readFileSync(stateFile, "utf8"), original, "the contender exits without initializing the Runner");
+
+  const separate = start(b, join(dir, "other-state"));
+  await ready(separate);
+  assert.equal((await status(owner)).status, 200);
+  const reply = await fetch(owner.base + "/api/page", { method: "POST", headers: { "X-WorkBuddy-Plus": "1", "Content-Type": "application/json" }, body: JSON.stringify({ id: "owner-receipt", action: "pause", at: Date.now() }), signal: AbortSignal.timeout(500) });
+  assert.equal((await reply.json()).ok, true);
+  assert.equal(readJSON(stateFile).pageRequest.id, "owner-receipt");
+
+  owner.child.kill("SIGKILL"); await owner.closed;
+  separate.child.kill("SIGKILL"); await separate.closed;
+  const replacement = start(b);
+  await ready(replacement);
+  assert.equal(readJSON(stateFile).pageRequest.id, "owner-receipt");
+  const handoff = await fetch(replacement.base + "/api/handoff", { method: "POST", headers: { "X-WorkBuddy-Plus": "1", "Content-Type": "application/json" }, body: JSON.stringify({ version: "999.0.0" }), signal: AbortSignal.timeout(500) });
+  assert.equal(handoff.status, 202);
+  assert.equal(await replacement.closed, 0);
+  await ready(start(b));
 });
 
 // Windows' http.sys answers on some ports with nothing of ours there; the

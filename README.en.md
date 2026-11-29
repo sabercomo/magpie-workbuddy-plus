@@ -210,7 +210,7 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 | Situation | What happens |
 | --- | --- |
 | Three days of format failures for one task | HTTP 400 from `/v2/report` pauses automatic reporting for that task. A successful manual run clears the pause. |
-| Three consecutive network or proxy errors | Timeouts, refused connections or resets (`ECONNRESET`) pause automatic runs for 10 minutes. A successful manual run clears the pause. |
+| Three consecutive network errors on one route | Timeouts, refused connections or resets (`ECONNRESET`) pause new scheduled runs on that route for 10 minutes. Manual runs are still available and a successful request on the same route clears the pause. The two versions share a pause only when they use the same proxy; direct connections and different proxies are tracked separately. |
 | Wake or restart | Catches up on slots due that day after sleep, retries failures and avoids duplicate runs after a restart. |
 
 ### Board views and account details
@@ -219,7 +219,7 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 
 | Where | What it shows |
 | --- | --- |
-| Updates and balances | Read-only, refreshed every three minutes. China accounts signed in or out in Magpie appear within half a minute. Personal totals are separate by version, to two decimal places. |
+| Updates and balances | Read-only. Balances refresh about every three minutes, and deductions are still polled every minute. Seven-day usage refreshes about every 15 minutes and on the next refresh after midnight. China accounts signed in or out in Magpie appear within half a minute. Personal totals are separate by version, to two decimal places. |
 | Enterprise allowances | Separate from personal credits. Shows monthly team allowance, usage, reset time and daily team totals. Requests from this account are folded separately. |
 | Credit history | Seven days of grants, with time, amount, source, credit left and expiry, plus totals by source and spending. Same-name grants expire separately; each 「国内运营裂变包」 grant has its own 20 days. |
 | Credit sources | Uses the grant reason first, then matching run history or Magpie check-in. Unmatched items are marked “source unconfirmed”; reason coverage needs live-account verification. |
@@ -240,7 +240,7 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 | Task filters | China personal accounts only. Filter by claimable, automatic, manual or locked; group by account or state. |
 | Task order | Drag the six-dot handle or use Alt+arrows to reorder accounts and the four cards. Order is saved locally; status grouping remains by state. Cards keep their own height. |
 | Task actions | Travel sits beside blind boxes, and compensation beside campaigns. Travel can be claimed and sent at once; open boxes and claim compensation per account or in bulk; campaign actions follow the status. |
-| Model catalog | China and WorkBuddy AI each have lists; WorkBuddy AI requires a `workbuddy-ai` sign-in. An enterprise tab appears only for an enterprise login and follows its own configuration. |
+| Model catalog | Refreshes about every 30 minutes, or on the next refresh after a source login changes or a known offer expires. China and WorkBuddy AI each have lists; WorkBuddy AI requires a `workbuddy-ai` sign-in. An enterprise tab appears only for an enterprise login and follows its own configuration. |
 | Model information | Available models come first; WorkBuddy AI Pro-only models are dimmed. Click a model ID to copy it. Shows context, credit multiplier, limited-time free offers, night discounts and subscriber priority. Multipliers of 3 or more are orange. |
 | Reasoning levels | WorkBuddy's native options, such as `low high max`. Default is bold; 「可关」 means thinking can be switched off, 「固定」 means only one level, and 「—」 means no level was listed. |
 
@@ -293,6 +293,7 @@ Times use `Asia/Shanghai`. Edit each version's times in Settings; clearing a kin
 - Pause each version separately in Today's Schedule. Magpie handles China's check-in; when an international check-in campaign is active, the WorkBuddy AI activity slot checks in.
 - Slots run up to 10 minutes early or late by default. Today's Schedule shows the actual time. Set the random offset to 0 to disable it.
 - Scheduled retries are at least 15 minutes apart, with at most three attempts per slot.
+- Pruning job history does not rerun completed slots. If an upgrade cannot recover an older slot's outcome, that slot does not run again automatically that day.
 
 <details>
 <summary>Execution details and schedule migration</summary>
@@ -425,6 +426,7 @@ magpie plugin options <plugin name> '{"port":4389}'
 
 - Standalone runs use `WORKBUDDY_PLUS_PORT`. For the macOS background service, reinstall with the new value and set the Magpie plugin to the same port.
 - A reserved port or one held by another program is logged and the service exits. If WorkBuddy Plus already owns the port, duplicate Windows instances started by Magpie exit. Other standalone instances wait to take over.
+- Only one background service can use a data directory at a time. To run independent instances on different ports, set a separate `WORKBUDDY_PLUS_DIR` for each. If an older service is still running on another port, stop it before starting the new one; older versions do not recognize the lock.
 
 <details>
 <summary>Configuration keys and data directories</summary>

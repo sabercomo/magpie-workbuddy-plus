@@ -116,7 +116,7 @@ async function balance(client, account) {
 // request list holds only its own requests. The daily totals endpoint gives
 // the team's per-day figures, so an enterprise account takes its days and
 // total from it; the request rows only fill in this login's deductions.
-export async function usage(client, timezone, span = 7, now = new Date(), keep = 50, enterprise = false) {
+export async function usage(client, timezone, span = 7, now = new Date(), keep = 50, enterprise = false, usageIds = false) {
   const dates = Array.from({ length: span }, (_, i) => calendar(new Date(now - (span - 1 - i) * 86400_000), timezone).day);
   const daily = enterprise ? (await client.request("/billing/meter/get-user-daily-usage", { body: { startTime: `${dates[0]} 00:00:00`, endTime: `${dates.at(-1)} 23:59:59`, pageNum: 1, pageSize: 31 } }))?.data : null;
   if (enterprise && !Array.isArray(daily)) throw new Error("企业每日用量接口缺少 data 列表");
@@ -133,7 +133,7 @@ export async function usage(client, timezone, span = 7, now = new Date(), keep =
       seen.add(key);
       const credit = Number(r.credit) || 0, day = byDay.get(time.slice(0, 10)), model = byModel.get(r.model) || { model: String(r.model || "未知"), credit: 0, count: 0 };
       if (day) { day.credit += credit; day.count++; }
-      if (day && credit > 0) charged.push({ at: beijing(time), credit: round(credit), model: String(r.model || "未知"), ...(r.client ? { client: String(r.client) } : {}) });
+      if (day && credit > 0) charged.push({ at: beijing(time), credit: round(credit), model: String(r.model || "未知"), ...(r.client ? { client: String(r.client) } : {}), ...(usageIds ? { rid: String(r.requestId), when: time } : {}) });
       else if (day) free++;
       model.credit += credit; model.count++;
       byModel.set(r.model, model);
@@ -160,10 +160,12 @@ export async function usage(client, timezone, span = 7, now = new Date(), keep =
 // caller can merge without double-counting an overlap.
 export async function usageSince(client, timezone, since, now = new Date(), pageSize = 200) {
   const day = calendar(now, timezone).day, endTime = `${day} 23:59:59`, seen = new Set(), rows = [];
-  // No cursor yet, or one older than this run: start a little before now.
-  const fresh = `${calendar(new Date(now - 3600_000), timezone).day} 00:00:00`;
-  let start = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(String(since || "")) ? String(since) : fresh;
-  if (start >= endTime) start = fresh;
+  let start = String(since || "");
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(start) || start >= endTime) {
+    const before = new Date(now - 5 * 60_000);
+    const { day, time } = calendar(before, timezone);
+    start = `${day} ${time}:${String(before.getUTCSeconds()).padStart(2, "0")}`;
+  }
   for (let pass = 0; pass < 10; pass++) {
     const page = (await client.request("/billing/meter/get-user-request-usage", { body: { startTime: start, endTime, pageNum: 1, pageSize } }))?.data;
     if (!Array.isArray(page)) throw new Error("用量接口缺少 data 列表");
@@ -304,9 +306,10 @@ export { dropped };
 
 // Each part fails alone: a refused usage query still shows the balance. These
 // are all reads, so a dropped connection is tried once more before it shows.
-export async function collect(account, client, config, memory, pause = ms => new Promise(r => setTimeout(r, ms))) {
+export async function collect(account, client, config, memory, pause = ms => new Promise(r => setTimeout(r, ms)), { history = true, usageIds = false } = {}) {
   const row = { id: account.id, name: account.name, realm: account.realm, enterprise: account.enterprise, expires: account.auth.expires, errors: {} };
-  const parts = { balance: () => balance(client, account), usage: () => usage(client, config.timezone, 7, new Date(), 50, account.enterprise) };
+  const parts = { balance: () => balance(client, account) };
+  if (history) parts.usage = () => usage(client, config.timezone, 7, new Date(), 50, account.enterprise, usageIds);
   if (!account.enterprise && account.realm === "intl") Object.assign(parts, { streak: () => streak(client), checkin: () => intlCheckin(client) });
   else if (!account.enterprise) Object.assign(parts, {
     travel: () => travel(client),

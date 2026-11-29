@@ -32,10 +32,10 @@ export const fallback = "deepseek-v4.1-flash";
 // The model for the day's conversation: the one set, or else a model free
 // right now (0x, not only in some hours, open to this plan), Hy3 first as the
 // web app is known to take it; none free, the fallback.
-export function pickModel(list, wanted = "auto") {
+export function pickModel(list, wanted = "auto", now = Date.now()) {
   if (wanted && wanted !== "auto") return { id: wanted, why: "设置指定" };
   const paid = list?.plan?.paid === true;
-  const free = (list?.models || []).filter(m => (m.rate === 0 || (m.promo?.rate === 0 && !m.promo.hours)) && (paid || !m.tier?.exclusive));
+  const free = (list?.models || []).filter(m => (m.rate === 0 || (m.promo?.rate === 0 && !m.promo.hours && (!m.promo.until || m.promo.until > now))) && (paid || !m.tier?.exclusive));
   const pick = free.find(m => m.id === "hy3") || free[0];
   return pick ? { id: pick.id, why: "当前免费" } : { id: fallback, why: "没有免费模型" };
 }

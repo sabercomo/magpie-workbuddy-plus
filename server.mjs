@@ -1,5 +1,9 @@
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Runner } from "./runner.mjs";
 import { dataDir, newer, version } from "./storage.mjs";
@@ -79,6 +83,39 @@ export async function answering(port, fetcher = fetch) {
   } catch { return false; }
 }
 
+function claimDataDir(dir, port) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lock = join(dir, ".service-lock"), stage = mkdtempSync(join(dir, ".service-lock-"));
+  const marker = randomUUID(), host = hostname();
+  const drop = name => {
+    if (name) rmSync(join(lock, name), { force: true });
+    try { rmdirSync(lock); }
+    catch (e) { if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(e.code)) throw e; }
+  };
+  try {
+    writeFileSync(join(stage, marker), JSON.stringify({ host, pid: process.pid, port }), { mode: 0o600 });
+    for (let attempt = 0; attempt < 4; attempt++) {
+      // Publish a nonempty directory atomically. A stale contender can only
+      // unlink the old owner's unique marker, then remove an empty directory.
+      try { renameSync(stage, lock); return { release: () => drop(marker) }; }
+      catch (e) { if (!["ENOTEMPTY", "EEXIST", "EPERM", "EACCES"].includes(e.code)) throw e; }
+      let owner, name;
+      try {
+        const markers = readdirSync(lock);
+        if (!markers.length) { drop(); continue; }
+        [name] = markers;
+        if (markers.length !== 1 || !/^[\da-f-]{36}$/.test(name)) return {};
+        owner = JSON.parse(readFileSync(join(lock, name), "utf8"));
+      } catch (e) { if (e.code === "ENOENT") continue; throw e; }
+      if (owner?.host !== host || !Number.isInteger(owner.pid) || owner.pid <= 0) return {};
+      try { process.kill(owner.pid, 0); }
+      catch (e) { if (e.code === "ESRCH") { drop(name); continue; } }
+      return { port: owner.port };
+    }
+    return {};
+  } finally { rmSync(stage, { recursive: true, force: true }); }
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.WORKBUDDY_PLUS_PORT || 3439);
   // The port is taken before the runner is made: making one marks running
@@ -105,7 +142,25 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error(portTaken(port, e.code));
     process.exit(1);
   });
-  server.once("listening", () => {
+  const start = async () => {
+    let ownership;
+    try {
+      const deadline = Date.now() + 3300;
+      ownership = claimDataDir(dataDir, port);
+      // During handoff the old listener can close just before its process exits.
+      while (!ownership.release && ownership.port === port && Date.now() < deadline) {
+        await delay(100);
+        ownership = claimDataDir(dataDir, port);
+      }
+    } catch (e) {
+      console.error(`WorkBuddy Plus 无法锁定数据目录（${e.code || e.name}）`);
+      process.exit(1);
+    }
+    if (!ownership.release) {
+      console.error("WorkBuddy Plus 数据目录已被另一个后台使用：请让 Magpie 和后台使用同一端口，或为不同实例分别设置 WORKBUDDY_PLUS_DIR。");
+      process.exit(1);
+    }
+    process.once("exit", () => { try { ownership.release(); } catch {} });
     const stop = () => {
       console.log(`WorkBuddy Plus ${version}：插件已更新到新版本，本进程退出，由新版接手`);
       clearInterval(interval);
@@ -113,7 +168,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       setTimeout(() => process.exit(0), 3000).unref();
     };
     const { runner, handler } = createService({ stop, runner: new Runner(dataDir, {}, { pageFile: fileURLToPath(new URL("./page/data.js", import.meta.url)), panel: `http://127.0.0.1:${port}` }) });
-    server.on("request", handler);
     console.log(`WorkBuddy Plus ${version}: http://127.0.0.1:${port}`);
     // Missing/malformed local files are startup errors, not empty account lists.
     runner.list();
@@ -129,6 +183,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     // newest requests and folds them onto the board, between the full refreshes.
     const poll = setInterval(() => runner.heartbeat().catch(e => console.error(e)), 60_000);
     interval.heartbeat = poll;
+    return handler;
+  };
+  server.once("listening", () => {
+    const ready = start().catch(e => { console.error(e); process.exit(1); });
+    // A request can arrive on the new listener before a handoff releases the lock.
+    server.on("request", async (request, response) => {
+      const handler = await ready;
+      if (!response.destroyed) await handler(request, response);
+    });
   });
   server.listen(port, "127.0.0.1");
   // A waiting process has nothing in flight; a serving one lets its calls finish.
