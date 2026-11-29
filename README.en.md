@@ -537,6 +537,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.14 changes**
+
+- Fix Today’s Receipts reusing one reward record for multiple grants of the same amount. Each ordinary reward record can match at most one grant. Credits whose source cannot be confirmed stay under Other; receipt totals are unchanged.
+
 **v0.8.13 changes**
 
 - Today’s Receipts counts growth-program credits as Streak Rewards only when a unique redemption log for the same account matches the configured tier amount and grant time. Unmatched receipts stay under Other; totals are unchanged.
