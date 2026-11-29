@@ -14,3 +14,31 @@ jobs:
         with:
           node-version: 22
       - run: npm test
+
+  windows-diagnostic:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Windows PowerShell 5.1 self-test
+        shell: powershell
+        run: |
+          if ($PSVersionTable.PSEdition -ne 'Desktop' -or
+              $PSVersionTable.PSVersion.Major -ne 5 -or
+              $PSVersionTable.PSVersion.Minor -ne 1) {
+            throw 'Windows PowerShell 5.1 is required'
+          }
+          Write-Output ($PSVersionTable.PSVersion.ToString())
+          $result = @(& .\scripts\diagnose-windows.ps1 -SelfTest)
+          if ($result.Count -ne 1 -or $result[0] -notmatch '^PASS: [1-9][0-9]* classification fixtures, redaction and port-filter fixtures\.$') {
+            throw 'Diagnostic self-test did not report success'
+          }
+          Write-Output $result[0]
+      - name: Windows loopback integration
+        shell: powershell
+        run: node --test test/diagnose-windows.integration.mjs
