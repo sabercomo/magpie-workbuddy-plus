@@ -397,6 +397,26 @@ test("an older service steps aside for a newer plugin, never mid-job; the same o
   assert.deepEqual(later, [60_000]);
 });
 
+test("handoff retries a timed-out status once; only a confirmed older listener is asked to stop", async () => {
+  for (const scenario of ["older", "busy", "same", "newer", "refused", "unresponsive", "foreign"]) {
+    const paths = [];
+    const fetcher = async url => {
+      const path = new URL(url).pathname;
+      paths.push(path);
+      if (paths.length === 1 || scenario === "unresponsive") throw new DOMException("timeout", "TimeoutError");
+      if (path === "/api/handoff") return Response.json(scenario === "busy" ? { busy: true } : {}, { status: scenario === "busy" ? 409 : 202 });
+      if (scenario === "refused" || paths.length > 2) throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+      if (scenario === "foreign") return Response.json({ error: "not Plus" }, { status: 503 });
+      return Response.json({ config: {}, version: ({ same: "0.8.18", newer: "0.8.19" })[scenario] || "0.8.15" });
+    };
+    const run = handoff({ fetcher, mine: "0.8.18", wait: async () => {}, tries: 1 });
+    if (scenario === "unresponsive") await assert.rejects(run, /后台无响应.*127\.0\.0\.1.*service\.log/);
+    else if (scenario === "foreign") await assert.rejects(run, /无法确认/);
+    else assert.equal(await run, ({ older: "stopped", busy: "busy", refused: "none" })[scenario] || "current");
+    assert.deepEqual(paths, ["/api/status", "/api/status", ...(scenario === "older" ? ["/api/handoff", "/api/status"] : scenario === "busy" ? ["/api/handoff"] : [])]);
+  }
+});
+
 test("handoff verifies the listener when a service restarts without an observable port gap", async () => {
   for (const replacement of ["0.7.10", "0.8.3"]) {
     let asked = false;
@@ -1041,21 +1061,27 @@ test("only a WorkBuddy Plus answering on the port counts as one running", async 
   assert.equal(await answering(1, async () => { throw new Error("ECONNREFUSED"); }), false);
 });
 
-test("Windows reports a local timeout without replaying a saved task", { skip: process.platform !== "win32" }, async t => {
+test("RPC reports a local timeout without replaying a saved task", async t => {
   const paths = [];
+  let statusTimesOut = false;
   const { promise: reported, resolve } = Promise.withResolvers();
   t.mock.method(console, "error", (...parts) => resolve(parts.join(" ")));
   t.mock.method(globalThis, "fetch", async url => {
     const { pathname } = new URL(url);
     paths.push(pathname);
-    if (pathname === "/api/status") return Response.json({ config: {}, version });
+    if (pathname === "/api/status") {
+      if (statusTimesOut) throw new DOMException("The operation timed out", "TimeoutError");
+      return Response.json({ config: {}, version });
+    }
     throw new TypeError("fetch failed", { cause: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) });
   });
   const { tool } = await WorkBuddyPlusPlugin({}, { port: 4389, request: { action: "all" } });
-  assert.match(await reported, /127\.0\.0\.1:4389.*超时.*防火墙/);
+  const message = await reported;
+  assert.match(message, /后台无响应.*127\.0\.0\.1:4389.*service\.log/);
+  if (process.platform === "win32") assert.match(message, /超时.*防火墙/);
   assert.deepEqual(paths, ["/api/status", "/api/page-target"]);
-  t.mock.method(globalThis, "fetch", async () => { throw new DOMException("The operation timed out", "TimeoutError"); });
-  await assert.rejects(tool.status.execute(), /127\.0\.0\.1:4389.*超时.*防火墙/);
+  statusTimesOut = true;
+  await assert.rejects(tool.status.execute(), /后台无响应.*127\.0\.0\.1:4389.*service\.log/);
 });
 
 // Windows reserves port ranges (netsh excludedportrange) with nothing

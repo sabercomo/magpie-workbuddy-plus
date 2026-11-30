@@ -25,6 +25,8 @@ let port = portOf();
 let hostConfig;
 const base = () => `http://127.0.0.1:${port}`;
 const refused = e => ["ECONNREFUSED", "ConnectionRefused"].includes(e.cause?.code || e.code);
+const timedOut = e => e.name === "TimeoutError" || ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(e.cause?.code || e.code);
+const noResponse = cause => new Error(`后台无响应：访问 ${base()} 超时，请查看 ${join(dataDir, "service.log")}。${process.platform === "win32" ? "若端口仍在监听且本机 TCP 测试失败，请检查 Windows 防火墙或终端安全软件对 magpie-bun.exe 的规则。" : ""}`, { cause });
 const lastLine = file => { try { return readFileSync(file, "utf8").trim().split("\n").at(-1) || ""; } catch { return ""; } };
 
 // Magpie terminates its entire Windows plugin Job Object on reload, including
@@ -40,17 +42,21 @@ if ($result.ReturnValue -ne 0) { throw "Win32_Process.Create: $($result.ReturnVa
 `;
 
 async function rpc(path, body) {
-  const request = () => fetch(base() + path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: { "Content-Type": "application/json", "X-WorkBuddy-Plus": "1" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(5000)
-  }).catch(error => {
-    const code = error.cause?.code || error.code;
-    if (process.platform === "win32" && (error.name === "TimeoutError" || ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT"].includes(code))) {
-      throw new Error(`访问本机后台 ${base()} 超时。若端口仍在监听且本机 TCP 测试失败，请检查 Windows 防火墙或终端安全软件对 magpie-bun.exe 的规则。`, { cause: error });
+  const request = async () => {
+    const signal = AbortSignal.timeout(5000);
+    try {
+      const response = await fetch(base() + path, {
+        method: body === undefined ? "GET" : "POST",
+        headers: { "Content-Type": "application/json", "X-WorkBuddy-Plus": "1" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal
+      });
+      const value = await response.json().catch(e => { if (signal.aborted || timedOut(e)) throw e; });
+      return { ok: response.ok, status: response.status, value };
+    } catch (error) {
+      if (signal.aborted || timedOut(error)) throw noResponse(error);
+      throw error;
     }
-    throw error;
-  });
+  };
   let response;
   try { response = await request(); }
   catch (e) {
@@ -81,7 +87,7 @@ async function rpc(path, body) {
     }
     if (!response) throw new Error((exited || process.platform === "win32") && lastLine(file) || `后台服务未启动，请查看 ${file}`);
   }
-  const value = await response.json().catch(() => undefined);
+  const { value } = response;
   if (response.ok && value !== undefined) return value;
   // Another program answering on the port (Windows' own http.sys serves some)
   // means no service of ours can start there: say so where the page points.
@@ -116,7 +122,26 @@ async function targetPage(result) {
 // restart.
 export async function handoff({ fetcher = fetch, wait = delay, mine = version, retry = (f, ms) => setTimeout(f, ms).unref?.(), tries = 10 } = {}) {
   let running;
-  try { running = await (await fetcher(base() + "/api/status", { signal: AbortSignal.timeout(3000) })).json(); } catch { return "none"; }
+  // Only retry the read. A timeout is not evidence that the port is free or
+  // that its owner is an older Plus; never replay a write to find out.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const signal = AbortSignal.timeout(3000);
+    try {
+      const response = await fetcher(base() + "/api/status", { signal });
+      running = response.ok ? await response.json() : null;
+    } catch (e) {
+      if (signal.aborted || timedOut(e)) {
+        if (!attempt) continue;
+        throw noResponse(e);
+      }
+      if (!attempt || refused(e)) return "none";
+      throw e;
+    }
+    if (attempt && (!running?.config || !/^\d+\.\d+\.\d+$/.test(running.version))) {
+      throw new Error(`无法确认 ${base()} 上的后台版本，未请求交接。`);
+    }
+    break;
+  }
   if (!running?.config || !newer(mine, running.version)) return "current";
   let response;
   try { response = await fetcher(base() + "/api/handoff", { method: "POST", headers: { "Content-Type": "application/json", "X-WorkBuddy-Plus": "1" }, body: JSON.stringify({ version: mine }), signal: AbortSignal.timeout(5000) }); }

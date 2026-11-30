@@ -103,6 +103,8 @@ On Windows, the built-in Windows PowerShell and WMI launch the background servic
 
 Windows reserves some port ranges (for Hyper-V, WSL and others), and the default port 3439 may fall inside one or be taken by another program, including Windows' own HTTP service. The service then doesn't start and writes the reason to `%USERPROFILE%\.config\workbuddy-plus\service.log`. List the reserved ranges with `netsh interface ipv4 show excludedportrange protocol=tcp` and pick a port outside them (see Port under Settings and data).
 
+During an upgrade, Plus retries a timed-out status check once. It requests a handoff only after the retry confirms an older service. If both checks time out, the Magpie plugin log reports the unresponsive endpoint and where to find the service log. Plus does not force-stop the listener.
+
 If the local panel times out, check the listener and TCP connectivity in PowerShell. If you changed the port, replace `3439` in both commands.
 
 ```powershell
@@ -540,6 +542,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a suffix such as `#v0.4.0`, remove it with `magpie plugin rm` and add the unpinned address. Set plugin options such as the port again. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.19 changes**
+
+- If the first status check times out during an upgrade, Plus retries it once and requests a handoff if the listener responds with an older version. Persistent timeouts report the port and service log path in the Magpie plugin log; no process is force-stopped.
 
 **v0.8.18 changes**
 
