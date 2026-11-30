@@ -18,6 +18,7 @@
 /* One fixed toolbar control, two nav views sharing the same selected tab. */
 :root{scrollbar-gutter:stable;overflow-x:clip}
 body.wb-board{overflow-x:clip}
+.wb-board .run-menu .menu{box-sizing:border-box}
 .wb-header-brand{display:flex;align-items:flex-start;gap:10px;min-width:0}
 .wb-header-brand>div{min-width:0}
 .wb-plugin-version{white-space:nowrap;font-variant-numeric:tabular-nums}

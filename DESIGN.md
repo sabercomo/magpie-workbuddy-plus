@@ -126,6 +126,7 @@ Magpie 宿主注入 (--magpie-*) ──▶ 面板降级定义 (public/style.css)
 
 - **开关（`.wb-switch` / `.wb-pill-switch` / `.toggle .knob`）**：胶囊轨道统一 `36×20px`（圆钮 `16×16px`，滑动 `16px`）+ 圆形白滑块，过渡使用 `cubic-bezier(.16, 1, .3, 1)`，开启态轨道切换为 `--wb-accent`。
 - **下拉菜单与模型选择器（`.run-menu .menu` / `.wb-pick-menu`）**：使用原生 `<details>` 承载开关状态，锚定触发按钮方向展开（`transform-origin: top right` 或 `top center`），支持点击外部与 `Escape` 键关闭并将焦点归还触发器。
+- **页头菜单边界**：「立即执行」和「添加账号」的菜单优先与按钮右缘对齐；按钮换行或面板变窄时，菜单按页头实际可用宽度移动或缩窄，不超出左右边界。
 
 ### 4.5 物理动效与无障碍准则（来自 `apple-design`）
 

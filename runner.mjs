@@ -179,6 +179,7 @@ export class Runner {
     }
     const jobs = new Map(this.state.jobs.map(job => [job.id, job]));
     for (const slot of Object.values(this.state.slots)) {
+      if (!slot) continue;
       const job = jobs.get(slot.job);
       if (job) { slot.status = job.status; slot.finished = job.finished; }
     }

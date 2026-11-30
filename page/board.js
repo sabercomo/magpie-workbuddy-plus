@@ -16,6 +16,22 @@
     node.textContent = label;
     node.hidden = !label;
   }
+  function keepHeaderMenusInBounds(menus) {
+    if (!menus.length) return;
+    const header = menus[0].closest("header");
+    const fit = menu => {
+      if (!menu.open) return;
+      const bounds = header.getBoundingClientRect(), anchor = menu.getBoundingClientRect();
+      const popup = menu.querySelector(".menu");
+      popup.style.maxWidth = `${bounds.width}px`;
+      const width = popup.offsetWidth;
+      // Right-align to the trigger where possible; wrapping can move it to the left edge.
+      const left = Math.max(bounds.left, Math.min(anchor.right, bounds.right) - width);
+      popup.style.right = `${anchor.right - left - width}px`;
+    };
+    for (const menu of menus) menu.addEventListener("toggle", () => fit(menu));
+    new ResizeObserver(() => menus.forEach(fit)).observe(header);
+  }
   const date = ms => { const d = new Date(ms); return `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`; };
   const clock = ms => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const days = (ms, now) => Math.round((new Date(ms).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / DAY);
@@ -2198,5 +2214,5 @@
 
   function showRecords() { prizeRecord = null; workTab = "runs"; recordChannel = "all"; recordsFailed = false; goTab("schedule"); }
 
-  globalThis.WBBoard = { showRecords, render, when, showVersion, picker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges };
+  globalThis.WBBoard = { showRecords, render, when, showVersion, keepHeaderMenusInBounds, picker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges };
 })();

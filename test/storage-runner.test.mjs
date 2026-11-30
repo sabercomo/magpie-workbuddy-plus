@@ -133,6 +133,23 @@ test("timer slots survive restart and do not run twice at the same minute", asyn
   assert.equal(restored.slots[key].status, "succeeded");
 });
 
+test("startup migrates valid legacy slot history even when an empty slot entry is present", t => {
+  const p = fixture(t), config = p.config();
+  config.enabled = true; config.schedules.tasks = ["09:00"];
+  writeJSON(join(p.dir, "config.json"), config);
+  const file = join(p.dir, "state.json"), state = readJSON(file), key = "2026-10-29:tasks:09:00";
+  const finished = "2026-10-29T01:00:15.000Z";
+  const job = { id: "legacy-completed", actions: ["tasks"], accounts: ["cn:u1"], status: "succeeded", logs: [], finished };
+  state.slots = { "2026-10-28:tasks:09:00": null, [key]: { job: job.id, attempts: 1 } };
+  state.jobs = [job];
+  writeJSON(file, state);
+  const runner = new Runner(p.dir);
+  runner.tick(new Date("2026-10-29T01:00:30Z"));
+  assert.deepEqual(runner.state.jobs, [job], "startup preserves history and does not dispatch the completed slot again");
+  assert.deepEqual(readJSON(file).slots[key], { job: job.id, attempts: 1, status: "succeeded", finished });
+  assert.deepEqual(p.config(), config);
+});
+
 test("a successful slot survives job history eviction and a restart without rerunning", async t => {
   const p = fixture(t), config = p.config();
   config.enabled = true; config.schedules.tasks = ["09:00", "09:10"];

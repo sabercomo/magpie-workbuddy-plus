@@ -33,6 +33,36 @@ test("both headers place the plugin version before the balance status", () => {
   }
 });
 
+test("header menus stay inside the panel when the actions wrap or the panel narrows", () => {
+  let resize, bounds = { left: 24, right: 600, width: 576 };
+  const header = { getBoundingClientRect: () => bounds };
+  const context = vm.createContext({ ResizeObserver: class {
+    constructor(callback) { resize = callback; }
+    observe(observed) { assert.equal(observed, header); }
+  } });
+  vm.runInContext(readFileSync(new URL("../page/board.js", import.meta.url), "utf8"), context);
+  function menu(right) {
+    const style = {}, popup = { style, get offsetWidth() { return Math.min(280, Number.parseFloat(style.maxWidth)); } };
+    return {
+      style, open: false, closest: () => header, querySelector: () => popup,
+      getBoundingClientRect: () => ({ right }), addEventListener: (name, callback) => { assert.equal(name, "toggle"); popup.toggle = callback; },
+      toggle() { this.open = true; popup.toggle(); }
+    };
+  }
+  const run = menu(140), login = menu(544);
+  context.WBBoard.keepHeaderMenusInBounds([run, login]);
+  assert.deepEqual(run.style, {}, "closed menus are not measured");
+  run.toggle();
+  assert.equal(140 - Number.parseFloat(run.style.right) - 280, 24, "a left-aligned trigger no longer clips the menu");
+  login.toggle();
+  assert.equal(login.style.right, "0px", "a menu that already fits stays right-aligned to its trigger");
+  bounds = { left: 16, right: 232, width: 216 };
+  resize();
+  assert.equal(run.style.maxWidth, "216px");
+  assert.equal(140 - Number.parseFloat(run.style.right) - 216, 16, "the open menu shrinks to the panel, not the outer window");
+  assert.equal(544 - Number.parseFloat(login.style.right), 232, "the menu cannot extend past the panel's right edge");
+});
+
 // Exercise the shipped page script with a small DOM fixture. This checks
 // button/account selection, two-level navigation, board views, task center,
 // models catalog, and schedule editing without contacting a vendor.

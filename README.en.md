@@ -541,6 +541,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.18 changes**
+
+- Upgrades skip empty entries in saved schedule slots so they no longer prevent startup. Other schedule results, run history and settings are preserved.
+- The Run now and Add account menus stay within the sidebar and local panel when the header wraps or the panel narrows.
+
 **v0.8.17 changes**
 
 - The GitHub button in the Magpie web sidebar, including Docker deployments, copies the repository address. If clipboard access is unavailable, the address is shown for manual copying. The desktop app and local panel still open the repository directly.

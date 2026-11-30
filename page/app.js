@@ -572,6 +572,7 @@ function reload(allowUpgrade = true, check) {
 }
 
 const menus = [...document.querySelectorAll("details.run-menu")];
+WBBoard.keepHeaderMenusInBounds(menus);
 document.addEventListener("click", event => { for (const m of menus) if (!m.contains(event.target)) m.open = false; });
 document.addEventListener("keydown", event => { if (event.key !== "Escape") return; if (!$("settings").hidden && !menus.some(m => m.open) && !document.querySelector(".wb-pick[open]")) return settings(false); for (const m of menus) if (m.open) { m.open = false; m.querySelector("summary").focus(); } });
 

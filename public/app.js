@@ -165,6 +165,7 @@ if ($("sched-pill")) $("sched-pill").onclick = () => { toggleSettings(false); WB
 for (const item of document.querySelectorAll("[data-login]")) item.onclick = () => { $("add-menu").open = false; api("/api/login", { realm: item.dataset.login }).then(() => board()).catch(failure); };
 
 const menus = [...document.querySelectorAll("details.run-menu")];
+WBBoard.keepHeaderMenusInBounds(menus);
 document.addEventListener("click", event => {
   for (const m of menus) if (!m.contains(event.target)) m.open = false;
   if ($("add-menu") && !$("add-menu").contains(event.target)) $("add-menu").open = false;
