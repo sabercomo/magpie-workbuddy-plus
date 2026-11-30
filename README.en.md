@@ -263,10 +263,12 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 | Magpie sidebar | Board, Accounts & health, Tasks, Schedule & Logs and Models. Board shows the account count; Tasks badges due compensation, failed compensation reads and unsupported tasks only. |
 | Navigation and views | The control left of the title switches between horizontal tabs and sidebar and remembers the choice. Wide sidebar is resizable; narrow uses icons. The board's view picker shares a row with the version filter. |
 | Refresh and schedule | Refresh beside the update time. Use the separate Today's Schedule switches for each version; manual runs still work. |
+| Plugin version | The running plugin version appears below the title, before the balance update time. |
 | Run now | Run all, Buddy travel, growth tasks or claim-only from beside the run history. |
 | Add account | Choose a version. Magpie runs `magpie plugin login workbuddy` or `magpie plugin login workbuddy-ai` and opens the browser. Re-signing in replaces the account's old sign-in. |
 | Credentials | Magpie manages sign-in. The plugin does not handle login tokens or import/export account files. |
 | Local panel | http://127.0.0.1:3439, local access only. Select accounts, see the last 100 runs or edit times and proxies. Use sidebar settings when the panel isn't reachable from outside Docker. |
+| GitHub | Open the repository beside the title in the desktop app or local panel. In the Magpie web sidebar, including Docker deployments, copy the repository address and open it in your browser. If clipboard access is blocked, copy the address manually. |
 
 The Settings button opens four groups:
 

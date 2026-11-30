@@ -37,6 +37,9 @@ header .quiet svg{color:var(--wb-muted)}
 .add-menu summary{background:var(--wb-card);border-color:var(--wb-line);color:inherit}.add-menu summary:hover{border-color:color-mix(in srgb,var(--wb-muted) 55%,var(--wb-line))}
 .add-menu summary svg:first-child{fill:none;stroke:currentColor;color:var(--wb-muted)}
 .note{border:1px solid var(--wb-line);border-radius:10px;padding:8px 12px;font-size:12px;margin:0 0 12px;background:var(--wb-card)}.note.bad{color:var(--wb-urgent);border-color:color-mix(in srgb,var(--wb-urgent) 35%,var(--wb-line))}
+#github-fallback{display:flex;flex-wrap:wrap;align-items:center;gap:var(--wb-space-small)}
+#github-address{flex:1 1 270px;min-width:0;font:inherit}
+#github-address:focus-visible{outline:2px solid var(--wb-accent);outline-offset:2px}
 
 /* Execution logs shown inside the Schedule & Logs tab only. */
 #jobs-section{display:none}

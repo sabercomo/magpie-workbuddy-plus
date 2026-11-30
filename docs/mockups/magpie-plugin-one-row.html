@@ -1,0 +1,111 @@
+<div id="wb-plus-compact-preview" class="viz-dotted-background" lang="zh-CN">
+  <section class="wb-installed" aria-label="Magpie 已安装插件">
+    <div class="wb-crumb">扩展 <span>/</span> 插件 <span>/</span> <b>已安装</b></div>
+    <div class="wb-list">
+      <div class="wb-item">
+        <span class="wb-logo"><img width="19" height="19" alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+CiAgPHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iOCIgZmlsbD0iIzI0Njc0RiIvPgogIDxwYXRoIGQ9Ik0xNiA5aC00LjVBNC41IDQuNSAwIDAgMCA3IDEzLjV2NkE0LjUgNC41IDAgMCAwIDExLjUgMjRoOGE0LjUgNC41IDAgMCAwIDQuNS00LjVWMTdNMTIuNSAxNXYyTTE4LjUgMTV2Mk0yMyA2djhtLTQtNGg4IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMi4yIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KPC9zdmc+Cg=="></span>
+        <strong class="wb-name">magpie-workbuddy-plus</strong>
+        <span class="wb-version">v0.8.6 <span class="wb-rev">cd349eb</span></span>
+        <button class="wb-disclose cursor-interaction" type="button" aria-expanded="false" aria-controls="wb-compact-capabilities" aria-label="工具与页面详情">
+          <span class="wb-label-wide">工具 · 页面</span><span class="wb-label-short">详情</span><span class="wb-caret" aria-hidden="true"></span>
+        </button>
+        <div class="wb-actions"><span>对智能体隐藏</span><span>停用</span><span>移除</span></div>
+      </div>
+      <div class="wb-capabilities" id="wb-compact-capabilities" hidden>
+        <p class="wb-identity">magpie-workbuddy-plus <span class="wb-version">v0.8.6 cd349eb</span></p>
+        <div class="wb-detail-head"><b>给智能体的工具</b><button class="wb-copy cursor-interaction" type="button">复制 MCP 地址</button></div>
+        <div class="wb-copy-result" role="status" hidden></div>
+        <ul class="wb-tools">
+          <li><code>magpie-workbuddy-plus_sync_now</code></li>
+          <li><code>magpie-workbuddy-plus_status</code></li>
+          <li><code>magpie-workbuddy-plus_run</code></li>
+          <li><code>magpie-workbuddy-plus_board</code></li>
+          <li><code>magpie-workbuddy-plus_schedules</code></li>
+        </ul>
+        <p class="wb-page"><b>侧栏页面：</b>WorkBuddy Plus，不读取 Magpie 的任何内容</p>
+      </div>
+    </div>
+  </section>
+</div>
+<style>
+  #wb-plus-compact-preview {
+    --wb-bg: light-dark(#f3f3f5, #1a1a1e); --wb-paper: light-dark(#fff, #232327);
+    --wb-ink: light-dark(#1f1f24, #ececf1); --wb-muted: light-dark(#62626e, #aaaab5);
+    --wb-line: light-dark(#dedee4, #37373d); --wb-tile: light-dark(#efeff2, #323237);
+    --wb-focus: light-dark(#5146df, #aaa3ff);
+    color-scheme: light dark;
+    container: wb-compact / inline-size;
+    padding: 12px;
+    color: var(--wb-ink);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+  }
+  #wb-plus-compact-preview * { box-sizing: border-box; }
+  #wb-plus-compact-preview .wb-installed { padding: 14px; background: var(--wb-bg); border: 1px solid var(--wb-line); border-radius: 12px; }
+  #wb-plus-compact-preview .wb-crumb { margin-bottom: 10px; color: var(--wb-muted); }
+  #wb-plus-compact-preview .wb-crumb span { margin-inline: 5px; }
+  #wb-plus-compact-preview .wb-crumb b { color: var(--wb-ink); }
+  #wb-plus-compact-preview .wb-list { background: var(--wb-paper); border: 1px solid var(--wb-line); border-radius: 10px; }
+  #wb-plus-compact-preview .wb-item { display: flex; align-items: center; gap: 8px; padding: 7px 12px; white-space: nowrap; }
+  #wb-plus-compact-preview .wb-logo { display: grid; flex: 0 0 32px; height: 32px; place-items: center; border-radius: 8px; background: var(--wb-tile); }
+  #wb-plus-compact-preview .wb-name { overflow: hidden; text-overflow: ellipsis; font-weight: 620; }
+  #wb-plus-compact-preview .wb-version, #wb-plus-compact-preview .wb-tools code { color: var(--wb-muted); font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+  #wb-plus-compact-preview .wb-actions { display: flex; gap: 14px; margin-left: auto; color: var(--wb-muted); font-size: 12px; }
+  #wb-plus-compact-preview button { color: var(--wb-muted); font: inherit; font-size: 12px; white-space: nowrap; }
+  #wb-plus-compact-preview button:focus-visible { outline: 2px solid var(--wb-focus); outline-offset: 2px; }
+  #wb-plus-compact-preview .wb-disclose, #wb-plus-compact-preview .wb-copy { min-height: 28px; padding: 4px 7px; border: 0; border-radius: 6px; background: transparent; }
+  #wb-plus-compact-preview button:hover, #wb-plus-compact-preview [aria-expanded="true"] { color: var(--wb-ink); background: var(--wb-tile); }
+  #wb-plus-compact-preview .wb-disclose { display: inline-flex; align-items: center; gap: 6px; }
+  #wb-plus-compact-preview .wb-label-short { display: none; }
+  #wb-plus-compact-preview .wb-caret { width: 5px; height: 5px; border: solid currentColor; border-width: 0 1px 1px 0; transform: translateY(-1px) rotate(45deg); }
+  #wb-plus-compact-preview [aria-expanded="true"] .wb-caret { transform: translateY(1px) rotate(225deg); }
+  #wb-plus-compact-preview .wb-capabilities { padding: 12px 14px; border-top: 1px solid var(--wb-line); }
+  #wb-plus-compact-preview .wb-identity { margin: 0 0 9px; overflow-wrap: anywhere; }
+  #wb-plus-compact-preview .wb-identity .wb-version { display: inline; margin-left: 4px; }
+  #wb-plus-compact-preview .wb-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #wb-plus-compact-preview .wb-tools { margin: 4px 0 12px; padding: 0; list-style: none; overflow-wrap: anywhere; }
+  #wb-plus-compact-preview .wb-page { margin: 0; color: var(--wb-muted); }
+  #wb-plus-compact-preview .wb-copy-result { color: var(--wb-muted); font-size: 12px; overflow-wrap: anywhere; }
+  @container wb-compact (max-width: 600px) {
+    #wb-plus-compact-preview .wb-rev { display: none; }
+  }
+  @container wb-compact (max-width: 435px) {
+    #wb-plus-compact-preview .wb-installed { padding: 8px; }
+    #wb-plus-compact-preview .wb-item { padding-inline: 7px; gap: 6px; }
+    #wb-plus-compact-preview .wb-item .wb-version, #wb-plus-compact-preview .wb-label-wide { display: none; }
+    #wb-plus-compact-preview .wb-label-short { display: inline; }
+    #wb-plus-compact-preview .wb-actions { gap: 7px; }
+  }
+  @media (pointer: coarse) {
+    #wb-plus-compact-preview .wb-disclose, #wb-plus-compact-preview .wb-copy { min-height: 44px; }
+  }
+</style>
+<script>
+  (() => {
+    const preview = document.getElementById("wb-plus-compact-preview");
+    const toggle = preview.querySelector(".wb-disclose");
+    const details = preview.querySelector(".wb-capabilities");
+    const copy = preview.querySelector(".wb-copy");
+    const result = preview.querySelector(".wb-copy-result");
+    const setOpen = (open) => {
+      toggle.setAttribute("aria-expanded", String(open));
+      details.hidden = !open;
+    };
+    toggle.addEventListener("click", () => setOpen(details.hidden));
+    preview.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || details.hidden) return;
+      event.preventDefault();
+      setOpen(false);
+      toggle.focus();
+    });
+    copy.addEventListener("click", async () => {
+      const demo = "http://127.0.0.1:3425/mcp/magpie/tools";
+      try {
+        await navigator.clipboard.writeText(demo);
+        result.textContent = "已复制示例地址";
+      } catch {
+        result.textContent = demo;
+      }
+      result.hidden = false;
+    });
+  })();
+</script>

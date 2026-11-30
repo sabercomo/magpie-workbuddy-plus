@@ -23,6 +23,14 @@ test("GitHub is a top-level action beside both titles", () => {
   assert.match(anchor, /href="https:\/\/github\.com\/sabercomo\/magpie-workbuddy-plus"(?=\s|$)/);
   assert.match(anchor, /target="_blank" rel="noopener noreferrer"/);
   assert.match(magpie.match(titleAction)?.[1] || "", /^button\b[^>]*data-action="open-github"/);
+  assert.match(magpie, /id="github-address"[^>]*readonly value="https:\/\/github\.com\/sabercomo\/magpie-workbuddy-plus"/);
+});
+
+test("both headers place the plugin version before the balance status", () => {
+  for (const [file, status] of [["../page/index.html", "state"], ["../public/index.html", "board-state"]]) {
+    const header = readFileSync(new URL(file, import.meta.url), "utf8").match(/<header>[\s\S]*?<\/header>/)[0];
+    assert.match(header, new RegExp(`<h1>WorkBuddy Plus</h1>[\\s\\S]*id="plugin-version"[^>]*\\bhidden></span>\\s*<span id="${status}"`));
+  }
 });
 
 // Exercise the shipped page script with a small DOM fixture. This checks
@@ -45,7 +53,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   assert.match(html, /class="wb-header-brand"[^>]*>\s*<button[^>]*id="wb-nav-toggle"/);
   assert.doesNotMatch(html.match(/<header>[\s\S]*?<\/header>/)[0], /<img\b/, "the panel title has no logo");
   const buttons = buttonNames.map(action => { const b = new Element("button"); b.dataset.action = action; return b; });
-  for (const id of ["error", "accounts", "jobs", "updated", "config-form", "schedule-fields", "intl-schedule-fields", "intl-fields", "intl-conversation", "intl-model-pick", "cn-state", "intl-state", "saved", "board", "board-state", "board-refresh", "add-menu", "open-settings", "close-settings", "settings", "sched-pill", "run-scope-note", "wb-nav-toggle"]) nodes.set(id, new Element("div"));
+  for (const id of ["error", "accounts", "jobs", "updated", "config-form", "schedule-fields", "intl-schedule-fields", "intl-fields", "intl-conversation", "intl-model-pick", "cn-state", "intl-state", "saved", "board", "board-state", "board-refresh", "add-menu", "open-settings", "close-settings", "settings", "sched-pill", "run-scope-note", "wb-nav-toggle", "plugin-version"]) nodes.set(id, new Element("div"));
   nodes.get("add-menu").contains = () => false;
   const form = nodes.get("config-form"), saveButton = new Element("button");
   form.elements = {}; form.querySelector = () => saveButton;
@@ -127,6 +135,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   for (const file of ["../page/board.js", "../public/app.js"]) vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), context);
   await setImmediate();
   assert.match(nodes.get("error").textContent, /后台是旧版本.*重启电脑/, "a v0.5.4-style status reports the upgrade issue instead of reading 'daily'");
+  assert.equal(nodes.get("plugin-version").hidden, true, "no version is invented for a board without version data");
   assert.equal(saveButton.disabled, true);
   await polls.get(4000)(); await setImmediate();
   assert.equal(nodes.get("schedule-fields").children.length, 4, "polling must not append a second set of domestic fields");
@@ -148,7 +157,11 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   assert.equal(nodes.get("schedule-fields").children.length, 4);
   assert.equal(form.elements["schedule-daily"].readOnly, false);
   assert.equal(form.elements["intl-web"].value, defaults.intlSchedules.web.join(", "));
+  board.version = "0.8.99";
   await polls.get(15000)(); await setImmediate();
+  assert.equal(nodes.get("plugin-version").hidden, false);
+  assert.equal(nodes.get("plugin-version").textContent, "v0.8.99", "the board response supplies the running version");
+  assert.match(nodes.get("board-state").textContent, /^余额更新于 /);
   calls.length = 0;
   const text = node => typeof node === "string" ? node : [node.textContent || "", ...(node.children || []).map(text)].join(" ");
   const findNode = (node, predicate) => {
@@ -291,13 +304,22 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   assert.equal(horizontal.inert, false);
   findNode(nodes.get("board"), n => n.dataset?.tab === "board").onclick();
 
-  // The alert footer follows the board content and expands into a flat list.
+  // Both status cards follow the accounts and disclose their own flat lists.
   const alertFooter = findNode(nodes.get("board"), n => n.className?.startsWith("wb-alert-footer"));
   const [alertSummary] = alertFooter.children;
   assert.equal(alertFooter.tag, "details");
   assert.equal(alertSummary.tag, "summary");
+  assert.match(text(alertSummary).trimStart(), /^待处理事件/);
   assert.ok(findNode(alertSummary, n => n.className === "wb-alert-preview"), "the preview belongs to the expandable row");
   assert.equal(findNode(alertSummary, n => n.tag === "button"), undefined, "the row is one native control");
+  const quota = findNode(nodes.get("board"), n => n.className === "wb-quota-details");
+  assert.equal(quota.tag, "details");
+  assert.equal(quota.children[0].tag, "summary");
+  assert.match(text(quota.children[0]).trimStart(), /^模型额度/);
+  for (const summary of [alertSummary, quota.children[0]]) {
+    assert.equal(summary.lastChild.className, "wb-chevron");
+    assert.equal(summary.lastChild.getAttribute("aria-hidden"), "true");
+  }
   assert.ok(text(nodes.get("board")).indexOf("国内测试 个人 · 连登 8 天") < text(nodes.get("board")).indexOf("模型额度"));
   assert.match(text(nodes.get("board")), /模型额度[\s\S]*kimi-k3-1[\s\S]*国内测试[\s\S]*额度已用完[\s\S]*kimi-k3\.1-pro[\s\S]*企业号[\s\S]*排队中/);
   alertFooter.open = true;
@@ -587,7 +609,15 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
     get lastChild() { return this.children.at(-1); }
   }
   const nodes = new Map(), requests = [], syncRequests = [];
-  for (const id of ["state", "note", "request-status", "request-title", "request-hint", "request-check", "request-records", "board", "jobs", "panel", "cn-state", "intl-state", "sched-pill", "intl-model-pick", "settings", "settings-form", "open-settings", "close-settings", "save-settings", "save-status", "wb-nav-toggle"]) nodes.set(id, new Element("div"));
+  for (const id of ["state", "note", "request-status", "request-title", "request-hint", "request-check", "request-records", "board", "jobs", "panel", "cn-state", "intl-state", "sched-pill", "intl-model-pick", "settings", "settings-form", "open-settings", "close-settings", "save-settings", "save-status", "wb-nav-toggle", "plugin-version"]) nodes.set(id, new Element("div"));
+  const repoAddress = Object.assign(new Element("input"), {
+    value: "https://github.com/sabercomo/magpie-workbuddy-plus",
+    select() { this.selected = true; }
+  });
+  const repoButton = Object.assign(new Element("button"), { dataset: { action: "open-github" } });
+  const repoFallback = Object.assign(new Element("div"), { hidden: true });
+  nodes.set("github-fallback", repoFallback);
+  nodes.set("github-address", repoAddress);
   for (const id of ["sync-settings", "sync-role-hint", "sync-account-row", "sync-accounts", "sync-select-all", "sync-pick-summary", "sync-pick-count", "sync-result", "sync-result-title", "sync-result-hint", "sync-result-time",
     "sync-snapshot", "sync-actions", "sync-now", "sync-switch-master", "sync-switch-hint", "sync-clear", "sync-clear-hint",
     "sync-clear-confirm-panel", "sync-clear-cancel", "sync-clear-confirm", "sync-device-row", "sync-device-hint", "sync-devices"]) nodes.set(id, new Element("div"));
@@ -622,7 +652,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
     },
     crypto,
     magpie: { options: { get: async () => ({}), set: async opts => { if (opts.request) requests.push(opts.request); if (opts.syncRequest) syncRequests.push(opts.syncRequest); } } },
-    document: { head, body: bodyEl, getElementById: id => nodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
+    document: { head, body: bodyEl, getElementById: id => nodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: selector => selector === "[data-action]" ? [repoButton] : [], querySelector: () => null, addEventListener() {} },
     setInterval() {}, setTimeout(fn, ms) { if (ms === 3000) releaseSave = fn; }, clearTimeout() {}, console: { error() {} }
   });
   const view = context.WBPLUS, saveButton = nodes.get("save-settings");
@@ -630,10 +660,33 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   context.globalThis = context;
   for (const file of ["../page/board.js", "../page/requests.js", "../page/app.js"]) vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), context);
   assert.match(nodes.get("note").textContent, /后台是旧版本.*重启电脑/);
+  assert.equal(nodes.get("plugin-version").hidden, true);
   assert.equal(saveButton.disabled, true);
   await saveButton.onclick({ currentTarget: saveButton });
   await assert.rejects(vm.runInContext('ask("config", { config: { concurrency: 2 } })', context), /后台是旧版本/);
   assert.equal(requests.length, 0, "the old snapshot must not submit a settings or board configuration request");
+  context.location.protocol = "https:";
+  context.location.hostname = "magpie.example.test";
+  await repoButton.onclick();
+  assert.equal(requests.length, 0, "the web UI must not ask the Docker host to open a browser");
+  assert.equal(repoFallback.hidden, false);
+  assert.equal(repoAddress.selected, true, "clipboard denial still leaves a selected, copyable address");
+  const copied = [];
+  context.navigator = { clipboard: { writeText: async text => { copied.push(text); } } };
+  await repoButton.onclick();
+  assert.deepEqual(copied, [repoAddress.value]);
+  assert.equal(repoFallback.hidden, true);
+  assert.equal(requests.length, 0);
+  context.location.hostname = "wails.localhost";
+  await repoButton.onclick();
+  assert.deepEqual(requests.map(r => r.action), ["open-github"], "the desktop WebView keeps the native opener");
+  const githubRequest = requests.shift();
+  context.WBPLUS = { ...view, request: { id: githubRequest.id, action: "open-github", ok: false, error: "无法打开浏览器" } };
+  vm.runInContext("paint()", context);
+  assert.equal(repoFallback.hidden, false, "native opener failure also leaves a copyable address");
+  repoFallback.hidden = true;
+  delete context.location.protocol;
+  delete context.location.hostname;
   for (const patch of [{ schedules: { daily: [] } }, { intlSchedules: { daily: "09:00", web: [] } }]) {
     context.WBPLUS = { ...view, ...patch };
     vm.runInContext("paint()", context);
@@ -649,6 +702,8 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   assert.equal(saveButton.disabled, true);
   context.WBPLUS = view;
   vm.runInContext("paint()", context);
+  assert.equal(nodes.get("plugin-version").hidden, false);
+  assert.equal(nodes.get("plugin-version").textContent, `v${view.version}`, "the sidebar uses the running version in the snapshot");
   assert.equal(saveButton.disabled, false);
   assert.equal(nodes.get("note").hidden, true);
 
