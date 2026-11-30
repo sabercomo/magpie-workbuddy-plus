@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WorkBuddy Plus · 关于样稿</title>
+  <link rel="stylesheet" href="../../page/board.css">
+  <link rel="stylesheet" href="../../public/style.css">
+  <style>
+    .review { max-width: 960px; }
+    .review header { margin-bottom: 22px; }
+    .review-page { max-width: 760px; }
+    .review-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+    .review-nav a, .about-link { text-decoration: none; }
+    .review-nav a:focus-visible, .about-link:focus-visible, .review h2:focus-visible {
+      outline: 2px solid var(--wb-accent); outline-offset: 2px;
+    }
+    .review h2 { font-size: 17px; letter-spacing: -.01em; margin: 0 0 12px; }
+    .review-nav .wb-link-btn {
+      border-radius: 6px; padding: 5px 8px; font-weight: 500; color: var(--wb-accent);
+    }
+    .review-nav .wb-link-btn:hover { background: var(--wb-soft); }
+    .settings-group + .settings-group { margin-top: 12px; }
+    .about-card { border: 1px solid var(--wb-line); border-radius: 12px; overflow: hidden; background: var(--wb-card); }
+    .about-identity, .about-support { display: flex; align-items: center; gap: 12px; padding: 16px; }
+    .about-identity img { width: 38px; height: 38px; flex: none; }
+    .about-identity strong { display: block; font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+    .about-version { margin: 1px 0 0; font-variant-numeric: tabular-nums; }
+    .about-support { border-top: 1px solid var(--wb-line); background: color-mix(in srgb, var(--wb-accent) 6%, var(--wb-card)); }
+    .about-support p { margin: 0; flex: 1; min-width: 0; font-size: 13px; }
+    .about-support > svg { width: 17px; height: 17px; color: var(--wb-accent); flex: none; }
+    .about-link { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 32px;
+      padding: 4px 10px; border-radius: 7px; border: 1px solid var(--wb-line);
+      background: var(--wb-card); color: var(--magpie-fg); white-space: nowrap; font-size: 12.5px; font-weight: 500; }
+    .about-link:hover { border-color: var(--wb-accent); color: var(--wb-accent); }
+    .about-link:active { background: var(--wb-soft); }
+    .about-link svg { width: 14px; height: 14px; flex: none; }
+    @media (max-width: 600px) {
+      .review { padding-inline: 14px; }
+      .about-identity, .about-support { padding: 14px; }
+      .about-support { display: grid; grid-template-columns: 17px minmax(0, 1fr); gap: 8px 10px; }
+      .about-support > svg { align-self: start; margin-top: 2px; }
+      .about-link { grid-column: 2; justify-self: start; min-height: 44px; }
+      .review-nav a { min-height: 44px; display: inline-flex; align-items: center; }
+    }
+    @media (pointer: coarse) { .about-link { min-height: 44px; } }
+  </style>
+</head>
+<body class="wb-board">
+  <main class="review">
+    <header><div><h1>WorkBuddy Plus</h1><p class="muted">设置样稿 · 示例版本</p></div></header>
+    <section class="review-page" data-review-page="settings" aria-labelledby="settings-title" hidden>
+      <div class="settings-head review-nav">
+        <a class="back" href="board-daily-credits-review.html"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>返回看板</a>
+        <a class="wb-link-btn" href="#about">关于</a>
+      </div>
+      <h2 id="settings-title" tabindex="-1">设置</h2>
+      <section class="group settings-group"><h3>定时安排</h3><p class="hint">分别设置国内版和国际版的任务时段。</p></section>
+      <section class="group settings-group"><h3>任务与对话</h3><p class="hint">管理活动对话、技能分享和 Buddy 盲盒。</p></section>
+      <section class="group settings-group"><h3>通用设置</h3><p class="hint">时区、随机错开和 HTTP 代理。</p></section>
+    </section>
+    <section class="review-page" data-review-page="about" aria-labelledby="about-title">
+      <div class="settings-head review-nav">
+        <a class="back" href="#settings"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>返回设置</a>
+      </div>
+      <h2 id="about-title" tabindex="-1">关于</h2>
+      <div class="about-card">
+        <div class="about-identity">
+          <img src="../../page/icon.svg" alt="">
+          <div><strong>WorkBuddy Plus</strong><p class="wb-sub about-version">版本 v0.8.9</p></div>
+        </div>
+        <div class="about-support">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="m10 2 2.3 4.7 5.2.8-3.8 3.7.9 5.2-4.6-2.5-4.6 2.5.9-5.2L2.5 7.5l5.2-.8L10 2Z"/></svg>
+          <p>如果 WorkBuddy Plus 对你有帮助，欢迎在 GitHub 点个 Star。</p>
+          <a class="about-link" href="https://github.com/sabercomo/magpie-workbuddy-plus" target="_blank" rel="noopener noreferrer" aria-label="去点 Star，在新窗口打开 GitHub 仓库">
+            去点 Star <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 3H13v3.5M13 3 7 9m6-.5V12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3.5"/></svg>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script>
+    function showPage(restoreFocus = false) {
+      const current = location.hash === "#settings" ? "settings" : "about";
+      for (const page of document.querySelectorAll("[data-review-page]")) {
+        page.hidden = page.dataset.reviewPage !== current;
+        if (!page.hidden && restoreFocus) page.querySelector("h2").focus();
+      }
+    }
+    showPage();
+    addEventListener("hashchange", () => showPage(true));
+  </script>
+</body>
+</html>

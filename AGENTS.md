@@ -57,6 +57,8 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
 
 ### 2.2 显式暂存与工作区隔离
 
+- 开工和提交前先更新远端引用，核对当前工作树、分支和基线。除非用户明确指定维护旧版本，新改动必须基于最新的 `origin/main`；工作树落后时先保留现有改动，再迁移尚未合入的部分。推送备份分支不等于交付到主线。
+
 - 工作区可能同时存在未追踪的 UI 样稿（`docs/mockups/`、`docs/redesign/`）、本地 `.project-memory/` 或本机运行中服务周期性写出的 `page/data.js`。
 - 提交前必须先看 `git status` 与 `git diff`，**只用 `git add <具体路径>` 显式暂存本次任务涉及的文件，严禁 `git add -A` 或 `git add .`**；不得为了凑“干净工作区”而删除或顺手提交无关未追踪文件。
 

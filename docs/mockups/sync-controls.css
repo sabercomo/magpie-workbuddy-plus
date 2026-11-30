@@ -1,0 +1,120 @@
+/* Standalone review fixture: Magpie's theme tokens are supplied here instead
+   of by the host. Only this file and sync-controls.js are mockup-only. */
+:root {
+  --magpie-bg: #f4f4f6;
+  --magpie-card: #ffffff;
+  --magpie-fg: #1f1f24;
+  --magpie-muted: #6e6e78;
+  --magpie-line: #e3e3e8;
+  --magpie-accent: #4f46e5;
+  --magpie-accent-soft: #eeedfd;
+  color-scheme: light;
+  font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
+  color: var(--magpie-fg);
+  background: var(--magpie-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+html,
+body { background: var(--magpie-bg); color: var(--magpie-fg); }
+
+.sync-review { max-width: 760px; margin: 0 auto; }
+
+.review-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.review-head h1 { margin: 0 0 2px; }
+.review-tools { display: flex; align-items: center; gap: 6px; }
+.review-quiet {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 9px;
+  border: 1px solid var(--wb-line);
+  border-radius: 7px;
+  background: var(--wb-card);
+  color: var(--wb-muted);
+  cursor: pointer;
+}
+.review-quiet:hover { color: inherit; border-color: color-mix(in srgb, var(--wb-muted) 55%, var(--wb-line)); }
+.review-quiet:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: 2px; }
+
+.sync-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.sync-clear-row {
+  display: flex;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.sync-danger { color: var(--wb-urgent); }
+.sync-danger:enabled:hover {
+  border-color: color-mix(in srgb, var(--wb-urgent) 45%, var(--wb-line));
+  background: color-mix(in srgb, var(--wb-urgent) 6%, var(--wb-card));
+}
+.sync-danger:disabled { color: var(--wb-muted); }
+
+.sync-confirm {
+  display: grid;
+  gap: 9px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--wb-warn) 38%, var(--wb-line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--wb-warn) 7%, var(--wb-card));
+}
+.sync-confirm p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--wb-muted);
+}
+.sync-confirm strong { color: inherit; font-weight: 600; }
+.sync-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.sync-urgent {
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--wb-urgent);
+  background: var(--wb-urgent);
+  color: light-dark(#fff, #201c40);
+  cursor: pointer;
+}
+.sync-urgent:hover { filter: brightness(.96); }
+.sync-urgent:focus-visible { outline: 2px solid var(--wb-urgent); outline-offset: 2px; }
+.sync-urgent:active { transform: scale(.98); }
+
+.sync-save button[aria-disabled="true"] {
+  background: var(--wb-control-bg);
+  border-color: transparent;
+  color: var(--wb-muted);
+  cursor: default;
+}
+
+.sync-now[aria-busy="true"] { color: var(--wb-muted); cursor: wait; }
+
+@media (max-width: 520px) {
+  .sync-review { max-width: none; }
+  .review-head { margin-bottom: 12px; }
+  .review-tools { width: 100%; justify-content: flex-end; }
+  .sync-actions { width: 100%; }
+  .sync-actions .sync-quiet { flex: 1; min-height: 40px; }
+  .sync-clear-row { justify-content: stretch; }
+  .sync-clear-row .sync-quiet { width: 100%; min-height: 40px; }
+  .sync-confirm-actions > * { flex: 1; min-height: 40px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sync-urgent:active { transform: none; }
+}
