@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -83,8 +84,36 @@ export async function answering(port, fetcher = fetch) {
   } catch { return false; }
 }
 
+function readLock(lock) {
+  try {
+    const names = readdirSync(lock), [name] = names;
+    if (!names.length) return { empty: true };
+    if (names.length !== 1 || !/^[\da-f-]{36}$/.test(name)) return {};
+    return { name, owner: JSON.parse(readFileSync(join(lock, name), "utf8")) };
+  } catch (e) { if (e.code === "ENOENT") return { gone: true }; throw e; }
+}
+
 function claimDataDir(dir, port) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const flock = process.platform === "linux" && ["/usr/bin/flock", "/bin/flock"].find(file => existsSync(file));
+  if (!flock) return claimMarker(dir, port);
+  // Never unlink this inode. flock locks the open file description shared
+  // with the child, and the kernel releases it even on SIGKILL.
+  const fd = openSync(join(dir, ".service-lease"), constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+  let held = false;
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error("Invalid service lease file");
+    const result = spawnSync(flock, ["-x", "-n", "-E", "75", "3"], { stdio: ["ignore", "ignore", "ignore", fd], timeout: 3000 });
+    if (result.status === 75) return { port: readLock(join(dir, ".service-lock")).owner?.port };
+    if (result.status !== 0) throw result.error || new Error("flock failed");
+    const marker = claimMarker(dir, port, true);
+    if (!marker.release) return marker;
+    held = true;
+    return { release: () => { try { marker.release(); } finally { closeSync(fd); } } };
+  } finally { if (!held) closeSync(fd); }
+}
+
+function claimMarker(dir, port, kernel = false) {
   const lock = join(dir, ".service-lock"), stage = mkdtempSync(join(dir, ".service-lock-"));
   const marker = randomUUID(), host = hostname();
   const drop = name => {
@@ -93,20 +122,22 @@ function claimDataDir(dir, port) {
     catch (e) { if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(e.code)) throw e; }
   };
   try {
-    writeFileSync(join(stage, marker), JSON.stringify({ host, pid: process.pid, port }), { mode: 0o600 });
+    // Older releases reject pid 0 rather than mistaking a container PID for
+    // one in their own namespace. Only a kernel lock holder can reap this marker.
+    const self = kernel ? { host, pid: 0, port, lock: "flock-v1" } : { host, pid: process.pid, port };
+    writeFileSync(join(stage, marker), JSON.stringify(self), { mode: 0o600 });
     for (let attempt = 0; attempt < 4; attempt++) {
       // Publish a nonempty directory atomically. A stale contender can only
       // unlink the old owner's unique marker, then remove an empty directory.
       try { renameSync(stage, lock); return { release: () => drop(marker) }; }
       catch (e) { if (!["ENOTEMPTY", "EEXIST", "EPERM", "EACCES"].includes(e.code)) throw e; }
-      let owner, name;
-      try {
-        const markers = readdirSync(lock);
-        if (!markers.length) { drop(); continue; }
-        [name] = markers;
-        if (markers.length !== 1 || !/^[\da-f-]{36}$/.test(name)) return {};
-        owner = JSON.parse(readFileSync(join(lock, name), "utf8"));
-      } catch (e) { if (e.code === "ENOENT") continue; throw e; }
+      const { owner, name, empty, gone } = readLock(lock);
+      if (gone) continue;
+      if (empty) { drop(); continue; }
+      if (kernel && owner?.lock === "flock-v1" && owner.pid === 0) { drop(name); continue; }
+      // A legacy PID is not proof of liveness across container namespaces,
+      // even when the hostname matches. Allow orderly handoff, not deletion.
+      if (kernel && Number.isInteger(owner?.pid) && owner.pid > 0) return { port: owner.host === host ? owner.port : undefined, legacyLock: true };
       if (owner?.host !== host || !Number.isInteger(owner.pid) || owner.pid <= 0) return {};
       try { process.kill(owner.pid, 0); }
       catch (e) { if (e.code === "ESRCH") { drop(name); continue; } }
@@ -158,6 +189,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     if (!ownership.release) {
       console.error("WorkBuddy Plus 数据目录已被另一个后台使用：请让 Magpie 和后台使用同一端口，或为不同实例分别设置 WORKBUDDY_PLUS_DIR。");
+      if (ownership.legacyLock) console.error("发现旧版后台锁。仅在确认所有共用此数据目录的旧后台都已停止后，才可移走旧的 .service-lock 目录再启动；不需要删除配置或状态文件。");
       process.exit(1);
     }
     process.once("exit", () => { try { ownership.release(); } catch {} });

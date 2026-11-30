@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -1126,6 +1126,18 @@ test("standalone services cannot share a data directory across ports and can rec
 
   owner.child.kill("SIGKILL"); await owner.closed;
   separate.child.kill("SIGKILL"); await separate.closed;
+  if (process.platform === "linux" && ["/usr/bin/flock", "/bin/flock"].some(file => existsSync(file))) {
+    const lock = join(shared, ".service-lock"), [name] = readdirSync(lock);
+    const marker = join(lock, name), crashed = { ...readJSON(marker), host: "recreated-container-predecessor" };
+    const legacy = { host: crashed.host, pid: 1, port: a };
+    writeJSON(marker, legacy);
+    const blocked = start(b);
+    assert.equal(await blocked.closed, 1, "a marker from an older container cannot prove its owner exited");
+    assert.match(blocked.stderr, /旧版后台锁.*\.service-lock/);
+    assert.deepEqual(readJSON(marker), legacy);
+    assert.equal(readJSON(stateFile).pageRequest.id, "owner-receipt");
+    writeJSON(marker, crashed);
+  }
   const replacement = start(b);
   await ready(replacement);
   assert.equal(readJSON(stateFile).pageRequest.id, "owner-receipt");

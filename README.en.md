@@ -539,6 +539,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.16 changes**
+
+- On Linux with `flock`, a new Docker container can take over the same data volume after a crash. Two services still cannot use the same data directory at once.
+- If an older version already left a `.service-lock`, first make sure every older service sharing the data directory has stopped. Move `.service-lock` out of that directory, then start the new version. Keep the configuration and state files. Environments without `flock` still use the previous locking method.
+
 **v0.8.15 changes**
 
 - One background process owns each data directory, even across different ports. Upgrades still wait for active jobs before taking over.
