@@ -60,6 +60,27 @@ const saveButton = $("save-settings");
 let blocked = "", saving = false;
 
 function note(text, bad) { $("note").textContent = text; $("note").className = bad ? "note bad" : "note"; $("note").hidden = !text; }
+function showGithubAddress() {
+  $("github-fallback").hidden = false;
+  const address = $("github-address");
+  address.focus();
+  address.select();
+}
+
+async function openGithub() {
+  $("github-fallback").hidden = true;
+  // Browser-hosted pages cannot open new tabs from Magpie's sandbox.
+  // Windows WebView uses the reserved wails.localhost host instead.
+  if (!/^https?:$/.test(location.protocol) || location.hostname === "wails.localhost") {
+    try { await ask("open-github"); }
+    catch { note(""); showGithubAddress(); }
+    return;
+  }
+  try {
+    await globalThis.navigator.clipboard.writeText($("github-address").value);
+    note("GitHub 地址已复制，请在浏览器中打开。");
+  } catch { note(""); showGithubAddress(); }
+}
 const saveHint = "保存后由 Magpie 重载插件交给后台服务。";
 function saveNote(text, bad) {
   const status = $("save-status");
@@ -87,6 +108,7 @@ function updateSchedPill(view) {
 
 function paintView(view, canSave) {
   const offline = !view || Date.now() - Date.parse(view.generated) > 25 * 60_000;
+  WBBoard.showVersion($("plugin-version"), view?.version);
   $("state").textContent = !view ? "后台服务还没有写出数据：Magpie 加载本插件时会启动它。一直这样的话，看 ~/.config/workbuddy-plus/service.log；Windows 上常见原因是端口被系统保留，见 README 的「端口」一节。"
     : view.handoff === "old" ? "后台尚未完成升级" : `${view.refreshing ? "正在刷新…" : `余额更新于 ${WBBoard.when(view.at)}`}${offline ? " · 后台服务可能未运行" : ""}`;
   updateSchedPill(view);
@@ -119,7 +141,10 @@ function paintView(view, canSave) {
   const done = pending && receiptFor(pending);
   if (done) {
     pending = null;
-    if (done.ok && done.action === "open-github") note("");
+    if (done.action === "open-github") {
+      note("");
+      if (!done.ok) showGithubAddress();
+    }
     else note(done.ok ? `${names[done.action] || done.action}：已交给后台服务` : `${names[done.action] || done.action}：${done.error}`, !done.ok);
   }
 }
@@ -554,7 +579,10 @@ for (const button of document.querySelectorAll("[data-action]")) button.onclick 
   const action = button.dataset.action;
   for (const m of menus) m.open = false;
   button.disabled = true;
-  try { await ask(action); } catch (e) { note(`提交失败：${e.message}`, true); }
+  try {
+    if (action === "open-github") await openGithub();
+    else await ask(action);
+  } catch (e) { note(`提交失败：${e.message}`, true); }
   finally { button.disabled = requests.locked(); }
 };
 

@@ -11,6 +11,11 @@
   const fine = n => Number(n).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
   const pad = n => String(n).padStart(2, "0");
   const when = ms => { if (!ms) return "—"; const d = new Date(ms); return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  function showVersion(node, version) {
+    const label = typeof version === "string" && /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(version) ? `v${version}` : "";
+    node.textContent = label;
+    node.hidden = !label;
+  }
   const date = ms => { const d = new Date(ms); return `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`; };
   const clock = ms => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const days = (ms, now) => Math.round((new Date(ms).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / DAY);
@@ -565,29 +570,29 @@
     return group;
   }
 
-  // Quiet alert footer at the bottom of Board: one divider, then a flat list.
+  // Board reminders share the quota card's full-width disclosure row.
   function alertFooter(rows, now, skipLimits) {
     let items = attention(rows, now);
     if (skipLimits) items = items.filter(i => i.kind !== "limit");
     if (!items.length) return skipLimits ? null : el("p", "wb-alert-empty", "没有需要你处理的事");
     const limited = items.filter(i => i.kind === "limit"), urgent = items.filter(i => i.kind !== "limit" && i.tone === "urgent"), rest = items.filter(i => i.kind !== "limit" && i.tone !== "urgent");
     const strip = el("details", `wb-alert-footer${urgent.length ? " has-urgent" : limited.length ? " has-warn" : ""}`);
-    if (urgent.some(i => i.kind === "prize")) strip.className += " wb-alert-with-prize";
-    strip.setAttribute("aria-label", "提醒摘要");
     const bar = el("summary", "wb-alert-bar"), chips = el("span", "wb-alert-chips");
     const headline = urgent.length ? `需处理 ${urgent.length} 件` : limited.length ? `限额/排队 ${limited.length} 项` : `提醒 ${rest.length} 件`;
     const preview = [...urgent, ...limited, ...rest].slice(0, urgent[0]?.kind === "prize" ? 1 : 2);
-    chips.append(el("span", "wb-alert-mark", headline), el("span", "wb-alert-preview", preview.map(i => i.aside ? `${i.text} · ${i.aside}` : i.text).join(" · ")));
-    const expand = `展开全部 ${items.length} 条 ↓`;
+    chips.append(el("span", "wb-label", "待处理事件"), el("span", "wb-alert-mark", headline), el("span", "wb-alert-preview", preview.map(i => i.aside ? `${i.text} · ${i.aside}` : i.text).join(" · ")));
+    const expand = `展开全部 ${items.length} 条`;
     strip.open = alertDisclosure?.open ?? false;
     alertDisclosure = strip;
-    const label = el("span", "wb-alert-control", strip.open ? "收起 ▴" : expand);
+    const label = el("span", "wb-alert-control", strip.open ? "收起" : expand);
     strip.ontoggle = () => {
-      label.textContent = strip.open ? "收起 ▴" : expand;
+      label.textContent = strip.open ? "收起" : expand;
     };
     const body = el("div", "wb-alert-drawer");
     body.append(alerts(items));
-    bar.append(chips, label);
+    const caret = el("span", "wb-chevron", "›");
+    caret.setAttribute("aria-hidden", "true");
+    bar.append(chips, label, caret);
     strip.append(bar, body);
     return strip;
   }
@@ -604,7 +609,9 @@
     const card = el("section", "wb-quota"), head = el("div", "wb-quota-head");
     head.append(el("h2", "wb-quota-title", "模型额度"), el("span", models.size ? "wb-quota-state-summary warn" : "wb-quota-state-summary", models.size ? `${models.size} 个模型有额度或排队记录` : "未记录到额度耗尽或排队"));
     const details = el("details", "wb-quota-details"), summary = el("summary", "wb-quota-summary");
-    summary.append(head, el("span", "wb-quota-toggle", models.size ? "查看记录" : "监测说明"));
+    const caret = el("span", "wb-chevron", "›");
+    caret.setAttribute("aria-hidden", "true");
+    summary.append(head, el("span", "wb-quota-toggle", models.size ? "查看记录" : "监测说明"), caret);
     details.append(summary);
     for (const m of models.values()) {
       const row = el("div", "wb-quota-row"), q = m.queued[0], reset = m.resets.length ? Math.min(...m.resets) : 0;
@@ -2191,5 +2198,5 @@
 
   function showRecords() { prizeRecord = null; workTab = "runs"; recordChannel = "all"; recordsFailed = false; goTab("schedule"); }
 
-  globalThis.WBBoard = { showRecords, render, when, picker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges };
+  globalThis.WBBoard = { showRecords, render, when, showVersion, picker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges };
 })();

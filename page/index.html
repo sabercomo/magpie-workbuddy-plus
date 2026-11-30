@@ -11,7 +11,7 @@
       <button type="button" class="wb-nav-toggle" id="wb-nav-toggle" aria-label="显示侧边栏" aria-pressed="false" title="显示侧边栏" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2.2"/><path d="M6.5 2.8v10.4"/></svg></button>
       <div>
         <div class="brand-title"><div class="wb-brand-identity"><h1>WorkBuddy Plus</h1><button type="button" class="wb-repo-link" data-action="open-github">GitHub<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9 3h4v4m0-4L7 9m5-1v5H3V4h5"/></svg></button></div><button type="button" class="sched-pill" id="sched-pill" title="查看今日定时与执行记录" hidden></button></div>
-        <p class="muted"><span id="state">读取中…</span><button type="button" class="inline" data-action="refresh"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>刷新</button></p>
+        <p class="muted"><span id="plugin-version" class="wb-plugin-version" title="WorkBuddy Plus 运行版本" hidden></span><span id="state">读取中…</span><button type="button" class="inline" data-action="refresh"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>刷新</button></p>
       </div>
     </div>
     <div class="header-actions">
@@ -36,6 +36,9 @@
     </div>
   </header>
   <p id="note" class="note" role="status" hidden></p>
+  <label id="github-fallback" class="note" hidden>复制地址，在浏览器中打开 GitHub
+    <input id="github-address" type="text" readonly value="https://github.com/sabercomo/magpie-workbuddy-plus">
+  </label>
   <section id="request-status" class="note" aria-label="任务请求" hidden>
     <strong id="request-title" role="status"></strong>
     <p id="request-hint" role="status"></p>

@@ -130,6 +130,7 @@ async function refresh() {
 
 async function board(view) {
   view = view || await api("/api/board");
+  WBBoard.showVersion($("plugin-version"), view.version);
   const jobs = view.jobs || [], currentIds = new Set(jobs.map(job => job.id));
   view = { ...view, jobs: [...jobs, ...(current?.jobs || []).filter(job => !currentIds.has(job.id))] };
   updateSchedPill(view);
@@ -153,7 +154,7 @@ async function board(view) {
     onCancel: id => api("/api/cancel", { id }).then(refresh),
     onOpenSettings: () => toggleSettings(true)
   });
-  $("board-state").textContent = view.refreshing ? "正在读取…" : view.at ? `更新于 ${new Date(view.at).toLocaleTimeString()}` : "";
+  $("board-state").textContent = view.refreshing ? "正在读取…" : view.at ? `余额更新于 ${WBBoard.when(view.at)}` : "";
 }
 
 $("board-refresh").onclick = () => api("/api/board", {}).then(board).catch(failure);
