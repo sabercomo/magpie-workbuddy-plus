@@ -16,6 +16,26 @@
     node.textContent = label;
     node.hidden = !label;
   }
+  // What the status line says about the service. It states the condition the
+  // page can see; the only cause it names is the one the plugin wrote.
+  // `hold` is true only when there is no service to act on: the header controls
+  // cannot be used then. An older service that will not step aside is still a
+  // service, and Settings is how one changes the port, so it is not held.
+  function serviceStatus(view) {
+    if (view?.fault) {
+      const { state, notice, blocked } = view.fault;
+      return { state, notice, blocked, hold: true, hint: false };
+    }
+    if (!view) return { state: "后台还没有启动", blocked: "后台还没有启动，暂时不能操作", hold: true };
+    if (view.handoff === "old") return { state: "后台尚未完成升级", hold: false };
+    const offline = Date.now() - Date.parse(view.generated) > 25 * 60_000;
+    return { state: `${view.refreshing ? "正在刷新…" : `余额更新于 ${when(view.at)}`}${offline ? " · 后台服务可能未运行" : ""}`, hold: false };
+  }
+  // The empty board under the status line. It must not say "reading" under a line saying the service is down.
+  function boardPlaceholder(view) {
+    if (view?.fault) return "后台不可用，暂时读不到账号和余额。";
+    return view?.at ? "没有国内账号。请先在 Magpie 登录 WorkBuddy 国内版。" : "正在读取余额与旅行状态…";
+  }
   function keepHeaderMenusInBounds(menus) {
     if (!menus.length) return;
     const header = menus[0].closest("header");
@@ -2131,7 +2151,7 @@
     notice.replaceChildren(...[signin(view, now)].filter(Boolean));
 
     if (!rows.length) {
-      content.replaceChildren(el("p", "wb-sub", view?.at ? "没有国内账号。请先在 Magpie 登录 WorkBuddy 国内版。" : "正在读取余额与旅行状态…"));
+      content.replaceChildren(el("p", "wb-sub", boardPlaceholder(view)));
       return;
     }
 
@@ -2214,5 +2234,5 @@
 
   function showRecords() { prizeRecord = null; workTab = "runs"; recordChannel = "all"; recordsFailed = false; goTab("schedule"); }
 
-  globalThis.WBBoard = { showRecords, render, when, showVersion, keepHeaderMenusInBounds, picker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges };
+  globalThis.WBBoard = { showRecords, render, when, showVersion, serviceStatus, boardPlaceholder, keepHeaderMenusInBounds, picker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges };
 })();

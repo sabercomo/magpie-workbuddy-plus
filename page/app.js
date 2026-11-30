@@ -106,11 +106,9 @@ function updateSchedPill(view) {
   pill.textContent = !anyOn ? "定时已暂停" : next ? `定时运行中 · 下次 ${next.runAt || next.at}` : "定时运行中 · 今日已完成";
 }
 
-function paintView(view, canSave) {
-  const offline = !view || Date.now() - Date.parse(view.generated) > 25 * 60_000;
+function paintView(view, status, canSave) {
   WBBoard.showVersion($("plugin-version"), view?.version);
-  $("state").textContent = !view ? "后台服务还没有写出数据：Magpie 加载本插件时会启动它。一直这样的话，看 ~/.config/workbuddy-plus/service.log；Windows 上常见原因是端口被系统保留，见 README 的「端口」一节。"
-    : view.handoff === "old" ? "后台尚未完成升级" : `${view.refreshing ? "正在刷新…" : `余额更新于 ${WBBoard.when(view.at)}`}${offline ? " · 后台服务可能未运行" : ""}`;
+  $("state").textContent = status.state;
   updateSchedPill(view);
   for (const node of document.querySelectorAll(".intl-only")) node.hidden = !view?.intl?.accounts;
   $("cn-state").textContent = view ? `· 定时${view.enabled ? "已开启" : "已暂停"}` : "";
@@ -150,18 +148,24 @@ function paintView(view, canSave) {
 }
 
 function paint() {
-  const view = globalThis.WBPLUS, previous = blocked;
+  const view = globalThis.WBPLUS, previous = blocked, status = WBBoard.serviceStatus(view);
   requests.receive();
-  blocked = !view ? "还没有读到后台设置，请稍等再试"
-    : !view.version || view.handoff === "old" || !view.settings || !WBBoard.hasScheduleFields(view.schedules, view.intlSchedules) ? upgradeHint : "";
-  try { paintView(view, !blocked); }
+  blocked = status.blocked
+    ?? (!view.version || view.handoff === "old" || !view.settings || !WBBoard.hasScheduleFields(view.schedules, view.intlSchedules) ? upgradeHint : "");
+  try { paintView(view, status, !blocked); }
   catch (error) {
     console.error("[workbuddy-plus]", error);
     blocked ||= "无法显示后台数据，请刷新后重试。";
   }
   saveButton.disabled = saving || !!blocked || !!syncPending;
+  // Only with no service to act on. A summary cannot be disabled, so each menu is made inert as a whole.
+  for (const control of document.querySelectorAll(".header-actions details, .header-actions button")) control.inert = status.hold === true;
   if (blocked) {
-    if (view) note(blocked, true);
+    // The reason the plugin wrote is shown as it is; it already says what to do next.
+    // With no snapshot yet nothing is known, so no warning is raised: the service may just be starting.
+    if (status.notice) note(status.notice, status.hint === false);
+    else if (view) note(blocked, true);
+    else if (previous) note("");
     saveNote(blocked === upgradeHint ? "后台升级后才能保存设置。" : blocked, true);
   } else if (previous) {
     if ($("note").textContent === previous) note("");

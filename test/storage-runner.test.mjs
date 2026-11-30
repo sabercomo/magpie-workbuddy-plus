@@ -9,8 +9,8 @@ import { WorkBuddyClient, isRestricted } from "../client.mjs";
 import { dropped } from "../network.mjs";
 import { EventEmitter } from "node:events";
 import { Runner, jobOutcome, magpieBin, repositoryCommand, shifted } from "../runner.mjs";
-import { createService, answering } from "../server.mjs";
-import { WorkBuddyPlusPlugin, portOf, handoff } from "../index.mjs";
+import { createService, answering, portTaken } from "../server.mjs";
+import { WorkBuddyPlusPlugin, portOf, handoff, describeFault } from "../index.mjs";
 import { actions } from "../engine.mjs";
 import { newer, version } from "../storage.mjs";
 import { createServer } from "node:http";
@@ -1053,6 +1053,90 @@ test("an old service that cannot target the plugin page leaves a diagnostic, not
     await invoke(action);
     assert.deepEqual(paths, ["/api/status", "/api/handoff", "/api/page-target"], "no settings write during a busy handoff");
   }
+});
+
+// A service that holds the port but never answers (a frozen process, or a
+// firewall dropping loopback packets) leaves the page on whatever it last
+// read. The reason is written where the page looks, not only into the log.
+// `before` seeds the snapshot the page already has.
+async function unresponsivePlugin(t, before) {
+  const dir = mkdtempSync(join(tmpdir(), "wb-plus-silent-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = new URL("../", import.meta.url);
+  for (const file of readdirSync(root).filter(name => name.endsWith(".mjs") || name === "package.json" || name === "page" || name === "sync")) {
+    cpSync(new URL(file, root), join(dir, file), { recursive: true });
+  }
+  mkdirSync(join(dir, "state"), { recursive: true });
+  mkdirSync(join(dir, "page"), { recursive: true });
+  const page = join(dir, "page", "data.js");
+  rmSync(page, { force: true });
+  if (before) writeFileSync(page, `globalThis.WBPLUS = ${JSON.stringify(before)};\n`);
+  const sockets = new Set();
+  // Accept and keep the connection open: every request runs to its timeout.
+  const silent = createServer(() => {});
+  silent.on("connection", socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
+  await new Promise(resolve => silent.listen(0, "127.0.0.1", resolve));
+  t.after(() => { for (const socket of sockets) socket.destroy(); silent.close(); });
+  const env = { ...process.env, WORKBUDDY_PLUS_DIR: join(dir, "state"), WORKBUDDY_PLUS_MAGPIE_DIR: join(dir, "magpie") };
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `import { WorkBuddyPlusPlugin } from "./index.mjs";
+    await WorkBuddyPlusPlugin({}, { port: ${silent.address().port} });`], { cwd: dir, env });
+  t.after(() => child.kill());
+  let stderr = "";
+  child.stderr.on("data", chunk => { stderr += chunk; });
+  const exited = new Promise(resolve => child.once("close", resolve));
+  return { dir, page, exited, stderr: () => stderr };
+}
+
+test("a service that never answers leaves the reason in the page's snapshot", { timeout: 20_000 }, async t => {
+  const { dir, exited, stderr } = await unresponsivePlugin(t);
+  assert.equal(await exited, 0, "the plugin host process ends normally");
+  const text = readFileSync(join(dir, "page", "data.js"), "utf8");
+  assert.match(text, /globalThis\.WBPLUS = /);
+  const view = new Function(text.replace("globalThis.WBPLUS =", "return"))();
+  assert.equal(view.fault.state, "后台无响应");
+  assert.match(view.fault.notice, new RegExp(`127\\.0\\.0\\.1:\\d+`), "the notice names the address that did not answer");
+  assert.match(view.fault.notice, /service\.log/, "the notice points at the service log");
+  assert.ok(view.fault.at && view.generated, "the snapshot says when it was written");
+  // A diagnostic snapshot is not a board: nothing to act on, nothing sensitive.
+  for (const key of ["accounts", "jobs", "settings", "request", "pageReceipts", "sync"]) assert.equal(view[key], undefined, `${key} must not appear in a diagnostic snapshot`);
+  assert.match(stderr(), /后台无响应/, "the log keeps the same reason");
+});
+
+test("a live board is never replaced by a fault; an old or faulty one is", { timeout: 60_000 }, async t => {
+  const live = { version, generated: new Date().toISOString(), accounts: [{ id: "cn:u1" }], pageReceipts: [{ id: "r1", action: "all", ok: true }] };
+  const old = { ...live, generated: new Date(Date.now() - 30 * 60_000).toISOString() };
+  const cases = [
+    ["fresh board", live, false],
+    ["board older than 25 minutes", old, true],
+    ["an earlier fault", { generated: new Date().toISOString(), fault: { state: "后台无响应", notice: "earlier" } }, true],
+    // "后台尚未完成升级" already tells the page what is wrong: an older service that will not step aside.
+    ["a handoff notice", { generated: new Date().toISOString(), handoff: "old" }, false]
+  ];
+  for (const [name, before, replaced] of cases) {
+    const { page, exited } = await unresponsivePlugin(t, before);
+    assert.equal(await exited, 0, name);
+    const text = readFileSync(page, "utf8"), view = new Function(text.replace("globalThis.WBPLUS =", "return"))();
+    assert.equal("fault" in view, replaced, `${name}: ${replaced ? "shows the fault" : "keeps what the service wrote"}`);
+    // Untouched means byte for byte: no new field, no new timestamp.
+    if (!replaced) assert.equal(text, `globalThis.WBPLUS = ${JSON.stringify(before)};\n`, `${name}: the snapshot is left exactly as it was`);
+  }
+});
+
+test("each way of not reaching the service is named for what it is", () => {
+  const timedOutCause = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+  const frozen = describeFault(new Error("后台无响应：访问 http://127.0.0.1:3439 超时，请查看 service.log。", { cause: timedOutCause }));
+  assert.equal(frozen.state, "后台无响应");
+  assert.equal(frozen.blocked, "后台没有响应，暂时不能操作");
+  assert.equal(frozen.notice, "后台无响应：访问 http://127.0.0.1:3439 超时，请查看 service.log。", "the service's own wording is kept, not reworded");
+  // The service exits at startup: rpc reports the last line it logged.
+  const exited = describeFault(new Error("发现旧版后台锁。仅在确认所有共用此数据目录的旧后台都已停止后，才可移走旧的 .service-lock 目录再启动；不需要删除配置或状态文件。"));
+  assert.equal(exited.state, "后台启动失败");
+  assert.match(exited.notice, /旧版后台锁/, "the service's reason reaches the page whole");
+  const taken = describeFault(new Error(portTaken(3439, "EACCES")));
+  assert.equal(taken.state, "后台启动失败");
+  assert.match(taken.notice, /端口 3439 无法使用/);
+  // A rejected handoff is not a lost service and never gets here.
+  for (const notice of [frozen.notice, exited.notice, taken.notice]) assert.ok(!/access|refresh/.test(notice));
 });
 
 test("only a WorkBuddy Plus answering on the port counts as one running", async () => {

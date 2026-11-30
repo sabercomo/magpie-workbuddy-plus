@@ -240,3 +240,7 @@ body.in-settings #main-view,body.in-settings footer,body.in-settings .header-act
 .request-actions button{font:inherit;background:var(--wb-card);color:inherit;border:1px solid var(--wb-line);border-radius:7px;padding:5px 10px;cursor:pointer}
 .request-actions button:hover{background:var(--wb-hover)}.request-actions button:focus-visible{outline:2px solid var(--wb-accent);outline-offset:2px}
 .run-menu button:disabled{opacity:.55;cursor:default}
+/* While the page cannot act (no reachable service, or a service that has not caught up), the header controls look it. A summary cannot be disabled, so the menu is inert as a whole. */
+.wb-board .run-menu[inert]>summary{opacity:.55;cursor:default}
+.wb-board .run-menu[inert]>summary:hover{filter:none;background:var(--wb-accent);border-color:var(--wb-accent)}
+.wb-board .header-actions button[inert]{opacity:.55;cursor:default}

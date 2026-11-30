@@ -543,6 +543,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.20 changes**
+
+- When the plugin cannot reach the service, the sidebar now states the reason and what to do next: no response, a startup failure or a port in use, plus the service log location. On Windows a connection timeout points to the firewall. These were previously written only to the Magpie log.
+- Run now, Add account and Settings are dimmed and cannot be used while the service is unreachable. They come back by themselves when it answers again. A board updated within the last 25 minutes is not replaced.
+
 **v0.8.19 changes**
 
 - If the first status check times out during an upgrade, Plus retries it once and requests a handoff if the listener responds with an older version. Persistent timeouts report the port and service log path in the Magpie plugin log; no process is force-stopped.

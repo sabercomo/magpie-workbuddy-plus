@@ -33,6 +33,51 @@ test("both headers place the plugin version before the balance status", () => {
   }
 });
 
+test("the status line says what is wrong when the service cannot be reached, and nothing false otherwise", () => {
+  const context = vm.createContext({ ResizeObserver: class { observe() {} } });
+  vm.runInContext(readFileSync(new URL("../page/board.js", import.meta.url), "utf8"), context);
+  const { serviceStatus } = context.WBBoard;
+  // A snapshot the plugin wrote because it could not reach the service.
+  const fault = serviceStatus({ generated: new Date().toISOString(), fault: { state: "后台无响应", notice: "插件连不上本机后台（127.0.0.1:3439），连接超时。", blocked: "后台没有响应，暂时不能操作" } });
+  assert.equal(fault.state, "后台无响应");
+  assert.equal(fault.notice, "插件连不上本机后台（127.0.0.1:3439），连接超时。", "the plugin's own wording, not reworded");
+  assert.equal(fault.blocked, "后台没有响应，暂时不能操作");
+  assert.equal(fault.hint, false, "an unreachable service is a problem, not a hint");
+  // The header is held only where there is no service to act on.
+  assert.equal(fault.hold, true);
+  // No snapshot at all: the service has not written one yet. Name the state; do not guess a cause.
+  const none = serviceStatus(undefined);
+  assert.equal(none.state, "后台还没有启动");
+  assert.equal(none.blocked, "后台还没有启动，暂时不能操作");
+  assert.equal(none.notice, undefined, "nothing is known yet, so no reason is invented");
+  assert.equal(none.hold, true);
+  assert.ok(!/端口被系统保留|service\.log/.test(JSON.stringify(none)), "the old text blamed a reserved port, which is one cause among several");
+  // An older service that will not step aside keeps its own, more precise notice, and a usable header: Settings is where the port is changed.
+  const old = serviceStatus({ generated: new Date().toISOString(), handoff: "old" });
+  assert.equal(old.state, "后台尚未完成升级");
+  assert.equal(old.notice, undefined);
+  assert.equal(old.hold, false);
+  // A healthy board: the balance time, and nothing about the service.
+  const live = serviceStatus({ generated: new Date().toISOString(), at: Date.now(), refreshing: false, version });
+  assert.match(live.state, /^余额更新于 /);
+  assert.equal(live.blocked, undefined);
+  assert.equal(live.hold, false);
+  // A board the service stopped refreshing more than 25 minutes ago still has no fault to show: only the service knows why.
+  const stale = serviceStatus({ generated: new Date(Date.now() - 30 * 60_000).toISOString(), at: Date.now() - 30 * 60_000, refreshing: true, version });
+  assert.match(stale.state, /正在刷新… · 后台服务可能未运行$/);
+  assert.equal(stale.hold, false, "a stale board may still be the service mid-refresh: the page does not lock the user out");
+  assert.equal(stale.notice, undefined, "no cause is invented for a stale board");
+  // Idle loading text must not sit under a line that says the service is down.
+  const unreachable = { generated: new Date().toISOString(), fault: { state: "后台无响应", notice: "连接超时。", blocked: "后台没有响应，暂时不能操作" } };
+  assert.equal(context.WBBoard.boardPlaceholder(unreachable), "后台不可用，暂时读不到账号和余额。");
+  const healthy = { generated: new Date().toISOString(), at: 0, version };
+  assert.equal(context.WBBoard.boardPlaceholder(healthy), "正在读取余额与旅行状态…", "a healthy board with no rows yet is still reading");
+  assert.equal(context.WBBoard.boardPlaceholder(undefined), "正在读取余额与旅行状态…", "with no snapshot the service may still be starting");
+  // A fault names the plugin's condition; it never carries board data, so it must not look like one.
+  assert.equal(serviceStatus(healthy).notice, undefined);
+  assert.equal(context.WBPLUS, undefined, "reading the status writes nothing");
+});
+
 test("header menus stay inside the panel when the actions wrap or the panel narrows", () => {
   let resize, bounds = { left: 24, right: 600, width: 576 };
   const header = { getBoundingClientRect: () => bounds };
@@ -934,4 +979,88 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   vm.runInContext("paint()", context);
   assert.equal(selectAll.hidden, true);
   assert.equal(nodes.get("sync-pick-summary").hidden, true);
+});
+
+test("the page shows why it cannot reach the service, holds its controls, and recovers by itself", async () => {
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.value = ""; this.dataset = {}; this.style = {}; this.classList = { toggle(c, force) { this._on = force; } }; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    setAttribute(k, v) { (this.attributes ||= {})[k] = v; }
+    getAttribute(k) { return this.attributes?.[k] ?? null; }
+    removeAttribute() {}
+    querySelectorAll() { return []; }
+    remove() {}
+    focus() {}
+    get lastChild() { return this.children.at(-1); }
+  }
+  // One stub per id the real page has, so a missing node never fails this test for the wrong reason.
+  const nodes = new Map(), requests = [];
+  const markup = readFileSync(new URL("../page/index.html", import.meta.url), "utf8");
+  for (const [, id] of markup.matchAll(/\bid="([A-Za-z0-9-]+)"/g)) nodes.set(id, new Element(id === "settings-form" ? "form" : "div"));
+  for (const id of ["settings", "request-status", "note", "github-fallback"]) nodes.get(id).hidden = true;
+  // The two header menus (a summary cannot be disabled) and the settings button.
+  const controls = ["run-menu", "add-menu", "open-settings"].map(id => Object.assign(new Element(id === "open-settings" ? "button" : "details"), { id }));
+  const form = nodes.get("settings-form");
+  form.elements = new Proxy({}, { get: () => ({ value: "", checked: false, readOnly: false }) });
+  form.reportValidity = () => true;
+  for (const id of ["settings-form", "sync-settings", "sync-accounts"]) Object.assign(nodes.get(id), { querySelectorAll: () => [], addEventListener() {} });
+  nodes.get("settings-form").querySelector = () => null;
+  const bodyEl = Object.assign(new Element("body"), { dataset: {} }), head = new Element("head");
+  const context = vm.createContext({
+    location: { reload() {} },
+    WBPLUS: { version, panel: "http://127.0.0.1:4389", build: "abc123", generated: new Date().toISOString(), at: Date.now(), enabled: true, intlEnabled: true,
+      schedules: structuredClone(defaults.schedules), intlSchedules: structuredClone(defaults.intlSchedules),
+      settings: { timezone: "Asia/Shanghai", spread: 10, proxy: "", intlProxy: "", intlWebModel: "auto", intlWeb: true, campaignApp: false, skillShare: true },
+      intl: { accounts: 0 }, today: { timezone: "Asia/Shanghai", next: null, slots: [] }, accounts: [], jobs: [] },
+    crypto,
+    magpie: { options: { get: async () => ({}), set: async opts => { if (opts.request) requests.push(opts.request); } } },
+    document: { head, body: bodyEl, getElementById: id => nodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: selector => selector === ".header-actions details, .header-actions button" ? controls : [], querySelector: () => null, addEventListener() {} },
+    setInterval() {}, setTimeout(fn, ms) { if (ms === 3000) releaseSave = fn; }, clearTimeout() {}, console: { error() {} }
+  });
+  const healthy = context.WBPLUS;
+  context.globalThis = context;
+  for (const file of ["page/board.js", "page/requests.js", "page/app.js"]) vm.runInContext(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"), context);
+  vm.runInContext("paint()", context);
+  assert.match(nodes.get("state").textContent, /^余额更新于 /);
+  assert.deepEqual(controls.map(c => c.inert), [false, false, false], "a reachable service leaves the controls usable");
+  assert.equal(nodes.get("note").hidden, true);
+
+  // The plugin wrote this because the service did not answer.
+  const notice = "后台无响应：访问 http://127.0.0.1:3439 超时，请查看 service.log。若端口仍在监听且本机 TCP 测试失败，请检查 Windows 防火墙或终端安全软件对 magpie-bun.exe 的规则。";
+  context.WBPLUS = { generated: new Date().toISOString(), fault: { state: "后台无响应", notice, blocked: "后台没有响应，暂时不能操作", severity: "bad", at: new Date().toISOString() } };
+  vm.runInContext("paint()", context);
+  const note = nodes.get("note");
+  assert.equal(nodes.get("state").textContent, "后台无响应");
+  assert.equal(note.hidden, false, "the reason is on the page, not only in Magpie's log");
+  assert.equal(note.textContent, notice, "the plugin's wording is shown as it is");
+  assert.equal(note.className, "note bad");
+  assert.deepEqual(controls.map(c => c.inert), [true, true, true], "both menus and settings cannot be opened");
+  assert.equal(nodes.get("save-settings").disabled, true);
+  assert.equal(nodes.get("plugin-version").hidden, true, "no service version is claimed");
+  assert.equal(requests.length, 0, "showing a fault sends nothing to Magpie");
+
+  // Nothing has reached the page yet: name the state, without guessing a cause.
+  context.WBPLUS = undefined;
+  vm.runInContext("paint()", context);
+  assert.equal(nodes.get("state").textContent, "后台还没有启动");
+  assert.equal(note.hidden, true, "no reason is known, so none is invented");
+  assert.deepEqual(controls.map(c => c.inert), [true, true, true]);
+  await assert.rejects(vm.runInContext('ask("all")', context), /后台还没有启动/);
+  assert.equal(requests.length, 0, "a press on a held control reaches Magpie as no request");
+
+  // An older service will not step aside. It is still a service, and Settings is how the port is changed: the header stays usable.
+  context.WBPLUS = { generated: new Date().toISOString(), handoff: "old" };
+  vm.runInContext("paint()", context);
+  assert.equal(nodes.get("state").textContent, "后台尚未完成升级");
+  assert.deepEqual(controls.map(c => c.inert), [false, false, false], "the header controls are not held for an old service");
+  assert.match(note.textContent, /后台是旧版本/, "the page's own notice for an old service stays");
+  assert.equal(nodes.get("note").className, "note bad");
+
+  // The service answers again and its next board replaces the fault: nothing for the user to dismiss.
+  context.WBPLUS = healthy;
+  vm.runInContext("paint()", context);
+  assert.match(nodes.get("state").textContent, /^余额更新于 /);
+  assert.deepEqual(controls.map(c => c.inert), [false, false, false]);
+  assert.equal(nodes.get("save-settings").disabled, false);
 });

@@ -24,8 +24,9 @@ export function portOf(options, env = process.env) {
 let port = portOf();
 let hostConfig;
 const base = () => `http://127.0.0.1:${port}`;
-const refused = e => ["ECONNREFUSED", "ConnectionRefused"].includes(e.cause?.code || e.code);
-const timedOut = e => e.name === "TimeoutError" || ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(e.cause?.code || e.code);
+// Both accept anything: an error without a cause is neither refused nor timed out.
+const refused = e => ["ECONNREFUSED", "ConnectionRefused"].includes(e?.cause?.code || e?.code);
+const timedOut = e => e?.name === "TimeoutError" || ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(e?.cause?.code || e?.code);
 const noResponse = cause => new Error(`后台无响应：访问 ${base()} 超时，请查看 ${join(dataDir, "service.log")}。${process.platform === "win32" ? "若端口仍在监听且本机 TCP 测试失败，请检查 Windows 防火墙或终端安全软件对 magpie-bun.exe 的规则。" : ""}`, { cause });
 const lastLine = file => { try { return readFileSync(file, "utf8").trim().split("\n").at(-1) || ""; } catch { return ""; } };
 
@@ -101,6 +102,38 @@ async function rpc(path, body) {
 
 const pageFile = join(dirname(fileURLToPath(import.meta.url)), "page", "data.js");
 
+// The page only reads data.js, so when the plugin cannot reach the service the
+// reason goes there too, not only into Magpie's log. A board the service wrote
+// in the last 25 minutes is left alone: that service is alive, and its next
+// publish replaces whatever is here. An earlier fault is always replaced, so
+// its time stays honest while the service stays unreachable.
+const FRESH = 25 * 60_000;
+function pageIsStale() {
+  try {
+    const text = readFileSync(pageFile, "utf8");
+    if (/"fault":\{/.test(text)) return true;
+    const generated = Date.parse(text.match(/"generated":"([^"]+)"/)?.[1] ?? "");
+    // Unreadable, absent or undatable all mean there is nothing live to protect.
+    return !Number.isFinite(generated) || Date.now() - generated > FRESH;
+  } catch { return true; }
+}
+// Three outcomes reach here, each with the reason the service or the plugin already worded:
+// the port answers but not in time (a frozen process, or a firewall dropping loopback packets),
+// a service that exits at startup (its last log line), and a port held by another program.
+export function describeFault(error) {
+  const notice = String(error?.message || error).split("\n")[0].slice(0, 400);
+  const unreachable = timedOut(error?.cause) || /后台无响应/.test(notice);
+  return { state: unreachable ? "后台无响应" : "后台启动失败", notice, blocked: unreachable ? "后台没有响应，暂时不能操作" : "当前没有后台在运行" };
+}
+function notePageFault(error) {
+  try {
+    if (!pageIsStale()) return false;
+    const at = new Date().toISOString();
+    writePage(pageFile, { generated: at, fault: { ...describeFault(error), severity: "bad", at } });
+    return true;
+  } catch { return false; }
+}
+
 async function targetPage(result) {
   if (result === "old") console.warn("[workbuddy-plus] 未能自动交接旧后台，请按页面提示处理。");
   try { await rpc("/api/page-target", { file: pageFile }); }
@@ -174,6 +207,8 @@ export const WorkBuddyPlusPlugin = async (input, options) => {
   // Magpie passes its active settings directory, including for portable installs.
   hostConfig = input?.magpie && isAbsolute(input.directory || "") ? input.directory : undefined;
   const ready = handoff().then(targetPage);
+  // Reaching the service at all failed: show why where the page reads, not only in the log.
+  ready.catch(notePageFault).catch(() => {});
   ready.then(result => {
     if (!options?.request) return;
     const settingsWrite = ["config", "pause", "resume", "intl-on", "intl-off", "pause-tasks", "resume-tasks"].includes(options.request.action);
