@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Runner } from "./runner.mjs";
+import { createAutoUpdater } from "./auto-update.mjs";
 import { dataDir, newer, version } from "./storage.mjs";
 
 export { validateConfig } from "./storage.mjs";
@@ -245,8 +246,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(`WorkBuddy Plus ${version}: http://127.0.0.1:${port}`);
     // Missing/malformed local files are startup errors, not empty account lists.
     runner.list();
+    const checkUpdate = createAutoUpdater(runner, fileURLToPath(new URL(".", import.meta.url)));
     const beat = () => {
       runner.tick();
+      checkUpdate().catch(() => console.warn("WorkBuddy Plus：自动更新未完成，将在下次检查时重试"));
       // A wake from sleep shows a stale board until this catches up.
       // Credits move as one works, so the board is read again every few minutes.
       runner.refreshBoard(3 * 60_000).catch(e => console.error(e));

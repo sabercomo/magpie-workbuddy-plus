@@ -70,7 +70,7 @@ export function magpieBin(env = process.env, platform = process.platform, query 
     }
     if (env.LOCALAPPDATA) dirs.push(join(env.LOCALAPPDATA, "Programs", "Magpie"));
   } else dirs.push(join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/Applications/magpie.app/Contents/MacOS");
-  const places = [env.WORKBUDDY_PLUS_MAGPIE_BIN, ...dirs.flatMap(d => names.map(name => join(d, name)))];
+  const places = [env.WORKBUDDY_PLUS_MAGPIE_BIN, ...dirs.flatMap(d => names.map(name => join(d, name))), ...(platform === "linux" ? ["/magpie"] : [])];
   const found = places.find(f => f && existsSync(f));
   if (found || !win) return found || "";
   const { stdout } = query("reg.exe", ["query", "HKCU\\Software\\magpie", "/v", "InstallLocation"], { encoding: "utf8", windowsHide: true });
@@ -267,7 +267,7 @@ export class Runner {
     return {
       version, generated: new Date().toISOString(), panel: this.panel, at: this.board.at, refreshing: !!this.boarding, enabled: config.enabled && !syncPaused, intlEnabled: config.intlEnabled && !syncPaused, schedules: config.schedules, intlSchedules: intlSchedules(config), sync,
       // What Magpie's page shows in its settings, for installs whose local panel can't be reached (Docker).
-      settings: { timezone: config.timezone, spread: this.spread(config), proxy: maskProxy(config.proxy), intlProxy: maskProxy(config.intlProxy || ""), intlWebModel: config.intlWebModel || "auto", intlWeb: config.intlWeb !== false, campaignApp: config.campaignApp === true, skillShare: config.skillShare, buddyAuto: config.buddyAuto === true, concurrency: config.concurrency, tasksCacheTtl: config.tasksCacheTtl, progressCacheHours: config.progressCacheHours },
+      settings: { autoUpdate: config.autoUpdate, timezone: config.timezone, spread: this.spread(config), proxy: maskProxy(config.proxy), intlProxy: maskProxy(config.intlProxy || ""), intlWebModel: config.intlWebModel || "auto", intlWeb: config.intlWeb !== false, campaignApp: config.campaignApp === true, skillShare: config.skillShare, buddyAuto: config.buddyAuto === true, concurrency: config.concurrency, tasksCacheTtl: config.tasksCacheTtl, progressCacheHours: config.progressCacheHours },
       accounts: this.board.accounts.map(({ key, ...a }) => {
         const row = this.withLedger(a, key, found, day);
         // A successful portal read can still list tasks whose writes were refused as closed.
@@ -590,7 +590,7 @@ export class Runner {
         // have their own actions, and the host configuration path stays local.
         const given = request.config || {}, changes = {};
         for (const key of ["schedules", "intlSchedules", "intlWebModel", "timezone"]) if (given[key]) changes[key] = given[key];
-        for (const key of ["intlWeb", "campaignApp", "skillShare", "buddyAuto"]) if (typeof given[key] === "boolean") changes[key] = given[key];
+        for (const key of ["intlWeb", "campaignApp", "skillShare", "buddyAuto", "autoUpdate"]) if (typeof given[key] === "boolean") changes[key] = given[key];
         for (const key of ["proxy", "intlProxy", "concurrency", "tasksCacheTtl", "progressCacheHours", "spread"]) if (given[key] !== undefined) changes[key] = given[key];
         this.updateConfig(changes);
       }
@@ -613,6 +613,7 @@ export class Runner {
     return this.state.jobs.some(job => ["queued", "running"].includes(job.status) && job.accounts.some(a => ids.includes(a)));
   }
   submit(requestedActions, ids, trigger = "manual", { task, retryOf, accountActions, pageReceipt, slot } = {}) {
+    if (this.autoUpdating) throw new PageRejection("插件正在更新，请稍后再试");
     if (!Array.isArray(requestedActions) || !requestedActions.length || requestedActions.some(a => !actions.includes(a))) throw new PageRejection("无效的操作");
     if (requestedActions.includes("task") && (typeof task !== "string" || !/^[A-Za-z0-9_.-]{1,80}$/.test(task))) throw new PageRejection("无效的任务");
     const single = requestedActions.includes("task") ? task : undefined;
@@ -817,6 +818,7 @@ export class Runner {
     controller.abort(new Error("用户停止了执行"));
   }
   tick(now = new Date()) {
+    if (this.autoUpdating) return;
     const config = this.config();
     if (syncView(config.magpieDir, +now)?.paused) return;
     const { day, time } = calendar(now, config.timezone);

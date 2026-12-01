@@ -920,3 +920,9 @@ details[open]>:is(.wb-alert-bar,.wb-quota-summary)>.wb-chevron{transform:rotate(
   .wb-task-summary-r .wb-task-run-all { flex: 1; }
 }
 @media(prefers-reduced-motion:reduce){.wb-pill-switch,.wb-pill-switch::before{transition:none}}
+
+/* The one-control settings group shares the task toggles' left edge on both panels. */
+.group.plugin-update{gap:2px;padding-block-end:6px}
+.plugin-update label.toggle.update-toggle{align-items:center;min-height:44px;border-radius:7px}
+.plugin-update .update-toggle:active .knob{filter:brightness(.9)}
+@media (prefers-reduced-motion:reduce){.plugin-update .update-toggle .knob,.plugin-update .update-toggle .knob::after{transition:none}}

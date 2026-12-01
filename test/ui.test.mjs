@@ -132,7 +132,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   nodes.get("add-menu").contains = () => false;
   const form = nodes.get("config-form"), saveButton = new Element("button");
   form.elements = {}; form.querySelector = () => saveButton;
-  for (const name of ["timezone", "proxy", "intlProxy", "spread", "intlWeb", "campaignApp", "skillShare"]) form.elements[name] = new Element("input");
+  for (const name of ["timezone", "proxy", "intlProxy", "spread", "intlWeb", "campaignApp", "skillShare", "autoUpdate"]) form.elements[name] = new Element("input");
   for (const id of ["schedule-fields", "intl-schedule-fields"]) {
     const host = nodes.get(id);
     host.append = function (...labels) { for (const label of labels) { const input = label.children[0]; form.elements[input.name] = input; } this.children.push(...labels); };
@@ -703,7 +703,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   nodes.get("sync-accounts").querySelectorAll = selector => nodes.get("sync-accounts").children
     .flatMap(label => label.children.filter(child => child.type === "checkbox" && (selector !== "input:checked" || child.checked)));
   const form = nodes.get("settings-form");
-  form.elements = Object.fromEntries(["daily", "tasks", "sweep", "night", "intl-daily", "intl-web", "intl-model", "intl-web-on", "campaign-app", "skill-share", "buddy-auto", "spread", "timezone", "proxy", "intlProxy"].map(k => [k, new Element("input")]));
+  form.elements = Object.fromEntries(["daily", "tasks", "sweep", "night", "intl-daily", "intl-web", "intl-model", "intl-web-on", "campaign-app", "skill-share", "buddy-auto", "spread", "timezone", "proxy", "intlProxy", "autoUpdate"].map(k => [k, new Element("input")]));
   form.reportValidity = () => true;
   const bodyEl = new Element("body"), head = new Element("head");
   head.append = script => {
@@ -1077,4 +1077,15 @@ test("the page shows why it cannot reach the service, holds its controls, and re
   assert.match(nodes.get("state").textContent, /^余额更新于 /);
   assert.deepEqual(controls.map(c => c.inert), [false, false, false]);
   assert.equal(nodes.get("save-settings").disabled, false);
+});
+
+test("both settings panels give automatic updates one left-aligned switch row without help copy", () => {
+  const panels = ["../page/index.html", "../public/index.html"];
+  for (const panel of panels) {
+    const html = readFileSync(new URL(panel, import.meta.url), "utf8");
+    const group = html.match(/<section class="group plugin-update" aria-labelledby="plugin-update-title">([\s\S]*?)<\/section>/)?.[1];
+    assert.ok(group, `${panel} has a separately labelled update group`);
+    assert.match(group, /<label class="toggle update-toggle"><input type="checkbox" role="switch" name="autoUpdate"><span class="knob" aria-hidden="true"><\/span><span>自动更新<\/span><\/label>/);
+    assert.equal(group.replace(/<[^>]+>/g, "").trim().replace(/\s+/g, " "), "插件更新 自动更新");
+  }
 });

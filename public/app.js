@@ -119,6 +119,7 @@ async function refresh() {
     $("config-form").elements.intlWeb.checked = config.intlWeb !== false;
     $("config-form").elements.campaignApp.checked = config.campaignApp === true;
     $("config-form").elements.skillShare.checked = config.skillShare !== false;
+    $("config-form").elements.autoUpdate.checked = config.autoUpdate === true;
     initialSettings = readSettings($("config-form"));
     saveButton.disabled = false;
   }
@@ -192,7 +193,7 @@ function readSettings(form) {
     intlSchedules: Object.fromEntries(Object.keys(intlNames).map(key => [key, scheduleTimes(fields[`intl-${key}`].value)])),
     intlWebModel: fields["intl-model"].value || "auto", timezone: fields.timezone.value.trim(), proxy: fields.proxy.value.trim(),
     ...(fields.intlProxy ? { intlProxy: fields.intlProxy.value.trim() } : {}),
-    spread: Number(fields.spread.value || 0), intlWeb: fields.intlWeb.checked, campaignApp: fields.campaignApp.checked, skillShare: fields.skillShare.checked
+    autoUpdate: fields.autoUpdate.checked, spread: Number(fields.spread.value || 0), intlWeb: fields.intlWeb.checked, campaignApp: fields.campaignApp.checked, skillShare: fields.skillShare.checked
   };
 }
 

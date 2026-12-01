@@ -523,7 +523,7 @@ Before importing, stop the old machine's relevant Magpie services and any other 
 
 ## Updating and stopping
 
-**Installed through Magpie:** Run `magpie plugin update`.
+**Installed through Magpie:** Run `magpie plugin update`, or turn on Auto-update under Settings → Plugin updates and save. The backend checks for stable releases once an hour when enabled. If an open sidebar still shows the old version, reopen the Magpie page. Update source or image-bundled copies and manually pinned versions as before. To change versions manually after turning off automatic updates, add the official repository (or a release tag) in Magpie again, without removing the plugin first.
 
 **macOS background service:** Update in the source folder and reinstall. Settings and history stay in place.
 
@@ -542,6 +542,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a suffix such as `#v0.4.0`, remove it with `magpie plugin rm` and add the unpinned address. Set plugin options such as the port again. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.23 changes**
+
+- Settings → Plugin updates now has an Auto-update switch. It is off by default; save the settings to apply the change.
 
 **v0.8.22 changes**
 

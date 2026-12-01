@@ -9,6 +9,7 @@ export const defaults = {
   // Each build's schedule has its own switch: China's, then WorkBuddy AI's.
   // Off, its slots don't run; its buttons still do.
   enabled: false,
+  autoUpdate: false,
   intlEnabled: false,
   // …and their daily web conversation for the activity reward (30/50 credits),
   // on a model free right now ("auto") or the one named.
@@ -175,7 +176,7 @@ export function intlSchedules(config) {
 export function settle(config) {
   const { intl: _, ...rest } = config;
   const schedules = { ...defaults.schedules, ...withoutKeepalive(rest.schedules || {}) };
-  return { ...rest, concurrency: rest.concurrency ?? 1, tasksCacheTtl: rest.tasksCacheTtl ?? 20, progressCacheHours: rest.progressCacheHours ?? 6, campaignApp: rest.campaignApp === true, skillShare: rest.skillShare !== false, intlProxy: typeof rest.intlProxy === "string" ? rest.intlProxy : "", schedules, intlEnabled: intlOn(config), intlSchedules: intlSchedules({ ...rest, schedules }), disabledAccounts: Array.isArray(rest.disabledAccounts) ? rest.disabledAccounts : [], pausedAccounts: Array.isArray(rest.pausedAccounts) ? rest.pausedAccounts : [] };
+  return { ...rest, autoUpdate: rest.autoUpdate === true, concurrency: rest.concurrency ?? 1, tasksCacheTtl: rest.tasksCacheTtl ?? 20, progressCacheHours: rest.progressCacheHours ?? 6, campaignApp: rest.campaignApp === true, skillShare: rest.skillShare !== false, intlProxy: typeof rest.intlProxy === "string" ? rest.intlProxy : "", schedules, intlEnabled: intlOn(config), intlSchedules: intlSchedules({ ...rest, schedules }), disabledAccounts: Array.isArray(rest.disabledAccounts) ? rest.disabledAccounts : [], pausedAccounts: Array.isArray(rest.pausedAccounts) ? rest.pausedAccounts : [] };
 }
 
 // Every kind of slot, the build it serves and what it runs. WorkBuddy AI's
@@ -215,6 +216,7 @@ export function validateConfig(value, current) {
   if (value.intlEnabled !== undefined && typeof value.intlEnabled !== "boolean") throw new Error("国际版定时开关无效");
   if (value.intlWeb !== undefined && typeof value.intlWeb !== "boolean") throw new Error("国际版网页会话开关无效");
   if (value.campaignApp !== undefined && typeof value.campaignApp !== "boolean") throw new Error("活动 App 对话开关无效");
+  if (value.autoUpdate !== undefined && typeof value.autoUpdate !== "boolean") throw new Error("自动更新开关无效");
   if (value.buddyAuto !== undefined && typeof value.buddyAuto !== "boolean") throw new Error("自动开盲盒开关无效");
   if (value.skillShare !== undefined && typeof value.skillShare !== "boolean") throw new Error("自动分享技能开关无效");
   if (value.concurrency !== undefined && ![1, 2, 3].includes(value.concurrency)) throw new Error("账号并发应为 1–3");
