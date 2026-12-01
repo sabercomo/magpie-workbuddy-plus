@@ -715,6 +715,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
     };
   };
   let releaseSave, navigations = 0;
+  const pollTimers = [];
   const context = vm.createContext({
     location: { reload() { navigations++; } },
     WBPLUS: {
@@ -728,10 +729,10 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
     crypto,
     magpie: { options: { get: async () => ({}), set: async opts => { if (opts.request) requests.push(opts.request); if (opts.syncRequest) syncRequests.push(opts.syncRequest); } } },
     document: { head, body: bodyEl, getElementById: id => nodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: selector => selector === "[data-action]" ? [repoButton] : [], querySelector: () => null, addEventListener() {} },
-    setInterval() {}, setTimeout(fn, ms) { if (ms === 3000) releaseSave = fn; }, clearTimeout() {}, console: { error() {} }
+    setInterval() {}, setTimeout(fn, ms) { if (ms === 3000) releaseSave = fn; if (ms === 1000 || ms === 15000) pollTimers.push({ fn, ms }); }, clearTimeout() {}, console: { error() {} }
   });
   const view = context.WBPLUS, saveButton = nodes.get("save-settings");
-  context.WBPLUS = { ...view, version: undefined, settings: undefined, intlSchedules: undefined };
+  context.WBPLUS = { ...view, at: 0, version: undefined, settings: undefined, intlSchedules: undefined };
   context.globalThis = context;
   for (const file of ["../page/board.js", "../page/requests.js", "../page/app.js"]) vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), context);
   assert.match(nodes.get("note").textContent, /后台是旧版本.*重启电脑/);
@@ -740,6 +741,19 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   await saveButton.onclick({ currentTarget: saveButton });
   await assert.rejects(vm.runInContext('ask("config", { config: { concurrency: 2 } })', context), /后台是旧版本/);
   assert.equal(requests.length, 0, "the old snapshot must not submit a settings or board configuration request");
+  const firstPoll = pollTimers.shift();
+  assert.equal(firstPoll?.ms, 1000, "cold sidebar checks for an available snapshot without waiting 15 seconds");
+  firstPoll.fn();
+  assert.deepEqual(pollTimers, [], "a pending poll does not queue a second read");
+  head.lastChild.onerror();
+  const retryPoll = pollTimers.shift();
+  assert.equal(retryPoll?.ms, 1000, "file not published yet: keep waiting in the startup window");
+  retryPoll.fn();
+  context.WBPLUS = view;
+  head.lastChild.onload();
+  assert.equal(pollTimers.shift()?.ms, 15000, "successful first data returns to steady-state polling");
+  assert.equal(navigations, 0);
+  assert.equal(requests.length, 0, "startup polling never sends a host request");
   context.location.protocol = "https:";
   context.location.hostname = "magpie.example.test";
   await repoButton.onclick();

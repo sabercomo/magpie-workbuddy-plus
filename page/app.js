@@ -54,7 +54,7 @@ function renderRequest() {
 }
 
 let syncPending, syncEdited = false, syncChoicesKey, syncClearing = false;
-const build = globalThis.WBPLUS?.build;
+let build = globalThis.WBPLUS?.build;
 const upgradeHint = "后台是旧版本，请重启电脑后重试。独立安装请重新运行新版安装脚本。";
 const saveButton = $("save-settings");
 let blocked = "", saving = false;
@@ -546,7 +546,7 @@ saveButton.onclick = async () => {
   finally { setTimeout(() => { saving = false; saveButton.disabled = !!blocked || !!syncPending; }, 3000); }
 };
 
-function reload(allowUpgrade = true, check) {
+function reload(allowUpgrade = true, check, complete) {
   const upgrade = allowUpgrade && requests.canUpgrade();
   const before = globalThis.WBPLUS;
   const script = document.createElement("script");
@@ -557,6 +557,7 @@ function reload(allowUpgrade = true, check) {
     script.remove();
     snapshotFailed = failed;
     if (check && requestCheck === check) check.result = failed ? "failed" : "checked";
+    complete?.();
   }
   script.onerror = () => {
     if (!script.isConnected) return;
@@ -567,12 +568,14 @@ function reload(allowUpgrade = true, check) {
     if (!script.isConnected) return;
     if (globalThis.WBPLUS === before) return script.onerror();
     finish(false);
-    if (upgrade && requests.canUpgrade() && globalThis.WBPLUS?.build && globalThis.WBPLUS.build !== build) return location.reload();
+    const nextBuild = globalThis.WBPLUS?.build;
+    if (build && nextBuild && nextBuild !== build && upgrade && requests.canUpgrade()) return location.reload();
+    build ||= nextBuild;
     paint();
     renderRequest();
   };
   document.head.append(script);
-  if (check) timeout = setTimeout(script.onerror, 5_000);
+  if (check || complete) timeout = setTimeout(script.onerror, 5_000);
 }
 
 const menus = [...document.querySelectorAll("details.run-menu")];
@@ -603,4 +606,12 @@ $("request-records").onclick = () => {
 
 paint();
 requests.restore();
-setInterval(reload, 15_000);
+// The first snapshot may not exist yet, or may not include account data.
+// Check this local file sooner during startup; never ask the backend to refresh.
+const firstPaintDeadline = Date.now() + 20_000;
+function scheduleSnapshotPoll() {
+  const view = globalThis.WBPLUS;
+  const delay = !view?.at && !view?.fault && Date.now() < firstPaintDeadline ? 1_000 : 15_000;
+  setTimeout(() => reload(true, undefined, scheduleSnapshotPoll), delay);
+}
+scheduleSnapshotPoll();

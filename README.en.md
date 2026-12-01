@@ -543,6 +543,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.22 changes**
+
+- The Magpie sidebar now checks the local snapshot once a second for a brief window if the first board data is not ready. It returns to the 15-second interval after data arrives, without reloading the sidebar or sending extra requests to WorkBuddy.
+
 **v0.8.21 changes**
 
 - If Linux or Docker reports a legacy service lock, stop every backend sharing that data directory before running the offline recovery command below. It backs up only the old `.service-lock` without removing state, settings or `.service-lease`. It refuses to run while a current backend holds the kernel lease. Older backends did not hold that lease, so Plus cannot automatically verify their exit across containers.
