@@ -407,11 +407,12 @@ export class Runner {
   refreshBoard(maxAge = 0, ids) {
     if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !this.list().some(a => a.id === id)))) throw new Error("账号列表无效");
     if (this.boarding) return this.boarding;
-    // A login added or removed in Magpie itself, not through the page, shows
-    // at the next beat instead of when the board is next due.
-    const shown = this.board.accounts.map(a => a.id).sort().join();
+    // Show Magpie login additions, removals and expiry changes at the next
+    // beat rather than waiting for the cached board to expire.
+    const fingerprint = (id, key, expires) => JSON.stringify([id, key, expires]);
+    const shown = this.board.accounts.map(a => fingerprint(a.id, a.key, a.expires)).sort().join();
     let current = shown;
-    try { current = this.list().map(a => a.id).sort().join(); } catch {}
+    try { current = this.list().map(a => fingerprint(a.id, a.key, a.auth.expires)).sort().join(); } catch {}
     if (!this.boardStale && current === shown && Date.now() - this.board.at < maxAge) return Promise.resolve(this.board);
     this.boardStale = false;
     const config = this.config();
