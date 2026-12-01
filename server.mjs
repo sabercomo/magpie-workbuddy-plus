@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -93,10 +93,9 @@ function readLock(lock) {
   } catch (e) { if (e.code === "ENOENT") return { gone: true }; throw e; }
 }
 
-function claimDataDir(dir, port) {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const flock = process.platform === "linux" && ["/usr/bin/flock", "/bin/flock"].find(file => existsSync(file));
-  if (!flock) return claimMarker(dir, port);
+const kernelLock = () => process.platform === "linux" && ["/usr/bin/flock", "/bin/flock"].find(file => existsSync(file));
+
+function holdLease(dir, flock) {
   // Never unlink this inode. flock locks the open file description shared
   // with the child, and the kernel releases it even on SIGKILL.
   const fd = openSync(join(dir, ".service-lease"), constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
@@ -104,13 +103,56 @@ function claimDataDir(dir, port) {
   try {
     if (!fstatSync(fd).isFile()) throw new Error("Invalid service lease file");
     const result = spawnSync(flock, ["-x", "-n", "-E", "75", "3"], { stdio: ["ignore", "ignore", "ignore", fd], timeout: 3000 });
-    if (result.status === 75) return { port: readLock(join(dir, ".service-lock")).owner?.port };
+    if (result.status === 75) return null;
     if (result.status !== 0) throw result.error || new Error("flock failed");
-    const marker = claimMarker(dir, port, true);
-    if (!marker.release) return marker;
     held = true;
-    return { release: () => { try { marker.release(); } finally { closeSync(fd); } } };
+    return () => closeSync(fd);
   } finally { if (!held) closeSync(fd); }
+}
+
+function claimDataDir(dir, port) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const flock = kernelLock();
+  if (!flock) return claimMarker(dir, port);
+  const unlock = holdLease(dir, flock);
+  if (!unlock) return { port: readLock(join(dir, ".service-lock")).owner?.port };
+  let marker;
+  try {
+    marker = claimMarker(dir, port, true);
+    if (!marker.release) return marker;
+    return { release: () => { try { marker.release(); } finally { unlock(); } } };
+  } finally { if (!marker?.release) unlock(); }
+}
+
+// Legacy containers did not hold the kernel lease. Only the operator can
+// attest that all those writers are stopped; the lease protects against
+// current versions starting while the marker is being moved.
+export function recoverLegacyLock(dir) {
+  const flock = kernelLock();
+  if (!flock) throw new Error("恢复旧锁需要 Linux 的 flock");
+  const lock = join(dir, ".service-lock");
+  if (!lstatSync(lock, { throwIfNoEntry: false })?.isDirectory()) throw new Error("没有可恢复的旧版后台锁目录");
+  const unlock = holdLease(dir, flock);
+  if (!unlock) throw new Error("仍在使用数据目录：先停止所有共用该目录的后台");
+  try {
+    const { owner, name } = readLock(lock);
+    if (!name || !owner || typeof owner.host !== "string" || !owner.host || !Number.isInteger(owner.pid) || owner.pid <= 0 || owner.lock !== undefined) {
+      throw new Error("不是可识别的旧版后台锁，未移动任何文件");
+    }
+    // A visible live PID is reason to refuse, but an invisible PID is never
+    // proof that an older container on the same volume has stopped.
+    if (owner.host === hostname()) {
+      let alive = true;
+      try { process.kill(owner.pid, 0); }
+      catch (e) { if (e.code === "ESRCH") alive = false; else throw e; }
+      if (alive) throw new Error("旧版后台可能仍在使用数据目录，未移动锁");
+    }
+    const backup = mkdtempSync(join(dir, ".service-lock-backup-"));
+    const target = join(backup, ".service-lock");
+    try { renameSync(lock, target); }
+    catch (e) { rmdirSync(backup); throw e; }
+    return target;
+  } finally { unlock(); }
 }
 
 function claimMarker(dir, port, kernel = false) {

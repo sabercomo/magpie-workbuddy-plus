@@ -543,6 +543,17 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.21 changes**
+
+- If Linux or Docker reports a legacy service lock, stop every backend sharing that data directory before running the offline recovery command below. It backs up only the old `.service-lock` without removing state, settings or `.service-lease`. It refuses to run while a current backend holds the kernel lease. Older backends did not hold that lease, so Plus cannot automatically verify their exit across containers.
+
+```sh
+# Run from the updated plugin directory in Linux with access to the same volume. Use the actual data directory.
+WORKBUDDY_PLUS_DIR=/config/home/.config/workbuddy-plus bun cli.mjs recover-legacy-lock --confirm-all-stopped
+```
+
+Start the updated backend after recovery succeeds. Without Bun or flock, you can still move the old `.service-lock` out of the data directory from the Docker host after confirming all backends are stopped. Do not delete it.
+
 **v0.8.20 changes**
 
 - When the plugin cannot reach the service, the sidebar now states the reason and what to do next: no response, a startup failure or a port in use, plus the service log location. On Windows a connection timeout points to the firewall. These were previously written only to the Magpie log.

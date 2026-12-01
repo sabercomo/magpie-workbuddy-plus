@@ -14,7 +14,7 @@ import { WorkBuddyPlusPlugin, portOf, handoff, describeFault } from "../index.mj
 import { actions } from "../engine.mjs";
 import { newer, version } from "../storage.mjs";
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 function fixture(t) {
@@ -1272,6 +1272,54 @@ test("standalone services cannot share a data directory across ports and can rec
   assert.equal(handoff.status, 202);
   assert.equal(await replacement.closed, 0);
   await ready(start(b));
+});
+
+test("offline recovery backs up only a legacy marker and refuses a held kernel lease", {
+  skip: process.platform !== "linux" || !["/usr/bin/flock", "/bin/flock"].some(file => existsSync(file))
+}, async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "wb-plus-legacy-recovery-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lock = join(dir, ".service-lock"), id = "12345678-1234-4321-8123-123456789abc";
+  const old = { host: "previous-container", pid: 100, port: 4389 };
+  const state = join(dir, "state.json"), config = join(dir, "config.json");
+  writeFileSync(state, '{"jobs":[]}');
+  writeFileSync(config, '{"enabled":false}');
+  mkdirSync(lock);
+  writeJSON(join(lock, id), old);
+
+  const recover = (...flags) => spawnSync(process.execPath, [fileURLToPath(new URL("../cli.mjs", import.meta.url)), "recover-legacy-lock", ...flags], {
+    env: { ...process.env, WORKBUDDY_PLUS_DIR: dir }, encoding: "utf8", timeout: 3000
+  });
+  const explicit = () => recover("--confirm-all-stopped");
+  const intact = () => assert.deepEqual(readJSON(join(lock, id)), old);
+  assert.notEqual(recover().status, 0);
+  intact();
+
+  const flock = ["/usr/bin/flock", "/bin/flock"].find(file => existsSync(file));
+  const holder = spawn(flock, [join(dir, ".service-lease"), process.execPath, "-e", 'console.log("held");process.stdin.resume()']);
+  const done = new Promise(resolve => holder.once("close", resolve));
+  t.after(async () => { holder.stdin.end(); await done; });
+  await new Promise((resolve, reject) => { holder.stdout.once("data", resolve); holder.once("error", reject); holder.once("exit", reject); });
+  const busy = explicit();
+  assert.notEqual(busy.status, 0);
+  assert.match(busy.stderr, /仍在使用/);
+  intact();
+  holder.stdin.end(); await done;
+
+  const modern = { ...old, pid: 0, lock: "flock-v1" };
+  writeJSON(join(lock, id), modern);
+  assert.notEqual(explicit().status, 0);
+  assert.deepEqual(readJSON(join(lock, id)), modern);
+  writeJSON(join(lock, id), old);
+  const success = explicit();
+  assert.equal(success.status, 0, success.stderr);
+  assert.equal(existsSync(lock), false);
+  const backups = readdirSync(dir).filter(name => name.startsWith(".service-lock-backup-"));
+  assert.equal(backups.length, 1);
+  assert.deepEqual(readJSON(join(dir, backups[0], ".service-lock", id)), old);
+  assert.equal(readFileSync(state, "utf8"), '{"jobs":[]}');
+  assert.equal(readFileSync(config, "utf8"), '{"enabled":false}');
+  assert.equal(existsSync(join(dir, ".service-lease")), true);
 });
 
 // Windows' http.sys answers on some ports with nothing of ours there; the
