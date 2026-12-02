@@ -993,6 +993,43 @@ test("a login added in Magpie itself refreshes the board at the next beat, not w
   assert.deepEqual(runner.board.accounts.map(a => a.id), ["cn:u1", "cn:u2"]);
 });
 
+test("Magpie renewal invalidates the board cache for both realms without exposing tokens", async t => {
+  const p = fixture(t), authFile = join(p.magpieDir, "plugin-auth.json");
+  const oldExpiry = Date.now() - 60_000, newExpiry = Date.now() + 28 * 86400_000;
+  const saved = readJSON(authFile);
+  saved["workbuddy#u1"] = { ...p.auth, expires: oldExpiry };
+  saved["workbuddy-ai"] = { ...p.auth, uid: "u9", expires: oldExpiry };
+  writeJSON(authFile, saved);
+  let requests = 0;
+  const runner = new Runner(p.dir, { gap: 0, fetcher: async () => {
+    requests++;
+    return Response.json({ code: 0, data: {} });
+  } });
+  await runner.refreshBoard();
+  assert.equal(runner.board.accounts.length, 2);
+  assert.ok(runner.board.accounts.every(a => a.expires === oldExpiry));
+  const before = runner.board, beforeRequests = requests;
+  assert.equal(await runner.refreshBoard(3 * 60_000), before);
+  assert.equal(requests, beforeRequests);
+  // Emulate an upstream atomic replacement, never renew from Plus.
+  for (const key of ["workbuddy#u1", "workbuddy-ai"]) {
+    saved[key] = { ...saved[key], access: `fake-renewed-access-${key}`, refresh: `fake-renewed-refresh-${key}`, expires: newExpiry };
+  }
+  writeJSON(authFile, saved);
+  assert.ok(runner.status().accounts.every(a => a.expires === newExpiry));
+  assert.ok(runner.board.accounts.every(a => a.expires === oldExpiry));
+  await runner.refreshBoard(3 * 60_000);
+  assert.notEqual(runner.board, before);
+  assert.ok(runner.board.accounts.every(a => a.expires === newExpiry));
+  assert.ok(runner.boardView().accounts.every(a => a.health.state !== "expired"));
+  const visible = JSON.stringify([runner.status(), runner.boardView()]);
+  assert.doesNotMatch(visible, /fake-renewed-(?:access|refresh)-/);
+  assert.deepEqual(readJSON(authFile), saved, "Plus must not change upstream credentials");
+  const after = runner.board, afterRequests = requests;
+  assert.equal(await runner.refreshBoard(3 * 60_000), after);
+  assert.equal(requests, afterRequests);
+});
+
 test("the service port comes from the plugin option, then the environment, then 3439", () => {
   assert.equal(portOf({ port: 4389 }, { WORKBUDDY_PLUS_PORT: "5000" }), 4389);
   assert.equal(portOf({ port: "nope" }, { WORKBUDDY_PLUS_PORT: "5000" }), 5000);
