@@ -543,6 +543,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.24 changes**
+
+- After Magpie renews a China or international account, Plus picks up the new expiry on its next background refresh instead of waiting for the cached board to expire. Magpie still handles renewal.
+
 **v0.8.23 changes**
 
 - Settings → Plugin updates now has an Auto-update switch. It is off by default; save the settings to apply the change.
