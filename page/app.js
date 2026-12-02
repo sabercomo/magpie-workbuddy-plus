@@ -461,7 +461,6 @@ function fill(view) {
   form.elements.timezone.value = view.settings.timezone || "";
   form.elements.proxy.value = view.settings.proxy || "";
   if (form.elements.intlProxy) form.elements.intlProxy.value = view.settings.intlProxy || "";
-  form.elements.autoUpdate.checked = view.settings.autoUpdate === true;
   initialSettings = readSettings(form);
 }
 $("settings-form").oninput = $("settings-form").onchange = () => { edited = true; };
@@ -502,7 +501,7 @@ function readSettings(form) {
     schedules: Object.fromEntries(kinds.map(k => [k, scheduleTimes(fields[k].value)])),
     intlSchedules: Object.fromEntries(intlKinds.map(k => [k, scheduleTimes(fields[`intl-${k}`].value)])),
     intlWebModel: fields["intl-model"].value || "auto", intlWeb: fields["intl-web-on"].checked,
-    autoUpdate: fields.autoUpdate.checked, campaignApp: fields["campaign-app"].checked, skillShare: fields["skill-share"].checked, buddyAuto: fields["buddy-auto"].checked,
+    campaignApp: fields["campaign-app"].checked, skillShare: fields["skill-share"].checked, buddyAuto: fields["buddy-auto"].checked,
     spread: Number(fields.spread.value || 0), timezone: fields.timezone.value.trim(), proxy: fields.proxy.value.trim(),
     ...(fields.intlProxy ? { intlProxy: fields.intlProxy.value.trim() } : {})
   };

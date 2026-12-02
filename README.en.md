@@ -419,6 +419,7 @@ Compensation, blind-box, dynamic-expert and check-in protocol changes still **ne
 | --- | --- |
 | `~/.config/workbuddy-plus/config.json` | Schedule, account, task and network settings |
 | `~/.config/workbuddy-plus/state.json` | Run history, de-duplication and paused tasks |
+| `state-backup-*/state.json` in the same directory | Original file kept when the backend detects corrupt run state; do not overwrite the active state file |
 | `~/.config/workbuddy-plus/service.log` | Service log |
 | `page/data.js` in the plugin | Board snapshot for Magpie, updated by the service |
 | `~/Library/LaunchAgents/io.github.sabercomo.magpie-workbuddy-plus.plist` | Optional macOS background launch |
@@ -523,7 +524,7 @@ Before importing, stop the old machine's relevant Magpie services and any other 
 
 ## Updating and stopping
 
-**Installed through Magpie:** Run `magpie plugin update`, or turn on Auto-update under Settings → Plugin updates and save. The backend checks for stable releases once an hour when enabled. If an open sidebar still shows the old version, reopen the Magpie page. Update source or image-bundled copies and manually pinned versions as before. To change versions manually after turning off automatic updates, add the official repository (or a release tag) in Magpie again, without removing the plugin first.
+**Installed through Magpie:** Update in Magpie under Extensions → Plugins → Installed. To opt in to automatic updates, use the WorkBuddy Plus switch there (Magpie v0.1.5308 or later). The old Plus switch does not turn on the Magpie switch. For unpinned GitHub installs, Magpie follows the repository's default branch, not just its stable releases. To install only releases, choose a release tag manually. An install fixed to a tag or commit, including a commit installed by the old Plus updater, does not follow the default branch; see Pinned install below to switch. Older Magpie versions and source or image-bundled copies can still be updated manually as before. Reopen the sidebar if it still shows the old version.
 
 **macOS background service:** Update in the source folder and reinstall. Settings and history stay in place.
 
@@ -539,9 +540,14 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 
 | Case | What to do |
 | --- | --- |
-| Pinned install | If `magpie plugin list` shows a suffix such as `#v0.4.0`, remove it with `magpie plugin rm` and add the unpinned address. Set plugin options such as the port again. |
+| Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), remove that installation only if you want to follow the default branch, then run `magpie plugin add github:sabercomo/magpie-workbuddy-plus`. Note any host plugin options such as the port first so you can restore them. Do not delete Plus's settings or run history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.25 changes**
+
+- Both Plus settings panels and the backend no longer have a separate auto-updater. Use Magpie's own switch if you want automatic updates.
+- Recover startup from a corrupt run state file. The original is backed up first. If the run state cannot be recovered, the board comes back while that day's scheduled tasks are paused; they resume the next day under your existing settings. Accounts and settings are unchanged.
 
 **v0.8.24 changes**
 
@@ -549,7 +555,7 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 
 **v0.8.23 changes**
 
-- Settings → Plugin updates now has an Auto-update switch. It is off by default; save the settings to apply the change.
+- This version introduced Plus's separate Auto-update switch. It was removed in v0.8.25 in favor of Magpie's switch.
 
 **v0.8.22 changes**
 

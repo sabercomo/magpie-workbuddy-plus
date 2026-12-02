@@ -5,7 +5,7 @@ import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { accounts, calendar, checkins, initialize, intlAccount, intlSchedules, magpieDir, maskProxy, plan, proxyFor, publicAccount, publicConfig, readJSON, settle, validateConfig, version, writeJSON } from "./storage.mjs";
+import { accounts, calendar, checkins, initialize, intlAccount, intlSchedules, loadState, magpieDir, maskProxy, plan, proxyFor, publicAccount, publicConfig, readJSON, settle, validateConfig, version, writeJSON } from "./storage.mjs";
 import { WorkBuddyClient } from "./client.mjs";
 import { actions, perform } from "./engine.mjs";
 import { checkin, collect, usageSince, writePage } from "./board.mjs";
@@ -162,7 +162,7 @@ export class Runner {
     this.boardStale = true;
     this.usageSamples = new Map();
     this.modelSnapshot = null;
-    this.state = readJSON(join(dir, "state.json"));
+    this.state = loadState(dir);
     delete this.state.network; // The old global pause has no attributable route.
     delete this.state.usage; // Restart seeds deductions from fresh reads, not an old login slot.
     this.state.pageReceipts ??= this.state.pageRequest ? [this.state.pageRequest] : [];
@@ -210,6 +210,9 @@ export class Runner {
   }
   // A job queued or running: the service must not be swapped out under it.
   working() { return this.controllers.size > 0 || this.state.jobs.some(j => ["running", "queued"].includes(j.status)); }
+  recoveryDay(day, timezone) {
+    return this.state.recoveredAt > 0 && day === calendar(new Date(this.state.recoveredAt), timezone).day;
+  }
   observeCampaign(account, code, closed) {
     let activities = this.campaignClosures.get(account);
     if (closed) {
@@ -244,6 +247,7 @@ export class Runner {
     const config = this.config(), found = checkins(config), { day } = calendar(new Date(), config.timezone);
     const now = Date.now();
     const sync = syncView(config.magpieDir), syncPaused = sync?.paused === true;
+    const schedulePaused = syncPaused || this.recoveryDay(day, config.timezone);
     if (sync?.target) {
       try { sync.choices = syncChoices(readJSON(join(config.magpieDir, "plugin-auth.json")), sync.target); } catch { sync.choices = []; }
     }
@@ -265,9 +269,9 @@ export class Runner {
       (today ? jobs : pastPrizeJobs).push({ id: job.id, actions: job.actions, ...(job.task ? { task: job.task } : {}), status: ["queued", "running", "interrupted"].includes(job.status) ? job.status : outcome.status, accounts: job.accounts, queue: job.queue, retries: job.retries, retryOf: job.retryOf, attempt: job.attempt, counts: outcome.counts, trigger: job.trigger, created: job.created, started: job.started, finished: job.finished, logs: job.logs });
     }
     return {
-      version, generated: new Date().toISOString(), panel: this.panel, at: this.board.at, refreshing: !!this.boarding, enabled: config.enabled && !syncPaused, intlEnabled: config.intlEnabled && !syncPaused, schedules: config.schedules, intlSchedules: intlSchedules(config), sync,
+      version, generated: new Date().toISOString(), panel: this.panel, at: this.board.at, refreshing: !!this.boarding, enabled: config.enabled && !schedulePaused, intlEnabled: config.intlEnabled && !schedulePaused, schedules: config.schedules, intlSchedules: intlSchedules(config), sync,
       // What Magpie's page shows in its settings, for installs whose local panel can't be reached (Docker).
-      settings: { autoUpdate: config.autoUpdate, timezone: config.timezone, spread: this.spread(config), proxy: maskProxy(config.proxy), intlProxy: maskProxy(config.intlProxy || ""), intlWebModel: config.intlWebModel || "auto", intlWeb: config.intlWeb !== false, campaignApp: config.campaignApp === true, skillShare: config.skillShare, buddyAuto: config.buddyAuto === true, concurrency: config.concurrency, tasksCacheTtl: config.tasksCacheTtl, progressCacheHours: config.progressCacheHours },
+      settings: { timezone: config.timezone, spread: this.spread(config), proxy: maskProxy(config.proxy), intlProxy: maskProxy(config.intlProxy || ""), intlWebModel: config.intlWebModel || "auto", intlWeb: config.intlWeb !== false, campaignApp: config.campaignApp === true, skillShare: config.skillShare, buddyAuto: config.buddyAuto === true, concurrency: config.concurrency, tasksCacheTtl: config.tasksCacheTtl, progressCacheHours: config.progressCacheHours },
       accounts: this.board.accounts.map(({ key, ...a }) => {
         const row = this.withLedger(a, key, found, day);
         // A successful portal read can still list tasks whose writes were refused as closed.
@@ -283,7 +287,7 @@ export class Runner {
           ...(webPaused?.day === day ? { webPaused: { at: webPaused.at, message: webPaused.message } } : {})
         };
       }), models: this.board.models || null,
-      intl: { enabled: config.intlEnabled && !syncPaused, web: config.intlWeb !== false, accounts: this.board.accounts.filter(a => a.realm === "intl").length }, request: this.state.pageRequest || null, pageReceipts: this.state.pageReceipts, today: this.today(config, new Date(), syncPaused), signin: this.signin,
+      intl: { enabled: config.intlEnabled && !schedulePaused, web: config.intlWeb !== false, accounts: this.board.accounts.filter(a => a.realm === "intl").length }, request: this.state.pageRequest || null, pageReceipts: this.state.pageReceipts, today: this.today(config, new Date(), syncPaused), signin: this.signin,
       networkPaused: this.networkNotice(config, now),
       jobs, prizeReminders, pastPrizeJobs
     };
@@ -355,11 +359,12 @@ export class Runner {
   // and runAt, the moment it runs today.
   today(config = this.config(), now = new Date(), syncPaused = syncView(config.magpieDir, +now)?.paused === true) {
     const { day, time } = calendar(now, config.timezone);
+    const paused = syncPaused || this.recoveryDay(day, config.timezone);
     const slots = plan(config).flatMap(({ kind, times, on }) => times.map(at => {
       const record = this.state.slots[`${day}:${kind}:${at}`], job = record && this.state.jobs.find(j => j.id === record.job), runAt = shifted(day, kind, at, this.spread(config), this.salt());
       // The night task only counts 23:00–08:00; past that window a missed slot is gone.
       const status = job?.status ?? record?.status ?? (runAt > time ? "upcoming" : kind === "night" && time >= "08:00" ? "missed" : "pending");
-      return { kind, at, runAt, status, attempts: record?.attempts || 0, ...(on && !syncPaused ? {} : { paused: true }) };
+      return { kind, at, runAt, status, attempts: record?.attempts || 0, ...(on && !paused ? {} : { paused: true }) };
     })).sort((a, b) => a.at.localeCompare(b.at) || a.kind.localeCompare(b.kind));
     return { timezone: config.timezone, spread: this.spread(config), slots, next: slots.find(s => s.status === "upcoming" && !s.paused) || null };
   }
@@ -578,6 +583,7 @@ export class Runner {
     const note = { id, action: request.action, at: new Date().toISOString(), ok: false };
     try {
       if (!(Date.now() - Number(request.at) < PAGE_REQUEST_MAX_AGE)) throw new PageRejection("页面请求已过期");
+      if (Number(request.at) < this.state.recoveredAt) throw new Error("旧请求的执行结果无法确认；本次没有重发");
       if (request.action === "open-github") {
         const opening = this.openRepository(note).finally(() => this.repoRequests.delete(id));
         this.repoRequests.set(id, opening);
@@ -591,7 +597,7 @@ export class Runner {
         // have their own actions, and the host configuration path stays local.
         const given = request.config || {}, changes = {};
         for (const key of ["schedules", "intlSchedules", "intlWebModel", "timezone"]) if (given[key]) changes[key] = given[key];
-        for (const key of ["intlWeb", "campaignApp", "skillShare", "buddyAuto", "autoUpdate"]) if (typeof given[key] === "boolean") changes[key] = given[key];
+        for (const key of ["intlWeb", "campaignApp", "skillShare", "buddyAuto"]) if (typeof given[key] === "boolean") changes[key] = given[key];
         for (const key of ["proxy", "intlProxy", "concurrency", "tasksCacheTtl", "progressCacheHours", "spread"]) if (given[key] !== undefined) changes[key] = given[key];
         this.updateConfig(changes);
       }
@@ -614,7 +620,6 @@ export class Runner {
     return this.state.jobs.some(job => ["queued", "running"].includes(job.status) && job.accounts.some(a => ids.includes(a)));
   }
   submit(requestedActions, ids, trigger = "manual", { task, retryOf, accountActions, pageReceipt, slot } = {}) {
-    if (this.autoUpdating) throw new PageRejection("插件正在更新，请稍后再试");
     if (!Array.isArray(requestedActions) || !requestedActions.length || requestedActions.some(a => !actions.includes(a))) throw new PageRejection("无效的操作");
     if (requestedActions.includes("task") && (typeof task !== "string" || !/^[A-Za-z0-9_.-]{1,80}$/.test(task))) throw new PageRejection("无效的任务");
     const single = requestedActions.includes("task") ? task : undefined;
@@ -819,10 +824,10 @@ export class Runner {
     controller.abort(new Error("用户停止了执行"));
   }
   tick(now = new Date()) {
-    if (this.autoUpdating) return;
     const config = this.config();
     if (syncView(config.magpieDir, +now)?.paused) return;
     const { day, time } = calendar(now, config.timezone);
+    if (this.recoveryDay(day, config.timezone)) return;
     const current = new Set([networkRoute(config, "cn"), networkRoute(config, "intl")]);
     let changed = false;
     for (const [route, network] of Object.entries(this.state.networkByRoute || {})) {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
@@ -9,7 +9,6 @@ export const defaults = {
   // Each build's schedule has its own switch: China's, then WorkBuddy AI's.
   // Off, its slots don't run; its buttons still do.
   enabled: false,
-  autoUpdate: false,
   intlEnabled: false,
   // …and their daily web conversation for the activity reward (30/50 credits),
   // on a model free right now ("auto") or the one named.
@@ -65,11 +64,39 @@ export function writeJSON(file, value) {
   renameSync(temporary, file);
 }
 
+const emptyState = () => ({ daily: {}, reports: {}, slots: {}, jobs: [] });
+
+// Called by the Runner after the service has claimed the data directory.
+// Keep the original bytes before replacing anything; filesystem errors are
+// not corruption and must not turn into a fresh state.
+export function loadState(dir) {
+  const file = join(dir, "state.json"), raw = readFileSync(file);
+  const text = raw.toString("utf8");
+  try { return JSON.parse(text); }
+  catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+
+  let state;
+  const stripped = text.trim().replace(/^\0+|\0+$/g, "");
+  if (stripped !== text.trim()) {
+    try {
+      const parsed = JSON.parse(stripped);
+      if (parsed && Array.isArray(parsed.jobs) && ["daily", "reports", "slots"].every(key =>
+        parsed[key] && typeof parsed[key] === "object" && !Array.isArray(parsed[key]))) state = parsed;
+    } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+  }
+  const backup = mkdtempSync(join(dir, "state-backup-"));
+  writeFileSync(join(backup, "state.json"), raw, { mode: 0o600, flag: "wx" });
+  const restored = state || { ...emptyState(), recoveredAt: Date.now() };
+  writeJSON(file, restored);
+  console.warn(state ? "WorkBuddy Plus：已恢复状态文件，原文件已备份。" : "WorkBuddy Plus：状态记录无法读取，原文件已备份；今天的自动任务暂停，明天恢复。");
+  return restored;
+}
+
 export function initialize(dir = dataDir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const [name, value] of Object.entries({
     "config.json": defaults,
-    "state.json": { daily: {}, reports: {}, slots: {}, jobs: [] }
+    "state.json": emptyState()
   })) {
     if (!existsSync(join(dir, name))) writeJSON(join(dir, name), value);
   }
@@ -174,9 +201,9 @@ export function intlSchedules(config) {
 // schedules and `intl: false` stopped WorkBuddy AI altogether: its schedule
 // switch takes over both, and its slots carry on from China's times.
 export function settle(config) {
-  const { intl: _, ...rest } = config;
+  const { intl: _, autoUpdate: _legacyUpdate, ...rest } = config;
   const schedules = { ...defaults.schedules, ...withoutKeepalive(rest.schedules || {}) };
-  return { ...rest, autoUpdate: rest.autoUpdate === true, concurrency: rest.concurrency ?? 1, tasksCacheTtl: rest.tasksCacheTtl ?? 20, progressCacheHours: rest.progressCacheHours ?? 6, campaignApp: rest.campaignApp === true, skillShare: rest.skillShare !== false, intlProxy: typeof rest.intlProxy === "string" ? rest.intlProxy : "", schedules, intlEnabled: intlOn(config), intlSchedules: intlSchedules({ ...rest, schedules }), disabledAccounts: Array.isArray(rest.disabledAccounts) ? rest.disabledAccounts : [], pausedAccounts: Array.isArray(rest.pausedAccounts) ? rest.pausedAccounts : [] };
+  return { ...rest, concurrency: rest.concurrency ?? 1, tasksCacheTtl: rest.tasksCacheTtl ?? 20, progressCacheHours: rest.progressCacheHours ?? 6, campaignApp: rest.campaignApp === true, skillShare: rest.skillShare !== false, intlProxy: typeof rest.intlProxy === "string" ? rest.intlProxy : "", schedules, intlEnabled: intlOn(config), intlSchedules: intlSchedules({ ...rest, schedules }), disabledAccounts: Array.isArray(rest.disabledAccounts) ? rest.disabledAccounts : [], pausedAccounts: Array.isArray(rest.pausedAccounts) ? rest.pausedAccounts : [] };
 }
 
 // Every kind of slot, the build it serves and what it runs. WorkBuddy AI's
@@ -206,7 +233,7 @@ const times = (value, name) => {
   }
 };
 
-export function validateConfig(value, current) {
+export function validateConfig({ autoUpdate: _legacyUpdate, ...value }, current) {
   if (current) value = { ...value, proxy: restoreProxy(value.proxy, current.proxy), intlProxy: restoreProxy(value.intlProxy, current.intlProxy) };
   if (typeof value.enabled !== "boolean" || typeof value.proxy !== "string" || typeof value.magpieDir !== "string") throw new Error("开关、代理或 Magpie 路径无效");
   if (value.proxy && !/^https?:\/\//.test(value.proxy)) throw new Error("代理需要 http:// 或 https:// 地址");
@@ -216,7 +243,6 @@ export function validateConfig(value, current) {
   if (value.intlEnabled !== undefined && typeof value.intlEnabled !== "boolean") throw new Error("国际版定时开关无效");
   if (value.intlWeb !== undefined && typeof value.intlWeb !== "boolean") throw new Error("国际版网页会话开关无效");
   if (value.campaignApp !== undefined && typeof value.campaignApp !== "boolean") throw new Error("活动 App 对话开关无效");
-  if (value.autoUpdate !== undefined && typeof value.autoUpdate !== "boolean") throw new Error("自动更新开关无效");
   if (value.buddyAuto !== undefined && typeof value.buddyAuto !== "boolean") throw new Error("自动开盲盒开关无效");
   if (value.skillShare !== undefined && typeof value.skillShare !== "boolean") throw new Error("自动分享技能开关无效");
   if (value.concurrency !== undefined && ![1, 2, 3].includes(value.concurrency)) throw new Error("账号并发应为 1–3");

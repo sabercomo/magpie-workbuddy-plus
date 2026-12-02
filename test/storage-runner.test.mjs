@@ -115,6 +115,13 @@ test("retired renewal slots disappear from saved config and old renewals stay ou
   assert.throws(() => runner.submit(["keepalive"], ["cn:u1"]), /无效的操作/);
 });
 
+test("legacy Plus auto-update preference is ignored without changing Magpie settings", () => {
+  const saved = { ...defaults, autoUpdate: true, schedules: { ...defaults.schedules, daily: ["07:12"] } };
+  assert.equal("autoUpdate" in settle(saved), false);
+  assert.equal("autoUpdate" in validateConfig(saved), false);
+  assert.deepEqual(settle(saved).schedules.daily, ["07:12"]);
+});
+
 test("timer slots survive restart and do not run twice at the same minute", async t => {
   const p = fixture(t), config = p.config();
   config.enabled = true; config.schedules.tasks = ["09:00"];
@@ -148,6 +155,61 @@ test("startup migrates valid legacy slot history even when an empty slot entry i
   assert.deepEqual(runner.state.jobs, [job], "startup preserves history and does not dispatch the completed slot again");
   assert.deepEqual(readJSON(file).slots[key], { job: job.id, attempts: 1, status: "succeeded", finished });
   assert.deepEqual(p.config(), config);
+});
+
+test("startup recovers a complete state surrounded by NULs without losing jobs or slot records", t => {
+  const { dir } = fixture(t), file = join(dir, "state.json"), state = readJSON(file);
+  const key = "2026-10-29:tasks:09:00", finished = "2026-10-29T01:00:15.000Z";
+  state.jobs = [{ id: "completed", actions: ["tasks"], accounts: ["cn:u1"], status: "succeeded", logs: [], finished }];
+  state.slots[key] = { job: "completed", status: "succeeded", attempts: 1, finished };
+  const damaged = Buffer.from(`\0${JSON.stringify(state)}\n\0\0`);
+  writeFileSync(file, damaged);
+  const runner = new Runner(dir);
+  assert.deepEqual(runner.state.jobs, state.jobs);
+  assert.deepEqual(runner.state.slots, state.slots);
+  assert.equal(runner.state.recoveredAt, undefined);
+  const backups = readdirSync(dir).filter(name => name.startsWith("state-backup-"));
+  assert.equal(backups.length, 1);
+  assert.deepEqual(readFileSync(join(dir, backups[0], "state.json")), damaged);
+  assert.deepEqual(readJSON(file), runner.state);
+});
+
+test("unreadable state is backed up and does not replay today's slots or pre-recovery page requests", async t => {
+  const { dir, config } = fixture(t), file = join(dir, "state.json"), cfgFile = join(dir, "config.json");
+  const damaged = Buffer.alloc(64);
+  writeFileSync(file, damaged);
+  const cfg = config();
+  cfg.enabled = cfg.intlEnabled = true;
+  cfg.schedules.tasks = ["00:00"];
+  cfg.intlSchedules.daily = ["00:00"];
+  writeJSON(cfgFile, cfg);
+  const authFile = join(cfg.magpieDir, "plugin-auth.json"), auth = readJSON(authFile);
+  writeJSON(authFile, { ...auth, "workbuddy-ai": { ...auth["workbuddy#u1"], uid: "u2" } });
+  const runner = new Runner(dir);
+  const backup = readdirSync(dir).find(name => name.startsWith("state-backup-"));
+  assert.ok(backup);
+  assert.deepEqual(readFileSync(join(dir, backup, "state.json")), damaged);
+  if (process.platform !== "win32") assert.equal(statSync(join(dir, backup, "state.json")).mode & 0o777, 0o600);
+  assert.deepEqual(readJSON(cfgFile), cfg);
+  const restarted = new Runner(dir), at = restarted.state.recoveredAt;
+  assert.ok(Number.isFinite(at) && at > 0);
+  assert.equal(at, runner.state.recoveredAt);
+  assert.equal(restarted.boardView().enabled, false);
+  assert.equal(restarted.boardView().intlEnabled, false);
+  const now = new Date(at), next = new Date(at + 86400_000);
+  assert.ok(restarted.today(cfg, now).slots.every(s => s.paused));
+  assert.ok(restarted.today(cfg, next).slots.every(s => !s.paused));
+  let runs = 0;
+  restarted.run = async () => { runs++; };
+  restarted.tick(now);
+  assert.equal(restarted.state.jobs.length, 0);
+  const replay = await restarted.pageRequest({ id: "unknowable-previous-job", at: at - 1, action: "activity" });
+  assert.equal(replay.ok, false);
+  assert.equal(replay.beforeDispatch, undefined, "do not assume this request never ran before corruption");
+  assert.equal(runs, 0);
+  restarted.tick(next);
+  assert.equal(runs, 2);
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith("state-backup-")), [backup]);
 });
 
 test("a successful slot survives job history eviction and a restart without rerunning", async t => {
