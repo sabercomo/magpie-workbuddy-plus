@@ -544,6 +544,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.26 changes**
+
+- Fix a Windows startup failure when an unrelated process reuses the PID recorded in an old service lock. Plus only reclaims the lock when it can confirm that the process started after the lock file was created. Settings and run history are untouched ([#36](https://github.com/sabercomo/magpie-workbuddy-plus/issues/36)).
+- In the model catalog, the base model keeps the shared name even if a variant comes first. Variants get a suffix; model order and credit multipliers are unchanged.
+
 **v0.8.25 changes**
 
 - Both Plus settings panels and the backend no longer have a separate auto-updater. Use Magpie's own switch if you want automatic updates.

@@ -59,12 +59,19 @@ export function catalog(cfg, now = Date.now()) {
     }
     return row;
   });
-  // Two ids under one name (China's hy3 and hy3-x are both "Hy3") read apart by their suffix.
-  const first = new Map();
+  // The base ID keeps the common name even when a suffixed variant comes first.
+  const alike = new Map();
   for (const m of list) {
-    const id = first.get(m.name);
-    if (id === undefined) { first.set(m.name, m.id); continue; }
-    m.name = `${m.name} (${m.id.startsWith(id + "-") ? m.id.slice(id.length + 1).toUpperCase() : m.id})`;
+    if (!alike.has(m.name)) alike.set(m.name, []);
+    alike.get(m.name).push(m);
+  }
+  for (const [name, rows] of alike) {
+    if (rows.length < 2) continue;
+    const base = rows.find(row => rows.every(other => other === row || other.id.startsWith(row.id + "-"))) ?? rows[0];
+    for (const row of rows) {
+      if (row === base) continue;
+      row.name = `${name} (${row.id.startsWith(base.id + "-") ? row.id.slice(base.id.length + 1).toUpperCase() : row.id})`;
+    }
   }
   return list;
 }

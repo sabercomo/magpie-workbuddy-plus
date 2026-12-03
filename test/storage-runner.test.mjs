@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { defaults, accounts, calendar, initialize, intlSchedules, legacySchedules, plan, proxyFor, readJSON, settle, validateConfig, writeJSON } from "../storage.mjs";
@@ -9,7 +9,7 @@ import { WorkBuddyClient, isRestricted } from "../client.mjs";
 import { dropped } from "../network.mjs";
 import { EventEmitter } from "node:events";
 import { Runner, jobOutcome, magpieBin, repositoryCommand, shifted } from "../runner.mjs";
-import { createService, answering, portTaken } from "../server.mjs";
+import { createService, answering, claimMarker, portTaken, windowsProcessStart } from "../server.mjs";
 import { WorkBuddyPlusPlugin, portOf, handoff, describeFault } from "../index.mjs";
 import { actions } from "../engine.mjs";
 import { newer, version } from "../storage.mjs";
@@ -1371,6 +1371,52 @@ test("standalone services cannot share a data directory across ports and can rec
   assert.equal(handoff.status, 202);
   assert.equal(await replacement.closed, 0);
   await ready(start(b));
+});
+
+test("Windows reclaims a PID reused after the marker was created without touching state", t => {
+  const { dir } = fixture(t);
+  const state = join(dir, "state.json"), config = join(dir, "config.json");
+  const lock = join(dir, ".service-lock"), marker = join(lock, "12345678-1234-4321-8123-123456789abc");
+  writeJSON(state, { jobs: [{ id: "keep" }] });
+  const originals = [readFileSync(state, "utf8"), readFileSync(config, "utf8")];
+  const owner = { host: hostname(), pid: process.pid, port: 3439 };
+  mkdirSync(lock);
+  writeJSON(marker, owner);
+  const born = statSync(marker).birthtimeMs;
+  const claim = started => claimMarker(dir, 4389, false, { platform: "win32", processStart: pid => {
+    assert.equal(pid, owner.pid);
+    return started;
+  } });
+  for (const started of [undefined, born - 5000, born + 500]) {
+    assert.deepEqual(claim(started), { port: owner.port });
+    assert.deepEqual(readJSON(marker), owner);
+  }
+  const taken = claim(born + 5000);
+  assert.equal(typeof taken.release, "function", "a live PID newer than the lock is not its owner");
+  t.after(taken.release);
+  assert.equal(existsSync(marker), false);
+  assert.equal(readJSON(join(lock, readdirSync(lock)[0])).port, 4389);
+  assert.deepEqual([readFileSync(state, "utf8"), readFileSync(config, "utf8")], originals);
+});
+
+test("Windows process creation time is used only when the system query succeeds", () => {
+  const systemRoot = "C:\\Windows";
+  const result = (status, stdout) => (command, args, options) => {
+    assert.equal(command, systemRoot + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    assert.ok(args.includes("-NoProfile") && args.includes("-NonInteractive"));
+    assert.match(args.at(-1), /Get-Process -Id 123 -ErrorAction Stop/);
+    assert.ok(options.timeout > 0);
+    return { status, stdout };
+  };
+  assert.equal(windowsProcessStart(123, result(0, "1796250000123\r\n"), systemRoot), 1796250000123);
+  for (const reply of [result(1, "1796250000123"), result(null, null), result(0, ""), result(0, "0"), result(0, "warning\n1796250000123")]) {
+    assert.equal(windowsProcessStart(123, reply, systemRoot), undefined);
+  }
+});
+
+test("Windows PowerShell reads the current process creation time", { skip: process.platform !== "win32" }, () => {
+  const started = windowsProcessStart(process.pid);
+  assert.ok(started <= performance.timeOrigin + 1000 && started > performance.timeOrigin - 60_000, `unexpected process creation time: ${started}`);
 });
 
 test("offline recovery backs up only a legacy marker and refuses a held kernel lease", {

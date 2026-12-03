@@ -87,3 +87,17 @@ test("an enterprise's list is read with its own login, no plan in the way", asyn
   assert.deepEqual([got.account, got.plan, got.models.length, asked], ["企业号", { name: "企业", paid: true }, 7, ["/v3/config"]]);
 });
 
+test("the standard model keeps the shared name when the variant comes first", () => {
+  const models = [
+    { id: "q-x", name: "Example", credits: "x0.05" },
+    { id: "q-y", name: "Example", credits: "x0.15" },
+    { id: "q", name: "Example", credits: "x0.00" },
+    { id: "r", name: "Other" }, { id: "s", name: "Other" },
+  ];
+  const rows = catalog({ models, agents: [{ name: "cli", models: models.map(m => m.id) }] });
+  assert.deepEqual(rows.map(({ id, name, rate }) => [id, name, rate]), [
+    ["q-x", "Example (X)", 0.05], ["q-y", "Example (Y)", 0.15], ["q", "Example", 0],
+    ["r", "Other", null], ["s", "Other (s)", null],
+  ]);
+});
+

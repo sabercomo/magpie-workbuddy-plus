@@ -26,6 +26,9 @@ Additional compatibility references checked on 2026-11-27 (the earlier pins abov
 Additional compatibility reference checked on 2026-11-28:
 - [jichie/magpie-workbuddy-tasks](https://github.com/jichie/magpie-workbuddy-tasks/commit/7aad9c4b421f3cb0af75c280070361672a6a17d3), revision `7aad9c4b421f3cb0af75c280070361672a6a17d3`, MIT: the travel claim response (HTTP 403, code 403, `no unclaimed travel`). Plus handles this response only at the travel claim call in `engine.mjs` without changing generic refusal or account restriction handling.
 
+Additional compatibility reference checked on 2026-12-03:
+- [magpie-community/plugins WorkBuddy 0.2.51](https://github.com/magpie-community/plugins/commit/7611c9e0f3b09084422ce79ac62cf5ee25213d2c), revision `7611c9e0f3b09084422ce79ac62cf5ee25213d2c`: same-name model variants are named by their suffix without making the base name depend on catalog order (`packages/workbuddy/index.mjs`, adapted in `models.mjs`).
+
 Magpie's local `plugin-auth.json` layout was checked against [yetone/magpie](https://github.com/yetone/magpie), `internal/plugin/host.js` and `store.go`. This companion does not include Magpie's gateway or replace its WorkBuddy provider.
 
 MIT License

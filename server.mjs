@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Runner } from "./runner.mjs";
@@ -155,7 +155,19 @@ export function recoverLegacyLock(dir) {
   } finally { unlock(); }
 }
 
-function claimMarker(dir, port, kernel = false) {
+export function windowsProcessStart(pid, run = spawnSync, systemRoot = process.env.SystemRoot) {
+  if (!systemRoot || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  const powershell = win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const result = run(powershell, ["-NoProfile", "-NonInteractive", "-Command",
+    `$started = (Get-Process -Id ${pid} -ErrorAction Stop).StartTime; if ($null -ne $started) { ([DateTimeOffset]$started).ToUnixTimeMilliseconds() }`
+  ], { windowsHide: true, timeout: 2500, maxBuffer: 4096, encoding: "utf8" });
+  const out = result.stdout?.trim();
+  if (result.status !== 0 || !/^\d+$/.test(out ?? "")) return undefined;
+  const started = Number(out);
+  return Number.isSafeInteger(started) && started > 0 ? started : undefined;
+}
+
+export function claimMarker(dir, port, kernel = false, { platform = process.platform, processStart = windowsProcessStart } = {}) {
   const lock = join(dir, ".service-lock"), stage = mkdtempSync(join(dir, ".service-lock-"));
   const marker = randomUUID(), host = hostname();
   const drop = name => {
@@ -183,6 +195,15 @@ function claimMarker(dir, port, kernel = false) {
       if (owner?.host !== host || !Number.isInteger(owner.pid) || owner.pid <= 0) return {};
       try { process.kill(owner.pid, 0); }
       catch (e) { if (e.code === "ESRCH") { drop(name); continue; } }
+      if (platform === "win32") {
+        const file = lstatSync(join(lock, name), { throwIfNoEntry: false });
+        if (!file) continue;
+        // A live owner must predate its unique marker. Allow a little room
+        // for time precision; an unavailable or ambiguous answer keeps the lock.
+        if (file.isFile() && file.birthtimeMs > 0 && processStart(owner.pid) > file.birthtimeMs + 1000) {
+          drop(name); continue;
+        }
+      }
       return { port: owner.port };
     }
     return {};
