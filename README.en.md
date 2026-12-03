@@ -141,7 +141,7 @@ Keep it running and start the schedules in the panel. Starting it at boot is up 
 <details>
 <summary>Full feature reference</summary>
 
-- Following the official WeChat account and making donations must be done manually. Skill sharing creates a real channel and reports the result without sending a WeChat message. Rewards are claimed only after the service confirms completion.
+- Following the official WeChat account and Channels account, and making donations, must be done manually. Skill sharing creates a real channel and reports the result without sending a WeChat message. Rewards are claimed only after the service confirms completion.
 - Desktop, web and mini-program event formats follow [workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel).
 
 ```mermaid
@@ -176,7 +176,7 @@ flowchart LR
 | Skill sharing | Creates a real share channel and reports using its channel ID. Reuses the same account's channel that day; claims only after the service confirms completion. Turning off automatic sharing skips it in bulk runs; individual runs still work. |
 | Campaigns | Reads progress for events such as Starbucks and Reporter's Day. Runs supported chat, expert, skill and desktop tasks and claims rewards once reached. Invitations are manual; ended campaigns are skipped. |
 | Campaign App chat | Runs one real cloud App chat before claiming and **may spend credits**. Off by default; scheduled and run-all jobs skip it, Tasks shows 「设置已关闭」, and other tasks still run. |
-| Manual tasks | Following the official account and donating are not shown or counted. Rewards are claimed once WorkBuddy confirms completion; following requires 24 hours according to WorkBuddy's progress. |
+| Manual tasks | Follow the official WeChat and Channels accounts or make donations yourself. Growth-task runs and reward sweeps check follow status before loading the task list, as the [official Growth Plan](https://www.workbuddy.cn/events/follow-guide/) does. They claim rewards only after WorkBuddy confirms completion. Both accounts must remain followed for 24 hours. |
 | Claim-only sweep | Accepts pending tasks and claims reached growth or campaign rewards without sending behavior events. Runs separately from growth tasks, or manually via 「补领奖励」 without signing in to each account. |
 
 **China: travel, rewards and check-in**
@@ -543,6 +543,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), remove that installation only if you want to follow the default branch, then run `magpie plugin add github:sabercomo/magpie-workbuddy-plus`. Note any host plugin options such as the port first so you can restore them. Do not delete Plus's settings or run history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.27 changes**
+
+- Fix missed follow rewards in WorkBuddy China. Growth-task runs and reward sweeps now verify WeChat Official Account and Channels follows first, then claim 50 credits and 5 growth energy only after WorkBuddy confirms completion. You still need to follow both accounts yourself for 24 hours.
 
 **v0.8.26 changes**
 

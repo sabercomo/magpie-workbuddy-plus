@@ -556,13 +556,18 @@ test("provider or model-only 11140 does not pause an account for the day", async
   config.schedules.tasks = ["09:10", "21:10"];
   writeJSON(join(p.dir, "config.json"), config);
   let denied = true, calls = 0;
-  const fetcher = async () => {
-    calls++;
+  const paths = [];
+  const fetcher = async url => {
+    const path = new URL(url).pathname;
+    paths.push(path);
+    if (path === "/v2/activity/growth/subscribe-task/status") return Response.json({ code: 0, data: {} });
+    if (path === "/v2/activity/growth/tasks") calls++;
     return denied ? Response.json({ code: 11140, msg: "该模型已被限制使用，请稍后再试" }, { status: 403 }) : Response.json({ code: 0, data: { tasks: [] } });
   };
   const runner = new Runner(p.dir, { gap: 0, fetcher });
   runner.tick(new Date("2026-10-29T01:10:00Z")); await settled(runner);
   assert.equal(calls, 1);
+  assert.deepEqual(paths, ["/v2/activity/growth/subscribe-task/status", "/v2/activity/growth/tasks"]);
   const first = runner.state.jobs[0];
   assert.equal(first.status, "failed");
   assert.equal(runner.state.restricted?.["cn:u1"], undefined);

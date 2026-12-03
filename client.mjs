@@ -4,6 +4,8 @@ import { channel } from "./events.mjs";
 import { note as noteLimit, forget as forgetLimit } from "./limits.mjs";
 import { proxyFor } from "./storage.mjs";
 
+export const subscribeStatusPath = "/v2/activity/growth/subscribe-task/status";
+
 // What an error may say about the proxy: its address for the message, its
 // origin for diagnostics. A login in the URL is never shown.
 const proxyParts = proxy => {
@@ -138,17 +140,23 @@ export class WorkBuddyClient {
     }
     const cacheTicket = { at: 0 };
     if (cacheable) this.taskCache.set(cacheKey, cacheTicket);
-    // Mutations invalidate both desktop and mini-program task lists, including
-    // ambiguous failures: a write may have reached upstream before it timed out.
+    const invalidateTasks = () => {
+      if (this.taskCache) for (const key of this.taskCache.keys()) if (key.startsWith(`${this.account.id}:`)) this.taskCache.delete(key);
+    };
+    // Mutations invalidate both task lists, even on ambiguous write failures.
     const changesTasks = path === "/v2/report" || /^\/(?:v2\/)?activity\/growth\/.*(?:accept|claim|depart|open|redeem|use)$/.test(path);
-    if (body !== undefined && changesTasks && this.taskCache) for (const key of this.taskCache.keys()) if (key.startsWith(`${this.account.id}:`)) this.taskCache.delete(key);
+    if (body !== undefined && changesTasks) invalidateTasks();
+    const verifiesSubscription = body === undefined && path === subscribeStatusPath;
     const request = randomUUID();
     let response, retried = false, finalAttempt;
     for (let attempt = 0; ; attempt++) {
-      response = await this.fetch(base + path, {
+      const pending = this.fetch(base + path, {
         method: body === undefined ? "GET" : "POST", headers: headers ? headers() : { ...this.headers(), ...extra },
         ...(body === undefined ? {} : { body: JSON.stringify(body) })
       });
+      // This GET verifies progress on the server. Invalidate after it settles
+      // so a task list fetched during verification cannot remain cached.
+      response = await (verifiesSubscription ? pending.finally(invalidateTasks) : pending);
       finalAttempt = attempt + 1;
       if (response.status !== 429) break;
       retried = true;

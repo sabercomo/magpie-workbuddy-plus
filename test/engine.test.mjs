@@ -9,7 +9,8 @@ import { perform } from "../engine.mjs";
 import { buildEvents, specs } from "../events.mjs";
 
 const ok = data => Response.json({ code: 0, data });
-function fixture(t, serve, realm = "cn") {
+const subscribeStatus = "/v2/activity/growth/subscribe-task/status";
+function fixture(t, serve, realm = "cn", checkSubscription = () => ok({})) {
   const dir = mkdtempSync(join(tmpdir(), "wb-plus-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   initialize(dir);
@@ -18,7 +19,8 @@ function fixture(t, serve, realm = "cn") {
   const config = { ...defaults };
   const client = new WorkBuddyClient(account, config, { gap: 0, fetcher: async (url, init = {}) => {
     const path = new URL(url).pathname;
-    seen.push({ path, host: new URL(url).host, body: init.body === undefined ? undefined : JSON.parse(init.body), headers: init.headers, proxy: init.proxy });
+    seen.push({ path, host: new URL(url).host, method: init.method, body: init.body === undefined ? undefined : JSON.parse(init.body), headers: init.headers, proxy: init.proxy });
+    if (path === subscribeStatus) return checkSubscription(seen.at(-1));
     return serve(path, seen.at(-1), seen);
   } });
   const context = { account, config, state, log: message => logs.push(message), checkpoint() {}, pollDelay: 0, pace: 0, signal: new AbortController().signal, web: { poll: 0, sleep: async () => {} } };
@@ -736,6 +738,92 @@ test("growth rounds and scheduled sweeps claim a manually completed subscription
       assert.ok(!p.seen.some(r => /report|accept/.test(r.path)), "no follow, chat or accept is simulated");
       assert.match(p.logs.join("\n"), /已领奖，50 积分 \/ 5 能量/);
     });
+  }
+});
+
+test("subscription status is refreshed before checking and claiming a video-channel follow", async t => {
+  const code = "wb_finder_follow", list = "/v2/activity/growth/tasks", claim = `/activity/growth/tasks/${code}/claim`;
+  for (const action of ["tasks", "sweep", "task"]) {
+    await t.test(action, async t => {
+      let eligible = false, status = "accepted", queries = 0;
+      const p = fixture(t, (path, request) => {
+        if (path === list) return ok({ tasks: [{ task_code: code, title: "关注公众号与视频号", task_type: "single",
+          accept_status: status, progress: { current: Number(status !== "accepted"), target: 1 } }] });
+        if (path === claim) {
+          assert.equal(request.method, "POST");
+          assert.equal(status, "completed");
+          status = "claimed";
+          return ok({ credit: 50, energy: 5 });
+        }
+        if (path === "/portal/activity/config") return ok({ config: { in_period: false } });
+        throw new Error(`unexpected endpoint ${path}`);
+      }, "cn", request => {
+        queries++;
+        assert.deepEqual([request.host, request.method, request.body, request.headers["X-Client-Platform"]],
+          ["www.workbuddy.cn", "GET", undefined, "miniprogram"]);
+        if (eligible && status === "accepted") status = "completed";
+        return ok({});
+      });
+      p.context.task = code;
+      p.context.trigger = action === "task" ? "manual" : "schedule";
+      p.context.config.tasksCacheTtl = 60;
+      p.client.taskCache = new Map([["cn:u2:unrelated", "untouched"]]);
+      await p.client.request(list);
+      await p.client.request(list, { extra: { "X-Client-Platform": "miniprogram" } });
+      p.seen.length = 0;
+      await p.run(action);
+      assert.deepEqual(p.seen.slice(0, 2).map(r => r.path), [subscribeStatus, list]);
+      assert.equal(p.seen.filter(r => r.path === claim).length, 0, "unconfirmed follow is not claimed");
+      eligible = true;
+      await p.run(action);
+      assert.equal(p.seen.filter(r => r.path === claim).length, 1, "refresh invalidates stale task lists before claiming");
+      await p.run(action);
+      assert.equal(queries, 3, "one refresh per requested round");
+      assert.equal(p.seen.filter(r => r.path === claim).length, 1, "already claimed is not claimed again");
+      assert.equal(p.client.taskCache.get("cn:u2:unrelated"), "untouched");
+      assert.ok(!p.seen.some(r => /report|accept/.test(r.path)));
+    });
+  }
+});
+
+test("subscription verification failure does not block other eligible rewards", async t => {
+  const p = fixture(t, path => {
+    if (path === "/v2/activity/growth/tasks") return ok({ tasks: [
+      { task_code: "wb_finder_follow", accept_status: "accepted", progress: { current: 0, target: 1 } },
+      { task_code: "other", accept_status: "completed", progress: { current: 1, target: 1 } }
+    ] });
+    if (path === "/activity/growth/tasks/other/claim") return ok({ credit: 10 });
+    throw new Error(`unexpected endpoint ${path}`);
+  }, "cn", () => Response.json({ code: 404 }, { status: 404 }));
+  await p.run("tasks");
+  assert.equal(p.seen.filter(r => r.path === subscribeStatus).length, 1);
+  assert.deepEqual(p.seen.filter(r => r.method === "POST").map(r => r.path), ["/activity/growth/tasks/other/claim"]);
+});
+
+test("an account restriction from subscription verification stops the round", async t => {
+  const p = fixture(t, path => { throw new Error(`unexpected endpoint ${path}`); }, "cn",
+    () => Response.json({ code: 11140, msg: "账号存在异常行为" }, { status: 403 }));
+  await assert.rejects(p.run("sweep"), e => e.restricted === true);
+  assert.deepEqual(p.seen.map(r => [r.path, r.method]), [[subscribeStatus, "GET"]]);
+});
+
+test("read-only inspection and international or enterprise tasks never refresh subscription status", async t => {
+  const serve = path => {
+    if (path === "/v2/activity/growth/tasks") return ok({ tasks: [] });
+    if (["/activity/growth/buddy/travel/status", "/activity/growth/streak", "/v2/activity/growth/energy"].includes(path)) return ok({});
+    throw new Error(`unexpected endpoint ${path}`);
+  };
+  const personal = fixture(t, serve);
+  await personal.run("inspect");
+  await personal.run("night");
+  const international = fixture(t, serve, "intl");
+  await international.run("tasks");
+  const enterprise = fixture(t, serve);
+  enterprise.context.account.enterprise = true;
+  await enterprise.run("tasks");
+  await enterprise.run("sweep");
+  for (const p of [personal, international, enterprise]) {
+    assert.ok(!p.seen.some(r => r.path === subscribeStatus || r.method === "POST"));
   }
 });
 

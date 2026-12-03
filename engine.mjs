@@ -2,13 +2,15 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { calendar } from "./storage.mjs";
 import { specs, unreachable, buildEvent, buildEvents, growthTasks, miniProgram, dynamicExpert } from "./events.mjs";
-import { UpstreamError } from "./client.mjs";
+import { subscribeStatusPath, UpstreamError } from "./client.mjs";
 import { dropped } from "./network.mjs";
 import { fallback, pickModel, webActivity } from "./webagent.mjs";
 import { campaign } from "./campaign.mjs";
 import { createSkillShare, skillShareEvents } from "./skills.mjs";
 
 export const actions = ["all", "activity", "tasks", "sweep", "task", "travel", "buddy", "bonus", "compensation", "night", "web", "inspect"];
+
+const finderFollow = "wb_finder_follow";
 
 // A round whose every failure was a rate limit is deferred, not failed.
 function roundError(message, errors, counts) {
@@ -44,6 +46,16 @@ export async function perform(action, client, context) {
   // The mini program's own tasks are listed, accepted and claimed only as
   // a mini-program client; `mp` asks that way.
   const as = mp => mp ? { extra: miniProgram } : {};
+  // Like the official Growth Plan, verify WeChat subscriptions before reading
+  // the list. This can advance upstream progress: never run on read-only views.
+  const verifySubscription = async () => {
+    if (account.realm !== "cn") return;
+    try { await client.request(subscribeStatusPath, as(true)); }
+    catch (e) {
+      if (e.restricted || e.limited || dropped(e) || context.signal?.aborted) throw e;
+      log("关注状态核对失败，仍按上游任务列表处理");
+    }
+  };
   const tasks = async mp => {
     const result = await client.request("/v2/activity/growth/tasks", as(mp));
     if (!Array.isArray(result?.tasks)) throw new Error("成长任务接口缺少 tasks 列表");
@@ -100,6 +112,7 @@ export async function perform(action, client, context) {
     // claimed above once its progress is there. A task not known yet is
     // listed for a person, as before.
     if (task.intl || task.locked === true || unreachable.has(code)) return "skip";
+    if (code === finderFollow) return "open";
     if (code === "skill_share" && config.skillShare === false && action !== "task") {
       log("自动分享技能已关闭；可在「任务」里手动执行");
       return "skip";
@@ -165,6 +178,7 @@ export async function perform(action, client, context) {
 
   const runTasks = async onlyNight => {
     const failures = [], errors = [];
+    if (!onlyNight) await verifySubscription();
     const list = await tasks();
     // The mini program's tasks come only in its own list; each is done after the one before it.
     if (!intl && !onlyNight) {
@@ -239,6 +253,7 @@ export async function perform(action, client, context) {
   // claim path as a full round, without touching the account's other tasks.
   const oneTask = async code => {
     if (!code) throw new Error("单任务执行缺少任务码");
+    if (code === finderFollow || code === "wb_wechat_oa_subscribe_task") await verifySubscription();
     let task = (await tasks()).find(t => t.task_code === code);
     if (!task && !intl) {
       try { task = (await tasks(true)).find(t => t.task_code === code); }
@@ -254,6 +269,7 @@ export async function perform(action, client, context) {
   // without sending any task's behavior reports or running its actions.
   const sweep = async () => {
     if (intl) { log("国际版没有可补领的成长任务"); return { skipped: true, reason: "intl" }; }
+    await verifySubscription();
     const merged = new Map();
     for (const task of await tasks()) merged.set(task.task_code, task);
     try {
