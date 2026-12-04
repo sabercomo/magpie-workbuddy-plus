@@ -67,6 +67,7 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
 - **未经用户明确同意，严禁执行 `git commit`、`git tag`、GitHub Release、插件发布，也不得回复、关闭或操作 GitHub Issue / PR**（用户明确下令或仓库已授权 CI 工作流自身触发的动作除外）。
 - **每项改动都是待发布更新**：用户要求发新版时，从上一个已发布标签核对当前仓库和相关工作区，把所有已完成、尚未发布的更新一并纳入新版，并逐项核对标签和发布说明。不得只发最后一项，或把已完成的改动留在本机不交代；如果有更新不能随版发布，先说明具体项目与原因。未完成的草稿和本机运行文件不算待发布更新。
 - 发布前须先让用户检查样稿与实际改动；版本发布时须核对 `package.json` `version`、中英文 `README*.md` 升级说明与全量 `npm test` 通过后再打 `vX.Y.Z` 标签。
+- 正式 GitHub Release 由 `publish-npm.yml` 在离线 Docker 全量测试通过后用 npm Trusted Publishing（OIDC）发布同一标签的包。验收时分别核对 GitHub Release 和 npm 公共 registry；不要手动重复发布或为工作流配置长期 npm token。
 
 ---
 
