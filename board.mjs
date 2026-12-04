@@ -1,3 +1,4 @@
+import { billingTimezone } from "./usage-history.mjs";
 import { limits } from "./limits.mjs";
 import { dropped } from "./network.mjs";
 import { createHash } from "node:crypto";
@@ -118,9 +119,17 @@ async function balance(client, account) {
 // total from it; the request rows only fill in this login's deductions.
 export async function usage(client, timezone, span = 7, now = new Date(), keep = 50, enterprise = false, usageIds = false) {
   const dates = Array.from({ length: span }, (_, i) => calendar(new Date(now - (span - 1 - i) * 86400_000), timezone).day);
+  return usageWindow(client, dates, { enterprise, keep, usageIds });
+}
+
+// Backfill uses the same meter and paging as the live board. An empty
+// historical range doesn't prove that the server still retains those days.
+export async function usageWindow(client, dates, { enterprise = false, keep = 0, usageIds = false, historical = false } = {}) {
   const daily = enterprise ? (await client.request("/billing/meter/get-user-daily-usage", { body: { startTime: `${dates[0]} 00:00:00`, endTime: `${dates.at(-1)} 23:59:59`, pageNum: 1, pageSize: 31 } }))?.data : null;
   if (enterprise && !Array.isArray(daily)) throw new Error("企业每日用量接口缺少 data 列表");
   const end = `${dates.at(-1)} 23:59:59`, seen = new Set(), byDay = new Map(dates.map(d => [d, { date: d, credit: 0, count: 0 }])), byModel = new Map(), charged = [], used = {};
+  const modelDays = new Map(), observed = new Set(), paid = new Map(), partialDays = new Set();
+  let complete = false;
   let free = 0;
   let start = `${dates[0]} 00:00:00`;
   for (let pass = 0; pass < 20; pass++) {
@@ -131,8 +140,21 @@ export async function usage(client, timezone, span = 7, now = new Date(), keep =
       const time = String(r.requestTime || ""), key = `${r.requestId}@${time}`;
       if (!r.requestId || seen.has(key)) continue;
       seen.add(key);
-      const credit = Number(r.credit) || 0, day = byDay.get(time.slice(0, 10)), model = byModel.get(r.model) || { model: String(r.model || "未知"), credit: 0, count: 0 };
-      if (day) { day.credit += credit; day.count++; }
+      const value = meterValue(r.credit), credit = value ?? 0, day = byDay.get(time.slice(0, 10));
+      const model = byModel.get(r.model) || { model: String(r.model || "未知"), credit: 0, count: 0 };
+      if (!enterprise && day && value === undefined) partialDays.add(day.date);
+      if (day) {
+        day.credit += credit; day.count++;
+        observed.add(day.date);
+        if (credit > 0) paid.set(day.date, (paid.get(day.date) || 0) + 1);
+        if (usageIds || historical) {
+          const perDay = modelDays.get(day.date) || new Map();
+          const entry = perDay.get(model.model) || { model: model.model, credit: 0, count: 0 };
+          entry.credit += credit; entry.count++;
+          perDay.set(model.model, entry);
+          modelDays.set(day.date, perDay);
+        }
+      }
       if (day && credit > 0) charged.push({ at: beijing(time), credit: round(credit), model: String(r.model || "未知"), ...(r.client ? { client: String(r.client) } : {}), ...(usageIds ? { rid: String(r.requestId), when: time } : {}) });
       else if (day) free++;
       model.credit += credit; model.count++;
@@ -141,15 +163,32 @@ export async function usage(client, timezone, span = 7, now = new Date(), keep =
       if (r.model && time) used[r.model] = Math.max(used[r.model] || 0, beijing(time));
       if (time > newest) newest = time;
     }
-    if (page.length < 3000 || !newest) break;
+    if (page.length < 3000) { complete = true; break; }
+    if (!newest || newest <= start) break;
     start = newest;
   }
-  if (daily) { const team = new Map(daily.map(r => [String(r.date).slice(0, 10), Number(r.credit) || 0])); for (const d of byDay.values()) d.credit = team.get(d.date) || 0; }
+  if (daily) {
+    const team = new Map(daily.flatMap(r => {
+      const credit = meterValue(r.credit);
+      return credit === undefined ? [] : [[String(r.date).slice(0, 10), credit]];
+    }));
+    observed.clear();
+    for (const d of byDay.values()) {
+      d.credit = team.get(d.date) ?? 0;
+      if (team.has(d.date)) observed.add(d.date);
+    }
+  }
   const days = [...byDay.values()].map(d => ({ ...d, credit: round(d.credit) }));
+  const archiveDays = (complete ? days : []).filter(d => !partialDays.has(d.date) && (!historical || observed.has(d.date))).map(d => ({
+    ...d, charges: paid.get(d.date) || 0, models: [...(modelDays.get(d.date)?.values() || [])].map(m => ({ ...m, credit: round(m.credit) }))
+  }));
   return {
     days, credit: round(days.reduce((s, d) => s + d.credit, 0)), count: days.reduce((s, d) => s + d.count, 0),
     models: [...byModel.values()].sort((a, b) => b.credit - a.credit).slice(0, 4).map(m => ({ ...m, credit: round(m.credit) })),
-    charges: charged.length, free, recent: charged.sort((x, y) => y.at - x.at).slice(0, keep), used
+    charges: charged.length, free, recent: charged.sort((x, y) => y.at - x.at).slice(0, keep), used,
+    ...(!complete ? { incomplete: true } : {}),
+    ...(partialDays.size ? { partialDays: [...partialDays] } : {}),
+    ...(usageIds || historical ? { archiveDays } : {})
   };
 }
 
@@ -316,7 +355,7 @@ export { dropped };
 export async function collect(account, client, config, memory, pause = ms => new Promise(r => setTimeout(r, ms)), { history = true, usageIds = false } = {}) {
   const row = { id: account.id, name: account.name, realm: account.realm, enterprise: account.enterprise, expires: account.auth.expires, errors: {} };
   const parts = { balance: () => balance(client, account) };
-  if (history) parts.usage = () => usage(client, config.timezone, 7, new Date(), 50, account.enterprise, usageIds);
+  if (history) parts.usage = () => usage(client, billingTimezone, 7, new Date(), 50, account.enterprise, usageIds);
   if (!account.enterprise && account.realm === "intl") Object.assign(parts, { streak: () => streak(client), checkin: () => intlCheckin(client) });
   else if (!account.enterprise) Object.assign(parts, {
     travel: () => travel(client),

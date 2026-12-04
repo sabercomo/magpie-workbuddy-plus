@@ -1,8 +1,9 @@
 import { createServer } from "node:http";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Runner } from "./runner.mjs";
@@ -25,12 +26,12 @@ export function createService({ dir = dataDir, runner = new Runner(dir), stop = 
       const url = new URL(request.url, `http://${host}`);
       if (request.method === "GET" && url.pathname === "/api/status") return send(200, runner.status());
       if (request.method === "GET" && url.pathname === "/api/board") return send(200, runner.boardView());
-      if (request.method === "GET" && ["/", "/app.js", "/style.css", "/board.js", "/board.css", "/icon.svg"].includes(url.pathname)) {
+      if (request.method === "GET" && ["/", "/app.js", "/style.css", "/board.js", "/board.css", "/usage.js", "/usage.css", "/icon.svg"].includes(url.pathname)) {
         const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
         const type = { html: "text/html", js: "text/javascript", css: "text/css", svg: "image/svg+xml" }[file.split(".").pop()];
         response.writeHead(200, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'" });
         // The board renderer is shared with Magpie's page, which may only load files from page/.
-        return response.end(readFileSync(new URL(file, file.startsWith("board.") || file === "icon.svg" ? shared : root)));
+        return response.end(readFileSync(new URL(file, /^(board|usage)\./.test(file) || file === "icon.svg" ? shared : root)));
       }
       if (request.method !== "POST") return send(404, { error: "未知地址" });
       if (request.headers["x-workbuddy-plus"] !== "1" || !request.headers["content-type"]?.startsWith("application/json")) return send(403, { error: "缺少操作请求头" });
@@ -57,6 +58,11 @@ export function createService({ dir = dataDir, runner = new Runner(dir), stop = 
         return send(202, runner.boardView());
       }
       if (url.pathname === "/api/page") return send(200, await runner.pageRequest(value));
+      if (url.pathname === "/api/usage-history") {
+        const status = runner.requestUsageHistory(value);
+        runner.publish();
+        return send(202, status);
+      }
       if (url.pathname === "/api/login") return send(202, runner.login(value.realm));
       if (url.pathname === "/api/page-target") return send(200, runner.addPageTarget(value.file));
       // A plugin updated to a newer version asks this service to step aside so
@@ -83,8 +89,90 @@ export async function answering(port, fetcher = fetch) {
   } catch { return false; }
 }
 
+function readLock(lock) {
+  try {
+    const names = readdirSync(lock), [name] = names;
+    if (!names.length) return { empty: true };
+    if (names.length !== 1 || !/^[\da-f-]{36}$/.test(name)) return {};
+    return { name, owner: JSON.parse(readFileSync(join(lock, name), "utf8")) };
+  } catch (e) { if (e.code === "ENOENT") return { gone: true }; throw e; }
+}
+
+const kernelLock = () => process.platform === "linux" && ["/usr/bin/flock", "/bin/flock"].find(file => existsSync(file));
+
+function holdLease(dir, flock) {
+  // Never unlink this inode. flock locks the open file description shared
+  // with the child, and the kernel releases it even on SIGKILL.
+  const fd = openSync(join(dir, ".service-lease"), constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+  let held = false;
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error("Invalid service lease file");
+    const result = spawnSync(flock, ["-x", "-n", "-E", "75", "3"], { stdio: ["ignore", "ignore", "ignore", fd], timeout: 3000 });
+    if (result.status === 75) return null;
+    if (result.status !== 0) throw result.error || new Error("flock failed");
+    held = true;
+    return () => closeSync(fd);
+  } finally { if (!held) closeSync(fd); }
+}
+
 function claimDataDir(dir, port) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const flock = kernelLock();
+  if (!flock) return claimMarker(dir, port);
+  const unlock = holdLease(dir, flock);
+  if (!unlock) return { port: readLock(join(dir, ".service-lock")).owner?.port };
+  let marker;
+  try {
+    marker = claimMarker(dir, port, true);
+    if (!marker.release) return marker;
+    return { release: () => { try { marker.release(); } finally { unlock(); } } };
+  } finally { if (!marker?.release) unlock(); }
+}
+
+// Legacy containers did not hold the kernel lease. Only the operator can
+// attest that all those writers are stopped; the lease protects against
+// current versions starting while the marker is being moved.
+export function recoverLegacyLock(dir) {
+  const flock = kernelLock();
+  if (!flock) throw new Error("恢复旧锁需要 Linux 的 flock");
+  const lock = join(dir, ".service-lock");
+  if (!lstatSync(lock, { throwIfNoEntry: false })?.isDirectory()) throw new Error("没有可恢复的旧版后台锁目录");
+  const unlock = holdLease(dir, flock);
+  if (!unlock) throw new Error("仍在使用数据目录：先停止所有共用该目录的后台");
+  try {
+    const { owner, name } = readLock(lock);
+    if (!name || !owner || typeof owner.host !== "string" || !owner.host || !Number.isInteger(owner.pid) || owner.pid <= 0 || owner.lock !== undefined) {
+      throw new Error("不是可识别的旧版后台锁，未移动任何文件");
+    }
+    // A visible live PID is reason to refuse, but an invisible PID is never
+    // proof that an older container on the same volume has stopped.
+    if (owner.host === hostname()) {
+      let alive = true;
+      try { process.kill(owner.pid, 0); }
+      catch (e) { if (e.code === "ESRCH") alive = false; else throw e; }
+      if (alive) throw new Error("旧版后台可能仍在使用数据目录，未移动锁");
+    }
+    const backup = mkdtempSync(join(dir, ".service-lock-backup-"));
+    const target = join(backup, ".service-lock");
+    try { renameSync(lock, target); }
+    catch (e) { rmdirSync(backup); throw e; }
+    return target;
+  } finally { unlock(); }
+}
+
+export function windowsProcessStart(pid, run = spawnSync, systemRoot = process.env.SystemRoot) {
+  if (!systemRoot || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  const powershell = win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const result = run(powershell, ["-NoProfile", "-NonInteractive", "-Command",
+    `$started = (Get-Process -Id ${pid} -ErrorAction Stop).StartTime; if ($null -ne $started) { ([DateTimeOffset]$started).ToUnixTimeMilliseconds() }`
+  ], { windowsHide: true, timeout: 2500, maxBuffer: 4096, encoding: "utf8" });
+  const out = result.stdout?.trim();
+  if (result.status !== 0 || !/^\d+$/.test(out ?? "")) return undefined;
+  const started = Number(out);
+  return Number.isSafeInteger(started) && started > 0 ? started : undefined;
+}
+
+export function claimMarker(dir, port, kernel = false, { platform = process.platform, processStart = windowsProcessStart } = {}) {
   const lock = join(dir, ".service-lock"), stage = mkdtempSync(join(dir, ".service-lock-"));
   const marker = randomUUID(), host = hostname();
   const drop = name => {
@@ -93,23 +181,34 @@ function claimDataDir(dir, port) {
     catch (e) { if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(e.code)) throw e; }
   };
   try {
-    writeFileSync(join(stage, marker), JSON.stringify({ host, pid: process.pid, port }), { mode: 0o600 });
+    // Older releases reject pid 0 rather than mistaking a container PID for
+    // one in their own namespace. Only a kernel lock holder can reap this marker.
+    const self = kernel ? { host, pid: 0, port, lock: "flock-v1" } : { host, pid: process.pid, port };
+    writeFileSync(join(stage, marker), JSON.stringify(self), { mode: 0o600 });
     for (let attempt = 0; attempt < 4; attempt++) {
       // Publish a nonempty directory atomically. A stale contender can only
       // unlink the old owner's unique marker, then remove an empty directory.
       try { renameSync(stage, lock); return { release: () => drop(marker) }; }
       catch (e) { if (!["ENOTEMPTY", "EEXIST", "EPERM", "EACCES"].includes(e.code)) throw e; }
-      let owner, name;
-      try {
-        const markers = readdirSync(lock);
-        if (!markers.length) { drop(); continue; }
-        [name] = markers;
-        if (markers.length !== 1 || !/^[\da-f-]{36}$/.test(name)) return {};
-        owner = JSON.parse(readFileSync(join(lock, name), "utf8"));
-      } catch (e) { if (e.code === "ENOENT") continue; throw e; }
+      const { owner, name, empty, gone } = readLock(lock);
+      if (gone) continue;
+      if (empty) { drop(); continue; }
+      if (kernel && owner?.lock === "flock-v1" && owner.pid === 0) { drop(name); continue; }
+      // A legacy PID is not proof of liveness across container namespaces,
+      // even when the hostname matches. Allow orderly handoff, not deletion.
+      if (kernel && Number.isInteger(owner?.pid) && owner.pid > 0) return { port: owner.host === host ? owner.port : undefined, legacyLock: true };
       if (owner?.host !== host || !Number.isInteger(owner.pid) || owner.pid <= 0) return {};
       try { process.kill(owner.pid, 0); }
       catch (e) { if (e.code === "ESRCH") { drop(name); continue; } }
+      if (platform === "win32") {
+        const file = lstatSync(join(lock, name), { throwIfNoEntry: false });
+        if (!file) continue;
+        // A live owner must predate its unique marker. Allow a little room
+        // for time precision; an unavailable or ambiguous answer keeps the lock.
+        if (file.isFile() && file.birthtimeMs > 0 && processStart(owner.pid) > file.birthtimeMs + 1000) {
+          drop(name); continue;
+        }
+      }
       return { port: owner.port };
     }
     return {};
@@ -158,6 +257,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     if (!ownership.release) {
       console.error("WorkBuddy Plus 数据目录已被另一个后台使用：请让 Magpie 和后台使用同一端口，或为不同实例分别设置 WORKBUDDY_PLUS_DIR。");
+      if (ownership.legacyLock) console.error("发现旧版后台锁。仅在确认所有共用此数据目录的旧后台都已停止后，才可移走旧的 .service-lock 目录再启动；不需要删除配置或状态文件。");
       process.exit(1);
     }
     process.once("exit", () => { try { ownership.release(); } catch {} });

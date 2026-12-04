@@ -2,8 +2,8 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WorkBuddy Plus</title>
-  <link rel="stylesheet" href="/board.css"><link rel="stylesheet" href="/style.css">
-  <script src="/board.js" defer></script><script src="/app.js" defer></script>
+  <link rel="stylesheet" href="/board.css"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/usage.css">
+  <script src="/board.js" defer></script><script src="/usage.js" defer></script><script src="/app.js" defer></script>
 </head>
 <body class="wb-board">
 <main>
@@ -15,7 +15,7 @@
           <div class="wb-brand-identity"><h1>WorkBuddy Plus</h1><a class="wb-repo-link" href="https://github.com/sabercomo/magpie-workbuddy-plus" target="_blank" rel="noopener noreferrer">GitHub<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9 3h4v4m0-4L7 9m5-1v5H3V4h5"/></svg></a></div>
           <button type="button" class="sched-pill" id="sched-pill" title="查看今日定时与执行记录" hidden></button>
         </div>
-        <p class="muted"><span id="board-state">读取中…</span><button type="button" class="inline" id="board-refresh"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>刷新</button></p>
+        <p class="muted"><span id="plugin-version" class="wb-plugin-version" title="WorkBuddy Plus 运行版本" hidden></span><span id="board-state">读取中…</span><button type="button" class="inline" id="board-refresh"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>刷新</button></p>
       </div>
     </div>
     <div class="header-actions">
@@ -105,6 +105,14 @@
         <p class="hint">国内版使用默认代理，留空即直连；国际版留空时跟随默认，填 <code>direct</code> 表示国际版直连。</p>
       </div>
 
+      <section class="group wb-nav-order-settings" id="nav-order-settings" aria-labelledby="nav-order-title">
+        <div class="wb-nav-order-head">
+          <div><h3 id="nav-order-title">导航顺序</h3><p class="hint">拖动手柄，或用右侧箭头调整。</p></div>
+          <button type="button" class="wb-link-btn" data-nav-reset>恢复默认</button>
+        </div>
+        <ol class="wb-nav-order-list" data-nav-list aria-label="导航标签顺序"></ol>
+        <span class="wb-nav-order-live" data-nav-status role="status"></span>
+      </section>
       <div class="save"><button type="submit" class="primary">保存设置</button><span id="saved" role="status"></span></div>
     </form>
   </section>

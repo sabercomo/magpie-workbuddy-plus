@@ -24,7 +24,10 @@ export function portOf(options, env = process.env) {
 let port = portOf();
 let hostConfig;
 const base = () => `http://127.0.0.1:${port}`;
-const refused = e => ["ECONNREFUSED", "ConnectionRefused"].includes(e.cause?.code || e.code);
+// Both accept anything: an error without a cause is neither refused nor timed out.
+const refused = e => ["ECONNREFUSED", "ConnectionRefused"].includes(e?.cause?.code || e?.code);
+const timedOut = e => e?.name === "TimeoutError" || ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(e?.cause?.code || e?.code);
+const noResponse = cause => new Error(`后台无响应：访问 ${base()} 超时，请查看 ${join(dataDir, "service.log")}。${process.platform === "win32" ? "若端口仍在监听且本机 TCP 测试失败，请检查 Windows 防火墙或终端安全软件对 magpie-bun.exe 的规则。" : ""}`, { cause });
 const lastLine = file => { try { return readFileSync(file, "utf8").trim().split("\n").at(-1) || ""; } catch { return ""; } };
 
 // Magpie terminates its entire Windows plugin Job Object on reload, including
@@ -40,17 +43,21 @@ if ($result.ReturnValue -ne 0) { throw "Win32_Process.Create: $($result.ReturnVa
 `;
 
 async function rpc(path, body) {
-  const request = () => fetch(base() + path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: { "Content-Type": "application/json", "X-WorkBuddy-Plus": "1" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(5000)
-  }).catch(error => {
-    const code = error.cause?.code || error.code;
-    if (process.platform === "win32" && (error.name === "TimeoutError" || ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT"].includes(code))) {
-      throw new Error(`访问本机后台 ${base()} 超时。若端口仍在监听且本机 TCP 测试失败，请检查 Windows 防火墙或终端安全软件对 magpie-bun.exe 的规则。`, { cause: error });
+  const request = async () => {
+    const signal = AbortSignal.timeout(5000);
+    try {
+      const response = await fetch(base() + path, {
+        method: body === undefined ? "GET" : "POST",
+        headers: { "Content-Type": "application/json", "X-WorkBuddy-Plus": "1" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal
+      });
+      const value = await response.json().catch(e => { if (signal.aborted || timedOut(e)) throw e; });
+      return { ok: response.ok, status: response.status, value };
+    } catch (error) {
+      if (signal.aborted || timedOut(error)) throw noResponse(error);
+      throw error;
     }
-    throw error;
-  });
+  };
   let response;
   try { response = await request(); }
   catch (e) {
@@ -81,7 +88,7 @@ async function rpc(path, body) {
     }
     if (!response) throw new Error((exited || process.platform === "win32") && lastLine(file) || `后台服务未启动，请查看 ${file}`);
   }
-  const value = await response.json().catch(() => undefined);
+  const { value } = response;
   if (response.ok && value !== undefined) return value;
   // Another program answering on the port (Windows' own http.sys serves some)
   // means no service of ours can start there: say so where the page points.
@@ -94,6 +101,38 @@ async function rpc(path, body) {
 }
 
 const pageFile = join(dirname(fileURLToPath(import.meta.url)), "page", "data.js");
+
+// The page only reads data.js, so when the plugin cannot reach the service the
+// reason goes there too, not only into Magpie's log. A board the service wrote
+// in the last 25 minutes is left alone: that service is alive, and its next
+// publish replaces whatever is here. An earlier fault is always replaced, so
+// its time stays honest while the service stays unreachable.
+const FRESH = 25 * 60_000;
+function pageIsStale() {
+  try {
+    const text = readFileSync(pageFile, "utf8");
+    if (/"fault":\{/.test(text)) return true;
+    const generated = Date.parse(text.match(/"generated":"([^"]+)"/)?.[1] ?? "");
+    // Unreadable, absent or undatable all mean there is nothing live to protect.
+    return !Number.isFinite(generated) || Date.now() - generated > FRESH;
+  } catch { return true; }
+}
+// Three outcomes reach here, each with the reason the service or the plugin already worded:
+// the port answers but not in time (a frozen process, or a firewall dropping loopback packets),
+// a service that exits at startup (its last log line), and a port held by another program.
+export function describeFault(error) {
+  const notice = String(error?.message || error).split("\n")[0].slice(0, 400);
+  const unreachable = timedOut(error?.cause) || /后台无响应/.test(notice);
+  return { state: unreachable ? "后台无响应" : "后台启动失败", notice, blocked: unreachable ? "后台没有响应，暂时不能操作" : "当前没有后台在运行" };
+}
+function notePageFault(error) {
+  try {
+    if (!pageIsStale()) return false;
+    const at = new Date().toISOString();
+    writePage(pageFile, { generated: at, fault: { ...describeFault(error), severity: "bad", at } });
+    return true;
+  } catch { return false; }
+}
 
 async function targetPage(result) {
   if (result === "old") console.warn("[workbuddy-plus] 未能自动交接旧后台，请按页面提示处理。");
@@ -116,7 +155,26 @@ async function targetPage(result) {
 // restart.
 export async function handoff({ fetcher = fetch, wait = delay, mine = version, retry = (f, ms) => setTimeout(f, ms).unref?.(), tries = 10 } = {}) {
   let running;
-  try { running = await (await fetcher(base() + "/api/status", { signal: AbortSignal.timeout(3000) })).json(); } catch { return "none"; }
+  // Only retry the read. A timeout is not evidence that the port is free or
+  // that its owner is an older Plus; never replay a write to find out.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const signal = AbortSignal.timeout(3000);
+    try {
+      const response = await fetcher(base() + "/api/status", { signal });
+      running = response.ok ? await response.json() : null;
+    } catch (e) {
+      if (signal.aborted || timedOut(e)) {
+        if (!attempt) continue;
+        throw noResponse(e);
+      }
+      if (!attempt || refused(e)) return "none";
+      throw e;
+    }
+    if (attempt && (!running?.config || !/^\d+\.\d+\.\d+$/.test(running.version))) {
+      throw new Error(`无法确认 ${base()} 上的后台版本，未请求交接。`);
+    }
+    break;
+  }
   if (!running?.config || !newer(mine, running.version)) return "current";
   let response;
   try { response = await fetcher(base() + "/api/handoff", { method: "POST", headers: { "Content-Type": "application/json", "X-WorkBuddy-Plus": "1" }, body: JSON.stringify({ version: mine }), signal: AbortSignal.timeout(5000) }); }
@@ -149,6 +207,8 @@ export const WorkBuddyPlusPlugin = async (input, options) => {
   // Magpie passes its active settings directory, including for portable installs.
   hostConfig = input?.magpie && isAbsolute(input.directory || "") ? input.directory : undefined;
   const ready = handoff().then(targetPage);
+  // Reaching the service at all failed: show why where the page reads, not only in the log.
+  ready.catch(notePageFault).catch(() => {});
   ready.then(result => {
     if (!options?.request) return;
     const settingsWrite = ["config", "pause", "resume", "intl-on", "intl-off", "pause-tasks", "resume-tasks"].includes(options.request.action);

@@ -57,13 +57,17 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
 
 ### 2.2 显式暂存与工作区隔离
 
+- 开工和提交前先更新远端引用，核对当前工作树、分支和基线。除非用户明确指定维护旧版本，新改动必须基于最新的 `origin/main`；工作树落后时先保留现有改动，再迁移尚未合入的部分。推送备份分支不等于交付到主线。
+
 - 工作区可能同时存在未追踪的 UI 样稿（`docs/mockups/`、`docs/redesign/`）、本地 `.project-memory/` 或本机运行中服务周期性写出的 `page/data.js`。
 - 提交前必须先看 `git status` 与 `git diff`，**只用 `git add <具体路径>` 显式暂存本次任务涉及的文件，严禁 `git add -A` 或 `git add .`**；不得为了凑“干净工作区”而删除或顺手提交无关未追踪文件。
 
 ### 2.3 发布与外部操作门禁（仓库红线）
 
 - **未经用户明确同意，严禁执行 `git commit`、`git tag`、GitHub Release、插件发布，也不得回复、关闭或操作 GitHub Issue / PR**（用户明确下令或仓库已授权 CI 工作流自身触发的动作除外）。
+- **每项改动都是待发布更新**：用户要求发新版时，从上一个已发布标签核对当前仓库和相关工作区，把所有已完成、尚未发布的更新一并纳入新版，并逐项核对标签和发布说明。不得只发最后一项，或把已完成的改动留在本机不交代；如果有更新不能随版发布，先说明具体项目与原因。未完成的草稿和本机运行文件不算待发布更新。
 - 发布前须先让用户检查样稿与实际改动；版本发布时须核对 `package.json` `version`、中英文 `README*.md` 升级说明与全量 `npm test` 通过后再打 `vX.Y.Z` 标签。
+- 正式 GitHub Release 由 `publish-npm.yml` 在离线 Docker 全量测试通过后用 npm Trusted Publishing（OIDC）发布同一标签的包。验收时分别核对 GitHub Release 和 npm 公共 registry；不要手动重复发布或为工作流配置长期 npm token。
 
 ---
 
@@ -105,6 +109,7 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
 ### 3.4 测试标准
 
 - **运行器与零联网准则**：使用 Node.js 内置 `node:test` + `node:assert/strict`（`npm test` 即 `node --test test/*.test.mjs`），与 CI `.github/workflows/test.yml`（Node 22）一致。所有测试必须完全离线、基于 `mkdtempSync` 临时目录（`t.after` 清理）和注入的 mock `fetcher` / HTTP server / `spawner`，绝不读写真实用户配置或访问外部站点。
+- **Docker 验证**：代码改动和发版不能只测宿主机，也在隔离的 Node 22 容器中运行相关测试（发版跑全量）。涉及 Magpie 侧栏、宿主桥接、外链、后台启停或网络时，还要在隔离的 Magpie 容器部署中验证受影响的用户路径；从容器外打开侧栏或触发对应入口，不用容器内单测冒充端到端验证。只用虚构数据，不挂载真实账号或配置，不对外暴露 Plus 的 3439 端口。不能运行时明确报告待验证项。
 - **反假阳性纪律**：
   - **测试替身不准自解**：测取消、阻塞、超时、`handoff` 等异步流程时，禁止使用会在断言窗口内自行完成的假等待掩盖未触发的信号或未退出的进程。
   - **双向断言与敏感数据守卫**：校验过滤/隔离逻辑时，必须同时断言“应发生的事发生了”与“禁止发生的事未发生”（例如：`access`/`refresh`/代理密码/对话原文未进入状态或看板；国内 `all` 不调签到；国际版不调猫猫旅行；只读接口不发出写请求）。
@@ -118,6 +123,14 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
 ```sh
 npm test
 # 等价于：node --test test/*.test.mjs
+```
+
+**Docker 离线全量测试（仓库根目录执行）：**
+
+```sh
+docker run --rm --network none --read-only --tmpfs /tmp --user node \
+  -e npm_config_cache=/tmp/npm --mount "type=bind,source=$PWD,target=/app,readonly" \
+  --workdir /app node:22-bookworm-slim npm test
 ```
 
 **运行单个测试文件或按名称过滤：**

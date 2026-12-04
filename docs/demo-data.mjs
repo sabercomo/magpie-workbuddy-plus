@@ -4,18 +4,18 @@
 // The optional time sets the board's clock to that time today; the page must
 // then be shown at the same time for travel and expiry to read right.
 import { writePage } from "../board.mjs";
-import { version } from "../storage.mjs";
+import { calendar, version } from "../storage.mjs";
 import { join } from "node:path";
 
 const clock = process.argv[3]?.split(":").map(Number);
 const now = clock ? new Date().setHours(clock[0], clock[1], 0, 0) : Date.now(), H = 3600_000, D = 24 * H;
 const at = (d, h, m = 0) => { const t = new Date(now + d * D); t.setHours(h, m, 0, 0); return t.getTime(); };
-const days = (base, credit) => Array.from({ length: 7 }, (_, i) => {
+const days = credit => Array.from({ length: 7 }, (_, i) => {
   const d = new Date(now - (6 - i) * D);
-  return { date: d.toISOString().slice(0, 10), credit: credit[i], count: Math.round(credit[i] / 3) };
+  return { date: calendar(d, "Asia/Shanghai").day, credit: credit[i], count: Math.round(credit[i] / 3) };
 });
 const usage = credit => {
-  const list = days(now, credit), total = credit.reduce((s, c) => s + c, 0);
+  const list = days(credit), total = credit.reduce((s, c) => s + c, 0);
   return { days: list, credit: total, count: list.reduce((s, d) => s + d.count, 0),
     models: [["kimi-k3.1-pro", .55], ["deepseek-v4.1-flash", .25], ["glm-5.3", .12], ["hy3", .08]].map(([model, k]) => ({ model, credit: Math.round(total * k * 100) / 100, count: Math.round(total * k / 3) })),
     charges: 48, free: 6, recent: [[18, 2.41, "kimi-k3.1-pro"], [41, 0.37, "deepseek-v4.1-flash"], [66, 1.92, "kimi-k3.1-pro"], [130, 0.08, "glm-5.3-flash"], [190, 0.52, "glm-5.3"]].map(([m, credit, model]) => ({ at: now - m * 60_000, credit, model, client: "WorkBuddy" })) };
@@ -24,7 +24,7 @@ const task = (code, title, state, current, target, credit, energy = 0, note = ""
 
 const accounts = [
   {
-    id: "demo-1", name: "主力号", enterprise: false, expires: now + 26 * D, errors: {},
+    id: "demo-1", realm: "cn", name: "主力号", enterprise: false, expires: now + 26 * D, errors: {},
     balance: { balance: 1863.5, size: 3300, packages: [
       { name: "新人体验积分", balance: 186.5, size: 300, expires: at(1, 23, 59) },
       { name: "成长任务奖励", balance: 677, size: 1000, expires: at(8, 23, 59) },
@@ -61,7 +61,7 @@ const accounts = [
     ] }
   },
   {
-    id: "demo-2", name: "备用号", enterprise: false, expires: now + 14 * H, errors: {},
+    id: "demo-2", realm: "cn", name: "备用号", enterprise: false, expires: now + 14 * H, errors: {},
     balance: { balance: 412, size: 1300, packages: [
       { name: "成长任务奖励", balance: 212, size: 800, expires: at(5, 23, 59) },
       { name: "新人体验积分", balance: 200, size: 500, expires: at(27, 23, 59) }
@@ -86,7 +86,7 @@ const accounts = [
     checkin: { outcome: "claimed", credit: 100, streak: 5, at: at(0, 0, 0) }
   },
   {
-    id: "demo-3", name: "公司账号", enterprise: true, expires: now + 20 * D, errors: {},
+    id: "demo-3", realm: "cn", name: "公司账号", enterprise: true, expires: now + 20 * D, errors: {},
     balance: { balance: 597.21, size: 2000, used: 1402.79, resets: at(2, 0), packages: [{ name: "企业月度额度", balance: 597.21, size: 2000, expires: at(2, 0), resets: true }] },
     usage: usage([210, 260, 190, 240, 305, 120, 77]),
     checkin: { outcome: "inactive" },
@@ -107,7 +107,6 @@ const accounts = [
     ledger: { gained: 30, used: 12, sources: [["每日活跃奖励", 30]], entries: [{ at: at(0, 10, 41), credit: 30, name: "Bonus Pack", left: 30, ends: at(30, 23, 59), source: "每日活跃奖励" }] }
   }
 ];
-
 // Both builds' model lists as their configs read on 2026-11-02 (public
 // catalog data); only the account names are made up.
 // Native reasoning levels as the configs list them: [levels, default, can be off].
@@ -132,6 +131,29 @@ const model = ([id, name, rate, context, desc, extra = {}]) => ({ id, name, desc
 const proOnly = { label: "Pro Only", note: "模型仅面向 Pro 用户开放。", exclusive: true };
 const queued = { label: "订阅优先", note: "资源紧张，旗舰版及高级版会员享优先调度。", exclusive: false };
 accounts.push({ ...structuredClone(accounts[1]), id: "demo-5", name: "测试号" });
+
+const demoGrants = {
+  "demo-1": { days: [30, 90, 100, 40, 185, 130, 100], modules: { checkin: 100 } },
+  "demo-2": { days: [10, 0, 25, 40, 60, 30, 100], modules: { checkin: 100 } },
+  "demo-5": { days: [10, 15, 0, 45, 60, 130, 100], modules: { checkin: 100 } },
+  "intl:demo-4": { days: [0, 25, 0, 30, 20, 0, 30], modules: { active: 30 } }
+};
+const day = calendar(new Date(now), "Asia/Shanghai").day;
+const usageHistory = Object.fromEntries(accounts.map(a => {
+  const grants = demoGrants[a.id];
+  if (grants) a.ledger = { ...(a.ledger || { entries: [] }), earned: { day, total: grants.days.at(-1), modules: grants.modules } };
+  const points = Object.fromEntries(a.usage.days.map((d, i) => [d.date, {
+    ...d, charges: d.count,
+    ...(grants ? { gained: grants.days[i] } : {}),
+    models: a.usage.models.map(m => ({
+      model: m.model,
+      credit: Math.round(d.credit * (a.enterprise ? .45 : 1) * m.credit / a.usage.credit * 100) / 100,
+      count: Math.round(d.count * m.count / a.usage.count)
+    }))
+  }]));
+  return [a.id, { days: points, ...(a.enterprise ? { team: "demo-team" } : {}) }];
+}));
+
 accounts.at(-1).campaigns = [];
 
 for (const a of accounts) {
@@ -213,11 +235,11 @@ const draw = job(["bonus"], 55, `成长抽奖 1/1：${prize}（实物奖，请�
 
 writePage(join(process.argv[2], "data.js"), {
   version, generated: new Date(now).toISOString(), at: now - 4 * 60_000, refreshing: false, enabled: true, intlEnabled: true,
-  schedules: { daily: ["09:00", "21:00"], tasks: ["09:10", "21:10"], night: ["01:00"] },
+  schedules: { daily: ["09:00", "21:00"], tasks: ["09:10", "21:10"], sweep: [], night: ["01:00"] },
   intlSchedules: { daily: ["09:00", "21:00"], web: ["10:30"] },
   intl: { enabled: true, web: true, accounts: 1 },
   settings: { timezone: "Asia/Shanghai", spread: 0, proxy: "", intlWebModel: "auto", intlWeb: true, buddyAuto: false, concurrency: 1, tasksCacheTtl: 20, progressCacheHours: 6 },
-  accounts, models, today: { timezone: "Asia/Shanghai", slots, next: slots.find(s => s.status === "upcoming") || null },
+  accounts, models, usageHistory, today: { timezone: "Asia/Shanghai", slots, next: slots.find(s => s.status === "upcoming") || null },
   prizeReminders: [{ job: draw.id, account: draw.accounts[0], at: draw.logs[0].at, prize }],
   jobs: [
     { id: "demo-running", actions: ["travel", "tasks"], accounts: ["demo-1", "demo-2"], status: "running", created: new Date(now - 25_000).toISOString(), started: new Date(now - 20_000).toISOString(), counts: { succeeded: 1, failed: 0, total: 1 }, queue: [

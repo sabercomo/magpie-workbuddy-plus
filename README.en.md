@@ -51,6 +51,9 @@ The plugin's page in Magpie's light and dark theme; every account and figure is 
     <td width="50%"><img src="docs/images/widgets.png" alt="Widgets view"><br><sub><b>Widgets</b>: one fact per tile, summed across accounts</sub></td>
   </tr>
   <tr>
+    <td colspan="2"><img src="docs/images/usage.png" alt="Usage: today’s spending, trends, and ranks" width="88%"><br><sub><b>Usage</b>: see today’s total, filter by date, scope or account, and click a bar to drill down</sub></td>
+  </tr>
+  <tr>
     <td width="50%"><img src="docs/images/models-cn.png" alt="Models view: WorkBuddy China"><br><sub><b>Models · China</b>: each model's id, native reasoning levels, context and multiplier, with subscriber priority, limited-time free and night discounts marked</sub></td>
     <td width="50%"><img src="docs/images/models-intl.png" alt="Models view: WorkBuddy AI"><br><sub><b>Models · WorkBuddy AI</b>: what a Free account can use first, Pro-only models dimmed below</sub></td>
   </tr>
@@ -71,6 +74,8 @@ Search for this project under Magpie's Plugins → Discover → Unofficial (「�
 
 ```sh
 magpie plugin add github:sabercomo/magpie-workbuddy-plus
+# Or install the stable release from npm; choose one path.
+magpie plugin add npm:magpie-workbuddy-plus
 ```
 
 Then open "WorkBuddy Plus" in Magpie's sidebar (or **http://127.0.0.1:3439**), check the account list and turn on the switches at the right of the 「国内版」 (China) and 「国际版」 (WorkBuddy AI) rows in 「今日定时」 (dark green is running, gray is paused). **Both are paused after a fresh install**; manual runs work either way.
@@ -102,6 +107,8 @@ On Windows and Linux, install with `magpie plugin add` too and let Magpie start 
 On Windows, the built-in Windows PowerShell and WMI launch the background service independently. Reloading Magpie plugins leaves the same-version service listening on its local port.
 
 Windows reserves some port ranges (for Hyper-V, WSL and others), and the default port 3439 may fall inside one or be taken by another program, including Windows' own HTTP service. The service then doesn't start and writes the reason to `%USERPROFILE%\.config\workbuddy-plus\service.log`. List the reserved ranges with `netsh interface ipv4 show excludedportrange protocol=tcp` and pick a port outside them (see Port under Settings and data).
+
+During an upgrade, Plus retries a timed-out status check once. It requests a handoff only after the retry confirms an older service. If both checks time out, the Magpie plugin log reports the unresponsive endpoint and where to find the service log. Plus does not force-stop the listener.
 
 If the local panel times out, check the listener and TCP connectivity in PowerShell. If you changed the port, replace `3439` in both commands.
 
@@ -139,7 +146,7 @@ Keep it running and start the schedules in the panel. Starting it at boot is up 
 <details>
 <summary>Full feature reference</summary>
 
-- Following the official WeChat account and making donations must be done manually. Skill sharing creates a real channel and reports the result without sending a WeChat message. Rewards are claimed only after the service confirms completion.
+- Following the official WeChat account and Channels account, and making donations, must be done manually. Skill sharing creates a real channel and reports the result without sending a WeChat message. Rewards are claimed only after the service confirms completion.
 - Desktop, web and mini-program event formats follow [workbuddy2api-panel](https://github.com/misakano7545/workbuddy2api-panel).
 
 ```mermaid
@@ -174,7 +181,7 @@ flowchart LR
 | Skill sharing | Creates a real share channel and reports using its channel ID. Reuses the same account's channel that day; claims only after the service confirms completion. Turning off automatic sharing skips it in bulk runs; individual runs still work. |
 | Campaigns | Reads progress for events such as Starbucks and Reporter's Day. Runs supported chat, expert, skill and desktop tasks and claims rewards once reached. Invitations are manual; ended campaigns are skipped. |
 | Campaign App chat | Runs one real cloud App chat before claiming and **may spend credits**. Off by default; scheduled and run-all jobs skip it, Tasks shows 「设置已关闭」, and other tasks still run. |
-| Manual tasks | Following the official account and donating are not shown or counted. Rewards are claimed once WorkBuddy confirms completion; following requires 24 hours according to WorkBuddy's progress. |
+| Manual tasks | Follow the official WeChat and Channels accounts or make donations yourself. Growth-task runs and reward sweeps check follow status before loading the task list, as the [official Growth Plan](https://www.workbuddy.cn/events/follow-guide/) does. They claim rewards only after WorkBuddy confirms completion. Both accounts must remain followed for 24 hours. |
 | Claim-only sweep | Accepts pending tasks and claims reached growth or campaign rewards without sending behavior events. Runs separately from growth tasks, or manually via 「补领奖励」 without signing in to each account. |
 
 **China: travel, rewards and check-in**
@@ -212,6 +219,12 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 | Three days of format failures for one task | HTTP 400 from `/v2/report` pauses automatic reporting for that task. A successful manual run clears the pause. |
 | Three consecutive network errors on one route | Timeouts, refused connections or resets (`ECONNRESET`) pause new scheduled runs on that route for 10 minutes. Manual runs are still available and a successful request on the same route clears the pause. The two versions share a pause only when they use the same proxy; direct connections and different proxies are tracked separately. |
 | Wake or restart | Catches up on slots due that day after sleep, retries failures and avoids duplicate runs after a restart. |
+
+### Board spending and Usage
+
+- The board shows credits earned today, personal spending and a seven-day spending trend separately for China and International. The default is Today. Use the date menu to pick Yesterday, Last 7 days or a date, or click a trend bar. The version-order button is available when showing both versions. The account list can sort by spending. Credits earned still show only today's grants and can be filtered by source.
+- The Usage tab defaults to Today. Select All to combine China personal, International personal and deduplicated enterprise team spending with per-scope subtotals (grants still count personal accounts only), or switch to China, International or Enterprise separately. Other date options are 7 days, one month, six months, all available history and a custom interval (up to 366 days). Click a bar to drill into its day or month. Account filters (including enterprise accounts) apply to totals, charts, rankings and recent deductions; the Enterprise view focuses on team spending and each login's own model breakdown and deductions.
+- Totals use Beijing time and come from WorkBuddy billing, including directly billed client usage, rather than Magpie gateway token counts. The latest seven days refresh with the board. Older spending comes from the local daily ledger, with missing dates requested on demand. All History shows the available records and automatically checks gaps in the last six months. Unavailable dates are not counted as zero; old dates retain only daily summaries, and past grants not already recorded are not reconstructed.
 
 ### Board views and account details
 
@@ -260,13 +273,15 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 
 | Where | What you can do |
 | --- | --- |
-| Magpie sidebar | Board, Accounts & health, Tasks, Schedule & Logs and Models. Board shows the account count; Tasks badges due compensation, failed compensation reads and unsupported tasks only. |
-| Navigation and views | The control left of the title switches between horizontal tabs and sidebar and remembers the choice. Wide sidebar is resizable; narrow uses icons. The board's view picker shares a row with the version filter. |
+| Magpie sidebar | Board, Usage, Accounts & health, Tasks, Schedule & Logs and Models. Board shows the account count; Tasks badges due compensation, failed compensation reads and unsupported tasks only. |
+| Navigation and views | The control left of the title switches between horizontal tabs and sidebar and remembers the choice. Wide sidebar is resizable; narrow uses icons. The board's view picker shares a row with the version filter. In Settings → Navigation order, drag tabs or use the arrows; saving applies the same order to both layouts. |
 | Refresh and schedule | Refresh beside the update time. Use the separate Today's Schedule switches for each version; manual runs still work. |
+| Plugin version | The running plugin version appears below the title, before the balance update time. |
 | Run now | Run all, Buddy travel, growth tasks or claim-only from beside the run history. |
 | Add account | Choose a version. Magpie runs `magpie plugin login workbuddy` or `magpie plugin login workbuddy-ai` and opens the browser. Re-signing in replaces the account's old sign-in. |
 | Credentials | Magpie manages sign-in. The plugin does not handle login tokens or import/export account files. |
 | Local panel | http://127.0.0.1:3439, local access only. Select accounts, see the last 100 runs or edit times and proxies. Use sidebar settings when the panel isn't reachable from outside Docker. |
+| GitHub | Open the repository beside the title in the desktop app or local panel. In the Magpie web sidebar, including Docker deployments, copy the repository address and open it in your browser. If clipboard access is blocked, copy the address manually. |
 
 The Settings button opens four groups:
 
@@ -415,7 +430,9 @@ Compensation, blind-box, dynamic-expert and check-in protocol changes still **ne
 | --- | --- |
 | `~/.config/workbuddy-plus/config.json` | Schedule, account, task and network settings |
 | `~/.config/workbuddy-plus/state.json` | Run history, de-duplication and paused tasks |
+| `state-backup-*/state.json` in the same directory | Original file kept when the backend detects corrupt run state; do not overwrite the active state file |
 | `~/.config/workbuddy-plus/service.log` | Service log |
+| `usage-history.json` | Local daily ledger of hashed account identities, credits spent and earned, request counts and per-model totals; no request text or credentials |
 | `page/data.js` in the plugin | Board snapshot for Magpie, updated by the service |
 | `~/Library/LaunchAgents/io.github.sabercomo.magpie-workbuddy-plus.plist` | Optional macOS background launch |
 
@@ -519,7 +536,7 @@ Before importing, stop the old machine's relevant Magpie services and any other 
 
 ## Updating and stopping
 
-**Installed through Magpie:** Run `magpie plugin update`.
+**Installed through Magpie:** Update in Magpie under Extensions → Plugins → Installed. To opt in to automatic updates, use the WorkBuddy Plus switch there (Magpie v0.1.5308 or later). The old Plus switch does not turn on the Magpie switch. For unpinned GitHub installs, Magpie follows the repository's default branch, not just its stable releases. To install only releases, choose a release tag manually. An install fixed to a tag or commit, including a commit installed by the old Plus updater, does not follow the default branch; see Pinned install below to switch. Older Magpie versions and source or image-bundled copies can still be updated manually as before. Reopen the sidebar if it still shows the old version.
 
 **macOS background service:** Update in the source folder and reinstall. Settings and history stay in place.
 
@@ -535,9 +552,78 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 
 | Case | What to do |
 | --- | --- |
-| Pinned install | If `magpie plugin list` shows a suffix such as `#v0.4.0`, remove it with `magpie plugin rm` and add the unpinned address. Set plugin options such as the port again. |
+| Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), remove that installation only if you want to follow the default branch, then run `magpie plugin add github:sabercomo/magpie-workbuddy-plus`. Note any host plugin options such as the port first so you can restore them. Do not delete Plus's settings or run history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.28 changes**
+
+- The board defaults to today's spending and keeps China and International separate. Each group shows today's grants, the selected period's spending and a seven-day trend. Switch group priority or sort the list by spending ([#39](https://github.com/sabercomo/magpie-workbuddy-plus/issues/39)).
+- The new Usage tab filters by scope (All, China, International or Enterprise), date and account. It has a drill-down gain-and-spend chart plus account and model rankings. All includes enterprise spending deduplicated by team; only personal accounts contribute grants, and balances remain separate.
+- Recent data is saved as daily summaries, and earlier spending is read on demand. Missing dates are not zero. Deduction details remain limited to recent requests, with no request text or credentials stored.
+- In Settings → Navigation order, drag tabs, use the arrows or restore the default. The saved order applies to horizontal tabs and the plugin sidebar.
+
+**v0.8.27 changes**
+
+- Fix missed follow rewards in WorkBuddy China. Growth-task runs and reward sweeps now verify WeChat Official Account and Channels follows first, then claim 50 credits and 5 growth energy only after WorkBuddy confirms completion. You still need to follow both accounts yourself for 24 hours.
+
+**v0.8.26 changes**
+
+- Fix a Windows startup failure when an unrelated process reuses the PID recorded in an old service lock. Plus only reclaims the lock when it can confirm that the process started after the lock file was created. Settings and run history are untouched ([#36](https://github.com/sabercomo/magpie-workbuddy-plus/issues/36)).
+- In the model catalog, the base model keeps the shared name even if a variant comes first. Variants get a suffix; model order and credit multipliers are unchanged.
+
+**v0.8.25 changes**
+
+- Both Plus settings panels and the backend no longer have a separate auto-updater. Use Magpie's own switch if you want automatic updates.
+- Recover startup from a corrupt run state file. The original is backed up first. If the run state cannot be recovered, the board comes back while that day's scheduled tasks are paused; they resume the next day under your existing settings. Accounts and settings are unchanged.
+
+**v0.8.24 changes**
+
+- After Magpie renews a China or international account, Plus picks up the new expiry on its next background refresh instead of waiting for the cached board to expire. Magpie still handles renewal.
+
+**v0.8.23 changes**
+
+- This version introduced Plus's separate Auto-update switch. It was removed in v0.8.25 in favor of Magpie's switch.
+
+**v0.8.22 changes**
+
+- The Magpie sidebar now checks the local snapshot once a second for a brief window if the first board data is not ready. It returns to the 15-second interval after data arrives, without reloading the sidebar or sending extra requests to WorkBuddy.
+
+**v0.8.21 changes**
+
+- If Linux or Docker reports a legacy service lock, stop every backend sharing that data directory before running the offline recovery command below. It backs up only the old `.service-lock` without removing state, settings or `.service-lease`. It refuses to run while a current backend holds the kernel lease. Older backends did not hold that lease, so Plus cannot automatically verify their exit across containers.
+
+```sh
+# Run from the updated plugin directory in Linux with access to the same volume. Use the actual data directory.
+WORKBUDDY_PLUS_DIR=/config/home/.config/workbuddy-plus bun cli.mjs recover-legacy-lock --confirm-all-stopped
+```
+
+Start the updated backend after recovery succeeds. Without Bun or flock, you can still move the old `.service-lock` out of the data directory from the Docker host after confirming all backends are stopped. Do not delete it.
+
+**v0.8.20 changes**
+
+- When the plugin cannot reach the service, the sidebar now states the reason and what to do next: no response, a startup failure or a port in use, plus the service log location. On Windows a connection timeout points to the firewall. These were previously written only to the Magpie log.
+- Run now, Add account and Settings are dimmed and cannot be used while the service is unreachable. They come back by themselves when it answers again. A board updated within the last 25 minutes is not replaced.
+
+**v0.8.19 changes**
+
+- If the first status check times out during an upgrade, Plus retries it once and requests a handoff if the listener responds with an older version. Persistent timeouts report the port and service log path in the Magpie plugin log; no process is force-stopped.
+
+**v0.8.18 changes**
+
+- Upgrades skip empty entries in saved schedule slots so they no longer prevent startup. Other schedule results, run history and settings are preserved.
+- The Run now and Add account menus stay within the sidebar and local panel when the header wraps or the panel narrows.
+
+**v0.8.17 changes**
+
+- The GitHub button in the Magpie web sidebar, including Docker deployments, copies the repository address. If clipboard access is unavailable, the address is shown for manual copying. The desktop app and local panel still open the repository directly.
+- The running plugin version appears below the title, before the balance update time.
+- Pending Events and Model Quota match the dashboard's rounded lists and can be expanded or collapsed by clicking the entire row. The Accounts & Health table uses the same rounded corners.
+
+**v0.8.16 changes**
+
+- On Linux with `flock`, a new Docker container can take over the same data volume after a crash. Two services still cannot use the same data directory at once.
+- If an older version already left a `.service-lock`, first make sure every older service sharing the data directory has stopped. Move `.service-lock` out of that directory, then start the new version. Keep the configuration and state files. Environments without `flock` still use the previous locking method.
 
 **v0.8.15 changes**
 

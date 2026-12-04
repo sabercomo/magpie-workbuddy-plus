@@ -1,0 +1,316 @@
+<div id="wb-handoff-preview" aria-label="WorkBuddy Plus 一次性交接样稿">
+  <div class="preview-bar">
+    <span>交互样稿 · 模拟账号</span>
+    <label class="switch-label">
+      <input id="wbh-capability" type="checkbox" role="switch">
+      模拟宿主支持交接
+    </label>
+  </div>
+  <div class="viz-dotted-background stage">
+    <section class="settings" aria-labelledby="wbh-title">
+      <header>
+        <p class="sub">WorkBuddy Plus / 设置</p>
+        <h2 id="wbh-title">账号同步</h2>
+      </header>
+
+      <div class="normal row">
+        <div>
+          <h3>普通同步</h3>
+          <p class="sub">按原方式同步，不传续期凭据。</p>
+        </div>
+        <span class="chip" id="wbh-host">主机：家里电脑</span>
+      </div>
+
+      <section class="handoff" aria-labelledby="wbh-flow-title">
+        <div class="row">
+          <div>
+            <h3 id="wbh-flow-title">一次性交接</h3>
+            <p class="sub">换主机时，批量交接所选账号的登录。</p>
+          </div>
+          <span class="chip" id="wbh-mode">关闭</span>
+        </div>
+
+        <div id="wbh-idle" class="body">
+          <p class="sub" id="wbh-availability">当前宿主不能确认旧机已停止续期，暂不可交接。</p>
+          <button type="button" class="primary" id="wbh-open" disabled>发起交接</button>
+        </div>
+
+        <div id="wbh-flow" class="body" hidden>
+          <div class="direction" aria-label="家里电脑交接给服务器">
+            <span><small>旧主机</small>家里电脑</span><span class="arrow" aria-hidden="true">→</span><span><small>新主机</small>服务器</span>
+          </div>
+          <ol class="steps" aria-label="交接进度">
+            <li aria-current="step"><b aria-hidden="true">1</b> 选账号</li>
+            <li><b aria-hidden="true">2</b> 等旧机停稳</li>
+            <li><b aria-hidden="true">3</b> 新机接管</li>
+          </ol>
+
+          <div id="wbh-choose" class="body">
+            <div class="row">
+              <span id="wbh-count" role="status">已选 0 / 12 个 OAuth 账号</span>
+              <button type="button" id="wbh-all">全选 12 个</button>
+            </div>
+            <details id="wbh-details">
+              <summary class="cursor-interaction">查看账号</summary>
+              <div class="account-list" id="wbh-accounts"></div>
+            </details>
+            <p class="sub">另有 1 个账号已在服务器登录，保留原登录。</p>
+            <div class="actions">
+              <button type="button" id="wbh-cancel">取消</button>
+              <button type="button" class="primary" id="wbh-prepare" disabled>准备交接</button>
+            </div>
+          </div>
+
+          <div id="wbh-status" class="body" hidden>
+            <div class="receipt" id="wbh-receipt" role="status">
+              <strong id="wbh-state"></strong>
+              <p class="sub" id="wbh-message"></p>
+            </div>
+            <div class="actions" id="wbh-take-actions">
+              <button type="button" class="primary" id="wbh-take" disabled>确认接管</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </section>
+  </div>
+  <div class="preview-bar sim-bar" id="wbh-simulator" hidden>
+    <span>样稿演练</span>
+    <div class="actions">
+      <button type="button" id="wbh-offline">模拟旧机断线</button>
+      <button type="button" id="wbh-advance">模拟续期结束</button>
+    </div>
+  </div>
+</div>
+
+<style>
+  #wb-handoff-preview {
+    color-scheme: light dark;
+    --surface: light-dark(#fff, #242428);
+    --text: light-dark(#1d1d23, #eeedf2);
+    --muted: light-dark(#5d5e68, #b7b7c1);
+    --line: light-dark(#dddde4, #494951);
+    --wash: light-dark(#f4f4f7, #303035);
+    --ink: light-dark(#4640c5, #bcb8ff);
+    --accent: light-dark(#4c43d4, #bcb8ff);
+    --on-accent: light-dark(#fff, #201b54);
+    --active-subtle: light-dark(#efedff, #363157);
+    --warn: light-dark(#813d12, #ffc59b);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif;
+  }
+  #wb-handoff-preview *, #wb-handoff-preview *::before { box-sizing: border-box; }
+  #wb-handoff-preview [hidden] { display: none !important; }
+  #wb-handoff-preview h2, #wb-handoff-preview h3, #wb-handoff-preview p { margin: 0; }
+  #wb-handoff-preview h2 { font-size: 19px; font-weight: 650; }
+  #wb-handoff-preview h3, #wb-handoff-preview strong { font-size: 14px; font-weight: 650; }
+  #wb-handoff-preview .sub { color: var(--muted); font-size: 12px; }
+  #wb-handoff-preview header .sub { margin-bottom: 3px; }
+  #wb-handoff-preview .preview-bar, #wb-handoff-preview .row, #wb-handoff-preview .actions {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px;
+  }
+  #wb-handoff-preview .preview-bar { color: var(--muted); padding: 0 4px 8px; font-size: 12px; }
+  #wb-handoff-preview .sim-bar { padding: 8px 4px 0; }
+  #wb-handoff-preview .stage { padding: 14px; }
+  #wb-handoff-preview .settings {
+    width: min(100%, 540px); margin: auto; padding: 17px 19px;
+    border: 1px solid var(--line); border-radius: 13px; background: var(--surface);
+  }
+  #wb-handoff-preview .normal {
+    margin-top: 13px; padding: 10px 0; border-block: 1px solid var(--line);
+  }
+  #wb-handoff-preview .handoff { padding-top: 12px; }
+  #wb-handoff-preview .chip {
+    border-radius: 5px; background: var(--wash); padding: 2px 7px;
+    color: var(--muted); white-space: nowrap; font-size: 12px;
+  }
+  #wb-handoff-preview .body { display: grid; gap: 9px; margin-top: 9px; }
+  #wb-handoff-preview #wbh-idle { justify-items: start; }
+  #wb-handoff-preview .actions { justify-content: flex-end; gap: 8px; }
+  #wb-handoff-preview button {
+    appearance: none; font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap;
+    color: var(--text); padding: 5px 10px; min-height: 30px;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--surface);
+  }
+  #wb-handoff-preview button.primary {
+    border-color: var(--accent); background: var(--accent); color: var(--on-accent);
+  }
+  #wb-handoff-preview button:hover:not(:disabled):not(.primary) { background: var(--wash); }
+  #wb-handoff-preview button:disabled { color: var(--muted); background: var(--wash); border-color: var(--line); }
+  #wb-handoff-preview .switch-label, #wb-handoff-preview .account {
+    display: flex; align-items: center; gap: 7px; min-height: 28px;
+  }
+  #wb-handoff-preview input { accent-color: var(--accent); margin: 0; }
+  #wb-handoff-preview .switch-label input { width: 15px; height: 15px; }
+  #wb-handoff-preview .direction {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center; gap: 10px; background: var(--wash); border-radius: 8px; padding: 8px 10px;
+  }
+  #wb-handoff-preview .direction span { font-weight: 600; }
+  #wb-handoff-preview .direction small { display: block; color: var(--muted); font-size: 11px; font-weight: 400; }
+  #wb-handoff-preview .direction .arrow { color: var(--muted); }
+  #wb-handoff-preview .steps {
+    display: grid; grid-template-columns: repeat(3, max-content); gap: clamp(7px, 2vw, 18px);
+    margin: 0; padding: 0; color: var(--muted); list-style: none; font-size: 12px;
+  }
+  #wb-handoff-preview .steps li { white-space: nowrap; }
+  #wb-handoff-preview .steps b {
+    display: inline-grid; place-items: center; width: 17px; height: 17px;
+    background: var(--wash); border-radius: 50%; font-size: 11px; font-weight: 500;
+  }
+  #wb-handoff-preview .steps [aria-current] { color: var(--ink); font-weight: 650; }
+  #wb-handoff-preview .steps [aria-current] b { background: var(--active-subtle); }
+  #wb-handoff-preview .receipt {
+    display: grid; gap: 3px; padding: 9px 10px; border-radius: 7px; background: var(--wash);
+  }
+  #wb-handoff-preview .receipt[data-offline] strong { color: var(--warn); }
+  #wb-handoff-preview details { border-block: 1px solid var(--line); }
+  #wb-handoff-preview summary { padding: 7px 0; font-size: 12px; }
+  #wb-handoff-preview .account-list {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 2px 10px;
+    padding-bottom: 5px; font-size: 12px;
+  }
+  #wb-handoff-preview .account:has(:disabled) { color: var(--muted); }
+  @media (max-width: 400px) {
+    #wb-handoff-preview .stage { padding: 8px; }
+    #wb-handoff-preview .settings { padding: 12px; }
+    #wb-handoff-preview .steps { column-gap: 8px; }
+  }
+  @media (pointer: coarse) {
+    #wb-handoff-preview button, #wb-handoff-preview .switch-label, #wb-handoff-preview .account {
+      min-width: 44px; min-height: 44px;
+    }
+    #wb-handoff-preview summary { min-height: 44px; padding-block: 12px; }
+  }
+</style>
+
+<script>
+  (() => {
+    const root = document.getElementById("wb-handoff-preview");
+    const el = (id) => root.querySelector("#wbh-" + id);
+    const steps = [...root.querySelectorAll(".steps li")];
+    const checks = [];
+    const total = 12;
+    for (let i = 1; i <= total + 1; i++) {
+      const label = document.createElement("label");
+      label.className = "account";
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      const own = i > total;
+      check.disabled = own;
+      label.append(check, own ? "示例 13 · 保留本机登录" : "示例 " + String(i).padStart(2, "0"));
+      el("accounts").append(label);
+      if (!own) {
+        checks.push(check);
+        check.addEventListener("change", updateSelection);
+      }
+    }
+
+    let phase = "idle";
+    let selected = 0;
+    const update = {
+      waiting: (n) => ["等待旧机续期结束", "已停止所选 " + n + " 个账号的新续期，等待 " + Math.min(n, 2) + " 个进行中的请求结束并保存结果。"],
+      offline: () => ["旧机断线，暂不能接管", "没收到旧机的最终确认。即使旧租约到期，新机也不会续期。"],
+      lease: () => ["旧机已停止续期", "续期结果已保存。等服务器取得主机租约后再接管。"],
+      ready: (n) => ["服务器可以接管", "已取得主机租约。确认后，仅由服务器继续这 " + n + " 个账号的续期。"],
+      checking: () => ["服务器正在验证续期", "等待新机确认。旧机继续暂停这些账号的续期。"],
+      done: (n) => [n + " 个账号已免重登接管", "服务器已验证续期。已在服务器登录的 1 个账号未被覆盖。"],
+    };
+
+    function updateSelection() {
+      const n = checks.filter((check) => check.checked).length;
+      el("count").textContent = "已选 " + n + " / " + total + " 个 OAuth 账号";
+      el("all").textContent = n === total ? "取消全选" : "全选 " + total + " 个";
+      el("prepare").disabled = n === 0;
+      return n;
+    }
+    function resetSelection() {
+      checks.forEach((check) => { check.checked = false; });
+      el("details").open = false;
+      selected = 0;
+      updateSelection();
+    }
+    function render() {
+      const supported = el("capability").checked;
+      const active = phase !== "idle";
+      const choose = phase === "choose";
+      const done = phase === "done";
+      el("host").textContent = done ? "主机：服务器"
+        : ["lease", "ready", "checking"].includes(phase) ? "主机：切换中" : "主机：家里电脑";
+      el("mode").textContent = !active || done ? "关闭" : "本次已开启";
+      el("idle").hidden = active;
+      el("open").disabled = !supported;
+      el("availability").textContent = supported ? "只在这一次交接中转移所选账号的续期权。" : "当前宿主不能确认旧机已停止续期，暂不可交接。";
+      el("flow").hidden = !active;
+      el("choose").hidden = !choose;
+      el("status").hidden = !active || choose;
+      el("take").disabled = phase !== "ready";
+      el("take-actions").hidden = done || phase === "checking";
+      const step = choose ? 0 : phase === "waiting" || phase === "offline" ? 1 : 2;
+      steps.forEach((item, index) => {
+        if (active && !done && step === index) item.setAttribute("aria-current", "step");
+        else item.removeAttribute("aria-current");
+      });
+      const [state, message] = update[phase]?.(selected) || ["", ""];
+      el("state").textContent = state;
+      el("message").textContent = message;
+      el("receipt").toggleAttribute("data-offline", phase === "offline");
+      el("simulator").hidden = !["waiting", "offline", "lease", "checking"].includes(phase);
+      el("offline").hidden = phase !== "waiting";
+      el("advance").textContent = phase === "offline" ? "模拟旧机恢复" : phase === "lease" ? "模拟取得租约"
+        : phase === "checking" ? "模拟新机验证通过" : "模拟续期结束";
+    }
+    el("capability").addEventListener("change", () => {
+      phase = "idle";
+      resetSelection();
+      render();
+    });
+    el("open").addEventListener("click", () => {
+      if (phase !== "idle" || !el("capability").checked) return;
+      phase = "choose";
+      render();
+      el("all").focus();
+    });
+    el("all").addEventListener("click", () => {
+      const checked = !checks.every((check) => check.checked);
+      checks.forEach((check) => { check.checked = checked; });
+      updateSelection();
+    });
+    el("cancel").addEventListener("click", () => {
+      phase = "idle";
+      resetSelection();
+      render();
+      el("open").focus();
+    });
+    el("prepare").addEventListener("click", () => {
+      if (phase !== "choose" || !(selected = updateSelection())) return;
+      phase = "waiting";
+      render();
+      el("advance").focus();
+    });
+    el("offline").addEventListener("click", () => {
+      if (phase !== "waiting") return;
+      phase = "offline";
+      render();
+      el("advance").focus();
+    });
+    el("advance").addEventListener("click", () => {
+      if (phase === "offline") phase = "waiting";
+      else if (phase === "waiting") phase = "lease";
+      else if (phase === "lease") phase = "ready";
+      else if (phase === "checking") phase = "done";
+      else return;
+      render();
+      if (phase === "ready") el("take").focus();
+      if (phase === "done") el("capability").focus();
+    });
+    el("take").addEventListener("click", () => {
+      if (phase !== "ready") return;
+      phase = "checking";
+      render();
+      el("advance").focus();
+    });
+    resetSelection();
+    render();
+  })();
+</script>

@@ -1,0 +1,62 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.repository == 'sabercomo/magpie-workbuddy-plus' && !github.event.release.prerelease && !github.event.release.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify release tag and package version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          jq -e --arg tag "$RELEASE_TAG" '
+            .name == "magpie-workbuddy-plus" and
+            (.version | test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")) and
+            ("v" + .version) == $tag
+          ' package.json
+          test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
+      - name: Run full offline Docker suite
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp --user node \
+            -e npm_config_cache=/tmp/npm --mount "type=bind,source=$PWD,target=/app,readonly" \
+            --workdir /app node:22-bookworm-slim npm test
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Pack and publish the release commit
+        shell: bash
+        run: |
+          source_dir=$(mktemp -d "$RUNNER_TEMP/wbplus.XXXXXX")
+          git archive HEAD | tar -x -C "$source_dir"
+          cd "$source_dir"
+          tarball=$(npm pack --ignore-scripts --json | jq -er '.[0].filename')
+          npm publish "./$tarball" --access public --tag latest --ignore-scripts

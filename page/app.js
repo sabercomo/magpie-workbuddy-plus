@@ -2,7 +2,7 @@
 // background service rewrites, and asks for work by saving a request into
 // the plugin's options (see index.mjs).
 const $ = id => document.getElementById(id);
-const names = { "open-github": "打开 GitHub", all: "执行所有任务", "pause-tasks": "暂停任务", "resume-tasks": "恢复任务", activity: "连登活跃", tasks: "成长任务", sweep: "补领奖励", task: "执行单任务", travel: "猫猫旅行", buddy: "开盲盒", compensation: "领取补偿", bonus: "连登福利", night: "夜猫子", inspect: "查询状态", web: "国际版网页会话", refresh: "刷新余额", login: "添加国内版账号", "login-intl": "添加国际版账号", pause: "暂停国内版定时", resume: "开启国内版定时", "intl-on": "开启国际版定时", "intl-off": "暂停国际版定时", retry: "重试失败任务", cancel: "停止执行", config: "保存设置" };
+const names = { "usage-history": "历史用量", "open-github": "打开 GitHub", all: "执行所有任务", "pause-tasks": "暂停任务", "resume-tasks": "恢复任务", activity: "连登活跃", tasks: "成长任务", sweep: "补领奖励", task: "执行单任务", travel: "猫猫旅行", buddy: "开盲盒", compensation: "领取补偿", bonus: "连登福利", night: "夜猫子", inspect: "查询状态", web: "国际版网页会话", refresh: "刷新余额", login: "添加国内版账号", "login-intl": "添加国际版账号", pause: "暂停国内版定时", resume: "开启国内版定时", "intl-on": "开启国际版定时", "intl-off": "暂停国际版定时", retry: "重试失败任务", cancel: "停止执行", config: "保存设置" };
 let pending = null; // Non-task settings and maintenance requests.
 let requestStatus, requestCheck, snapshotFailed = false, controlsLocked = false;
 function receiptFor(id) {
@@ -54,12 +54,33 @@ function renderRequest() {
 }
 
 let syncPending, syncEdited = false, syncChoicesKey, syncClearing = false;
-const build = globalThis.WBPLUS?.build;
+let build = globalThis.WBPLUS?.build;
 const upgradeHint = "后台是旧版本，请重启电脑后重试。独立安装请重新运行新版安装脚本。";
 const saveButton = $("save-settings");
 let blocked = "", saving = false;
 
 function note(text, bad) { $("note").textContent = text; $("note").className = bad ? "note bad" : "note"; $("note").hidden = !text; }
+function showGithubAddress() {
+  $("github-fallback").hidden = false;
+  const address = $("github-address");
+  address.focus();
+  address.select();
+}
+
+async function openGithub() {
+  $("github-fallback").hidden = true;
+  // Browser-hosted pages cannot open new tabs from Magpie's sandbox.
+  // Windows WebView uses the reserved wails.localhost host instead.
+  if (!/^https?:$/.test(location.protocol) || location.hostname === "wails.localhost") {
+    try { await ask("open-github"); }
+    catch { note(""); showGithubAddress(); }
+    return;
+  }
+  try {
+    await globalThis.navigator.clipboard.writeText($("github-address").value);
+    note("GitHub 地址已复制，请在浏览器中打开。");
+  } catch { note(""); showGithubAddress(); }
+}
 const saveHint = "保存后由 Magpie 重载插件交给后台服务。";
 function saveNote(text, bad) {
   const status = $("save-status");
@@ -85,10 +106,9 @@ function updateSchedPill(view) {
   pill.textContent = !anyOn ? "定时已暂停" : next ? `定时运行中 · 下次 ${next.runAt || next.at}` : "定时运行中 · 今日已完成";
 }
 
-function paintView(view, canSave) {
-  const offline = !view || Date.now() - Date.parse(view.generated) > 25 * 60_000;
-  $("state").textContent = !view ? "后台服务还没有写出数据：Magpie 加载本插件时会启动它。一直这样的话，看 ~/.config/workbuddy-plus/service.log；Windows 上常见原因是端口被系统保留，见 README 的「端口」一节。"
-    : view.handoff === "old" ? "后台尚未完成升级" : `${view.refreshing ? "正在刷新…" : `余额更新于 ${WBBoard.when(view.at)}`}${offline ? " · 后台服务可能未运行" : ""}`;
+function paintView(view, status, canSave) {
+  WBBoard.showVersion($("plugin-version"), view?.version);
+  $("state").textContent = status.state;
   updateSchedPill(view);
   for (const node of document.querySelectorAll(".intl-only")) node.hidden = !view?.intl?.accounts;
   $("cn-state").textContent = view ? `· 定时${view.enabled ? "已开启" : "已暂停"}` : "";
@@ -101,6 +121,7 @@ function paintView(view, canSave) {
     onQueue: accounts => ask("tasks", { accounts }),
     onRunAction: (action, accounts) => ask(action, accounts ? { accounts } : {}),
     onRefresh: () => ask("refresh"),
+    onUsageHistory: range => ask("usage-history", range),
     onPauseAccount: (account, paused) => ask(paused ? "pause-tasks" : "resume-tasks", { accounts: [account] }),
     onPauseAccounts: (accounts, paused) => ask(paused ? "pause-tasks" : "resume-tasks", { accounts }),
     onConfig: config => ask("config", { config }).then(() => "已提交，等待后台保存"),
@@ -119,24 +140,33 @@ function paintView(view, canSave) {
   const done = pending && receiptFor(pending);
   if (done) {
     pending = null;
-    if (done.ok && done.action === "open-github") note("");
+    if (done.action === "open-github") {
+      note("");
+      if (!done.ok) showGithubAddress();
+    }
     else note(done.ok ? `${names[done.action] || done.action}：已交给后台服务` : `${names[done.action] || done.action}：${done.error}`, !done.ok);
   }
 }
 
 function paint() {
-  const view = globalThis.WBPLUS, previous = blocked;
+  const view = globalThis.WBPLUS, previous = blocked, status = WBBoard.serviceStatus(view);
   requests.receive();
-  blocked = !view ? "还没有读到后台设置，请稍等再试"
-    : !view.version || view.handoff === "old" || !view.settings || !WBBoard.hasScheduleFields(view.schedules, view.intlSchedules) ? upgradeHint : "";
-  try { paintView(view, !blocked); }
+  blocked = status.blocked
+    ?? (!view.version || view.handoff === "old" || !view.settings || !WBBoard.hasScheduleFields(view.schedules, view.intlSchedules) ? upgradeHint : "");
+  try { paintView(view, status, !blocked); }
   catch (error) {
     console.error("[workbuddy-plus]", error);
     blocked ||= "无法显示后台数据，请刷新后重试。";
   }
   saveButton.disabled = saving || !!blocked || !!syncPending;
+  // Only with no service to act on. A summary cannot be disabled, so each menu is made inert as a whole.
+  for (const control of document.querySelectorAll(".header-actions details, .header-actions button")) control.inert = status.hold === true;
   if (blocked) {
-    if (view) note(blocked, true);
+    // The reason the plugin wrote is shown as it is; it already says what to do next.
+    // With no snapshot yet nothing is known, so no warning is raised: the service may just be starting.
+    if (status.notice) note(status.notice, status.hint === false);
+    else if (view) note(blocked, true);
+    else if (previous) note("");
     saveNote(blocked === upgradeHint ? "后台升级后才能保存设置。" : blocked, true);
   } else if (previous) {
     if ($("note").textContent === previous) note("");
@@ -406,6 +436,7 @@ if (syncSection) {
 
 const kinds = ["daily", "tasks", "sweep", "night"], intlKinds = ["daily", "web"];
 let edited = false, initialSettings;
+const navEditor = WBBoard.navigationOrderEditor?.($("nav-order-settings"), () => { edited = true; });
 function fillTimes(view, form, readOnly) {
   const fillTime = (name, times) => {
     const input = form.elements[name];
@@ -419,6 +450,7 @@ function fill(view) {
   const form = $("settings-form");
   if (!view?.settings || edited) return;
   fillTimes(view, form, false);
+  navEditor?.load(view.settings.navOrder);
   const pick = form.elements["intl-model"], wanted = view.settings.intlWebModel || "auto", host = $("intl-model-pick");
   if (!host.firstChild?.open) {
     pick.value = wanted;
@@ -471,6 +503,7 @@ function readSettings(form) {
   return {
     schedules: Object.fromEntries(kinds.map(k => [k, scheduleTimes(fields[k].value)])),
     intlSchedules: Object.fromEntries(intlKinds.map(k => [k, scheduleTimes(fields[`intl-${k}`].value)])),
+    ...(navEditor ? { navOrder: navEditor.value() } : {}),
     intlWebModel: fields["intl-model"].value || "auto", intlWeb: fields["intl-web-on"].checked,
     campaignApp: fields["campaign-app"].checked, skillShare: fields["skill-share"].checked, buddyAuto: fields["buddy-auto"].checked,
     spread: Number(fields.spread.value || 0), timezone: fields.timezone.value.trim(), proxy: fields.proxy.value.trim(),
@@ -517,7 +550,7 @@ saveButton.onclick = async () => {
   finally { setTimeout(() => { saving = false; saveButton.disabled = !!blocked || !!syncPending; }, 3000); }
 };
 
-function reload(allowUpgrade = true, check) {
+function reload(allowUpgrade = true, check, complete) {
   const upgrade = allowUpgrade && requests.canUpgrade();
   const before = globalThis.WBPLUS;
   const script = document.createElement("script");
@@ -528,6 +561,7 @@ function reload(allowUpgrade = true, check) {
     script.remove();
     snapshotFailed = failed;
     if (check && requestCheck === check) check.result = failed ? "failed" : "checked";
+    complete?.();
   }
   script.onerror = () => {
     if (!script.isConnected) return;
@@ -538,15 +572,18 @@ function reload(allowUpgrade = true, check) {
     if (!script.isConnected) return;
     if (globalThis.WBPLUS === before) return script.onerror();
     finish(false);
-    if (upgrade && requests.canUpgrade() && globalThis.WBPLUS?.build && globalThis.WBPLUS.build !== build) return location.reload();
+    const nextBuild = globalThis.WBPLUS?.build;
+    if (build && nextBuild && nextBuild !== build && upgrade && requests.canUpgrade()) return location.reload();
+    build ||= nextBuild;
     paint();
     renderRequest();
   };
   document.head.append(script);
-  if (check) timeout = setTimeout(script.onerror, 5_000);
+  if (check || complete) timeout = setTimeout(script.onerror, 5_000);
 }
 
 const menus = [...document.querySelectorAll("details.run-menu")];
+WBBoard.keepHeaderMenusInBounds(menus);
 document.addEventListener("click", event => { for (const m of menus) if (!m.contains(event.target)) m.open = false; });
 document.addEventListener("keydown", event => { if (event.key !== "Escape") return; if (!$("settings").hidden && !menus.some(m => m.open) && !document.querySelector(".wb-pick[open]")) return settings(false); for (const m of menus) if (m.open) { m.open = false; m.querySelector("summary").focus(); } });
 
@@ -554,7 +591,10 @@ for (const button of document.querySelectorAll("[data-action]")) button.onclick 
   const action = button.dataset.action;
   for (const m of menus) m.open = false;
   button.disabled = true;
-  try { await ask(action); } catch (e) { note(`提交失败：${e.message}`, true); }
+  try {
+    if (action === "open-github") await openGithub();
+    else await ask(action);
+  } catch (e) { note(`提交失败：${e.message}`, true); }
   finally { button.disabled = requests.locked(); }
 };
 
@@ -570,4 +610,12 @@ $("request-records").onclick = () => {
 
 paint();
 requests.restore();
-setInterval(reload, 15_000);
+// The first snapshot may not exist yet, or may not include account data.
+// Check this local file sooner during startup; never ask the backend to refresh.
+const firstPaintDeadline = Date.now() + 20_000;
+function scheduleSnapshotPoll() {
+  const view = globalThis.WBPLUS;
+  const delay = !view?.at && !view?.fault && Date.now() < firstPaintDeadline ? 1_000 : 15_000;
+  setTimeout(() => reload(true, undefined, scheduleSnapshotPoll), delay);
+}
+scheduleSnapshotPoll();

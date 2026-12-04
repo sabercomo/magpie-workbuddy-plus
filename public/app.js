@@ -6,6 +6,7 @@ const saveButton = $("config-form").querySelector('button[type="submit"]');
 saveButton.disabled = true;
 
 let current, initialSettings, modelField = null, compatibility = "";
+const navEditor = WBBoard.navigationOrderEditor?.($("nav-order-settings"));
 const selected = new Set();
 function element(tag, text, className) { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; }
 async function api(path, body) {
@@ -60,6 +61,7 @@ function toggleSettings(open) {
   document.body?.classList?.toggle("in-settings", open);
   const panel = $("settings");
   if (panel) panel.hidden = !open;
+  if (navEditor && initialSettings) initialSettings.navOrder = navEditor.load(current?.config?.navOrder);
   (open ? $("close-settings") : $("open-settings"))?.focus?.();
 }
 
@@ -119,9 +121,11 @@ async function refresh() {
     $("config-form").elements.intlWeb.checked = config.intlWeb !== false;
     $("config-form").elements.campaignApp.checked = config.campaignApp === true;
     $("config-form").elements.skillShare.checked = config.skillShare !== false;
+    navEditor?.load(config.navOrder);
     initialSettings = readSettings($("config-form"));
     saveButton.disabled = false;
   }
+  if (!blocked && navEditor && initialSettings && !navEditor.changed()) initialSettings.navOrder = navEditor.load(config.navOrder);
   if (modelField && (current.intlModels || []).length !== modelField.count && !modelField.host.lastChild.open) {
     modelField.count = (current.intlModels || []).length; modelField.host.lastChild.remove();
     modelField.host.append(WBBoard.picker(modelField.pick, WBBoard.modelChoices(current.intlModels, modelField.pick.value)));
@@ -130,6 +134,7 @@ async function refresh() {
 
 async function board(view) {
   view = view || await api("/api/board");
+  WBBoard.showVersion($("plugin-version"), view.version);
   const jobs = view.jobs || [], currentIds = new Set(jobs.map(job => job.id));
   view = { ...view, jobs: [...jobs, ...(current?.jobs || []).filter(job => !currentIds.has(job.id))] };
   updateSchedPill(view);
@@ -139,6 +144,7 @@ async function board(view) {
     onQueue: accounts => api("/api/run", { actions: ["tasks"], accounts }).then(() => refresh()).catch(e => { failure(e); throw e; }),
     onRunAction: (action, accounts) => action === "refresh" ? api("/api/board", { accounts: accounts || [...selected] }).then(() => refresh()) : api("/api/run", { action, accounts: accounts || [...selected] }).then(() => refresh()).catch(e => { failure(e); throw e; }),
     onRefresh: () => api("/api/board", {}).then(() => board()),
+    onUsageHistory: range => api("/api/usage-history", range).then(() => board()),
     onPauseAccount: (account, paused) => {
       const list = current?.config?.pausedAccounts || [];
       const config = { pausedAccounts: paused ? [...list, account] : list.filter(id => id !== account) };
@@ -153,7 +159,7 @@ async function board(view) {
     onCancel: id => api("/api/cancel", { id }).then(refresh),
     onOpenSettings: () => toggleSettings(true)
   });
-  $("board-state").textContent = view.refreshing ? "正在读取…" : view.at ? `更新于 ${new Date(view.at).toLocaleTimeString()}` : "";
+  $("board-state").textContent = view.refreshing ? "正在读取…" : view.at ? `余额更新于 ${WBBoard.when(view.at)}` : "";
 }
 
 $("board-refresh").onclick = () => api("/api/board", {}).then(board).catch(failure);
@@ -164,6 +170,7 @@ if ($("sched-pill")) $("sched-pill").onclick = () => { toggleSettings(false); WB
 for (const item of document.querySelectorAll("[data-login]")) item.onclick = () => { $("add-menu").open = false; api("/api/login", { realm: item.dataset.login }).then(() => board()).catch(failure); };
 
 const menus = [...document.querySelectorAll("details.run-menu")];
+WBBoard.keepHeaderMenusInBounds(menus);
 document.addEventListener("click", event => {
   for (const m of menus) if (!m.contains(event.target)) m.open = false;
   if ($("add-menu") && !$("add-menu").contains(event.target)) $("add-menu").open = false;
@@ -188,6 +195,7 @@ function readSettings(form) {
   return {
     schedules: Object.fromEntries(Object.keys(scheduleNames).map(key => [key, scheduleTimes(fields[`schedule-${key}`].value)])),
     intlSchedules: Object.fromEntries(Object.keys(intlNames).map(key => [key, scheduleTimes(fields[`intl-${key}`].value)])),
+    ...(navEditor ? { navOrder: navEditor.value() } : {}),
     intlWebModel: fields["intl-model"].value || "auto", timezone: fields.timezone.value.trim(), proxy: fields.proxy.value.trim(),
     ...(fields.intlProxy ? { intlProxy: fields.intlProxy.value.trim() } : {}),
     spread: Number(fields.spread.value || 0), intlWeb: fields.intlWeb.checked, campaignApp: fields.campaignApp.checked, skillShare: fields.skillShare.checked
@@ -203,9 +211,12 @@ $("config-form").onsubmit = async event => {
     const config = readSettings(form), { intlProxy } = config;
     if (intlProxy && intlProxy !== "direct" && !/^https?:\/\//.test(intlProxy)) { saveStatus("国际版代理需要 http:// 或 https:// 地址，或留空 / direct", true); return; }
     saveStatus("正在保存…");
-    await save(WBBoard.settingsChanges(initialSettings, config));
+    const changes = WBBoard.settingsChanges(initialSettings, config);
+    await save(changes);
     if (!compatibility) {
       initialSettings = config;
+      if (navEditor) initialSettings.navOrder = navEditor.load(current?.config?.navOrder);
+      if (changes.navOrder) await board();
       saveStatus("已保存");
     }
   } catch (e) { saveStatus(`保存失败：${e.message}`, true); }

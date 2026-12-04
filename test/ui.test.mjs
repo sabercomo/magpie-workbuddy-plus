@@ -23,6 +23,89 @@ test("GitHub is a top-level action beside both titles", () => {
   assert.match(anchor, /href="https:\/\/github\.com\/sabercomo\/magpie-workbuddy-plus"(?=\s|$)/);
   assert.match(anchor, /target="_blank" rel="noopener noreferrer"/);
   assert.match(magpie.match(titleAction)?.[1] || "", /^button\b[^>]*data-action="open-github"/);
+  assert.match(magpie, /id="github-address"[^>]*readonly value="https:\/\/github\.com\/sabercomo\/magpie-workbuddy-plus"/);
+});
+
+test("both headers place the plugin version before the balance status", () => {
+  for (const [file, status] of [["../page/index.html", "state"], ["../public/index.html", "board-state"]]) {
+    const header = readFileSync(new URL(file, import.meta.url), "utf8").match(/<header>[\s\S]*?<\/header>/)[0];
+    assert.match(header, new RegExp(`<h1>WorkBuddy Plus</h1>[\\s\\S]*id="plugin-version"[^>]*\\bhidden></span>\\s*<span id="${status}"`));
+  }
+});
+
+test("the status line says what is wrong when the service cannot be reached, and nothing false otherwise", () => {
+  const context = vm.createContext({ ResizeObserver: class { observe() {} } });
+  vm.runInContext(readFileSync(new URL("../page/board.js", import.meta.url), "utf8"), context);
+  const { serviceStatus } = context.WBBoard;
+  // A snapshot the plugin wrote because it could not reach the service.
+  const fault = serviceStatus({ generated: new Date().toISOString(), fault: { state: "后台无响应", notice: "插件连不上本机后台（127.0.0.1:3439），连接超时。", blocked: "后台没有响应，暂时不能操作" } });
+  assert.equal(fault.state, "后台无响应");
+  assert.equal(fault.notice, "插件连不上本机后台（127.0.0.1:3439），连接超时。", "the plugin's own wording, not reworded");
+  assert.equal(fault.blocked, "后台没有响应，暂时不能操作");
+  assert.equal(fault.hint, false, "an unreachable service is a problem, not a hint");
+  // The header is held only where there is no service to act on.
+  assert.equal(fault.hold, true);
+  // No snapshot at all: the service has not written one yet. Name the state; do not guess a cause.
+  const none = serviceStatus(undefined);
+  assert.equal(none.state, "后台还没有启动");
+  assert.equal(none.blocked, "后台还没有启动，暂时不能操作");
+  assert.equal(none.notice, undefined, "nothing is known yet, so no reason is invented");
+  assert.equal(none.hold, true);
+  assert.ok(!/端口被系统保留|service\.log/.test(JSON.stringify(none)), "the old text blamed a reserved port, which is one cause among several");
+  // An older service that will not step aside keeps its own, more precise notice, and a usable header: Settings is where the port is changed.
+  const old = serviceStatus({ generated: new Date().toISOString(), handoff: "old" });
+  assert.equal(old.state, "后台尚未完成升级");
+  assert.equal(old.notice, undefined);
+  assert.equal(old.hold, false);
+  // A healthy board: the balance time, and nothing about the service.
+  const live = serviceStatus({ generated: new Date().toISOString(), at: Date.now(), refreshing: false, version });
+  assert.match(live.state, /^余额更新于 /);
+  assert.equal(live.blocked, undefined);
+  assert.equal(live.hold, false);
+  // A board the service stopped refreshing more than 25 minutes ago still has no fault to show: only the service knows why.
+  const stale = serviceStatus({ generated: new Date(Date.now() - 30 * 60_000).toISOString(), at: Date.now() - 30 * 60_000, refreshing: true, version });
+  assert.match(stale.state, /正在刷新… · 后台服务可能未运行$/);
+  assert.equal(stale.hold, false, "a stale board may still be the service mid-refresh: the page does not lock the user out");
+  assert.equal(stale.notice, undefined, "no cause is invented for a stale board");
+  // Idle loading text must not sit under a line that says the service is down.
+  const unreachable = { generated: new Date().toISOString(), fault: { state: "后台无响应", notice: "连接超时。", blocked: "后台没有响应，暂时不能操作" } };
+  assert.equal(context.WBBoard.boardPlaceholder(unreachable), "后台不可用，暂时读不到账号和余额。");
+  const healthy = { generated: new Date().toISOString(), at: 0, version };
+  assert.equal(context.WBBoard.boardPlaceholder(healthy), "正在读取余额与旅行状态…", "a healthy board with no rows yet is still reading");
+  assert.equal(context.WBBoard.boardPlaceholder(undefined), "正在读取余额与旅行状态…", "with no snapshot the service may still be starting");
+  // A fault names the plugin's condition; it never carries board data, so it must not look like one.
+  assert.equal(serviceStatus(healthy).notice, undefined);
+  assert.equal(context.WBPLUS, undefined, "reading the status writes nothing");
+});
+
+test("header menus stay inside the panel when the actions wrap or the panel narrows", () => {
+  let resize, bounds = { left: 24, right: 600, width: 576 };
+  const header = { getBoundingClientRect: () => bounds };
+  const context = vm.createContext({ ResizeObserver: class {
+    constructor(callback) { resize = callback; }
+    observe(observed) { assert.equal(observed, header); }
+  } });
+  vm.runInContext(readFileSync(new URL("../page/board.js", import.meta.url), "utf8"), context);
+  function menu(right) {
+    const style = {}, popup = { style, get offsetWidth() { return Math.min(280, Number.parseFloat(style.maxWidth)); } };
+    return {
+      style, open: false, closest: () => header, querySelector: () => popup,
+      getBoundingClientRect: () => ({ right }), addEventListener: (name, callback) => { assert.equal(name, "toggle"); popup.toggle = callback; },
+      toggle() { this.open = true; popup.toggle(); }
+    };
+  }
+  const run = menu(140), login = menu(544);
+  context.WBBoard.keepHeaderMenusInBounds([run, login]);
+  assert.deepEqual(run.style, {}, "closed menus are not measured");
+  run.toggle();
+  assert.equal(140 - Number.parseFloat(run.style.right) - 280, 24, "a left-aligned trigger no longer clips the menu");
+  login.toggle();
+  assert.equal(login.style.right, "0px", "a menu that already fits stays right-aligned to its trigger");
+  bounds = { left: 16, right: 232, width: 216 };
+  resize();
+  assert.equal(run.style.maxWidth, "216px");
+  assert.equal(140 - Number.parseFloat(run.style.right) - 216, 16, "the open menu shrinks to the panel, not the outer window");
+  assert.equal(544 - Number.parseFloat(login.style.right), 232, "the menu cannot extend past the panel's right edge");
 });
 
 // Exercise the shipped page script with a small DOM fixture. This checks
@@ -45,7 +128,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   assert.match(html, /class="wb-header-brand"[^>]*>\s*<button[^>]*id="wb-nav-toggle"/);
   assert.doesNotMatch(html.match(/<header>[\s\S]*?<\/header>/)[0], /<img\b/, "the panel title has no logo");
   const buttons = buttonNames.map(action => { const b = new Element("button"); b.dataset.action = action; return b; });
-  for (const id of ["error", "accounts", "jobs", "updated", "config-form", "schedule-fields", "intl-schedule-fields", "intl-fields", "intl-conversation", "intl-model-pick", "cn-state", "intl-state", "saved", "board", "board-state", "board-refresh", "add-menu", "open-settings", "close-settings", "settings", "sched-pill", "run-scope-note", "wb-nav-toggle"]) nodes.set(id, new Element("div"));
+  for (const id of ["error", "accounts", "jobs", "updated", "config-form", "schedule-fields", "intl-schedule-fields", "intl-fields", "intl-conversation", "intl-model-pick", "cn-state", "intl-state", "saved", "board", "board-state", "board-refresh", "add-menu", "open-settings", "close-settings", "settings", "sched-pill", "run-scope-note", "wb-nav-toggle", "plugin-version"]) nodes.set(id, new Element("div"));
   nodes.get("add-menu").contains = () => false;
   const form = nodes.get("config-form"), saveButton = new Element("button");
   form.elements = {}; form.querySelector = () => saveButton;
@@ -127,6 +210,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   for (const file of ["../page/board.js", "../public/app.js"]) vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), context);
   await setImmediate();
   assert.match(nodes.get("error").textContent, /后台是旧版本.*重启电脑/, "a v0.5.4-style status reports the upgrade issue instead of reading 'daily'");
+  assert.equal(nodes.get("plugin-version").hidden, true, "no version is invented for a board without version data");
   assert.equal(saveButton.disabled, true);
   await polls.get(4000)(); await setImmediate();
   assert.equal(nodes.get("schedule-fields").children.length, 4, "polling must not append a second set of domestic fields");
@@ -148,7 +232,11 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   assert.equal(nodes.get("schedule-fields").children.length, 4);
   assert.equal(form.elements["schedule-daily"].readOnly, false);
   assert.equal(form.elements["intl-web"].value, defaults.intlSchedules.web.join(", "));
+  board.version = "0.8.99";
   await polls.get(15000)(); await setImmediate();
+  assert.equal(nodes.get("plugin-version").hidden, false);
+  assert.equal(nodes.get("plugin-version").textContent, "v0.8.99", "the board response supplies the running version");
+  assert.match(nodes.get("board-state").textContent, /^余额更新于 /);
   calls.length = 0;
   const text = node => typeof node === "string" ? node : [node.textContent || "", ...(node.children || []).map(text)].join(" ");
   const findNode = (node, predicate) => {
@@ -291,13 +379,22 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   assert.equal(horizontal.inert, false);
   findNode(nodes.get("board"), n => n.dataset?.tab === "board").onclick();
 
-  // The alert footer follows the board content and expands into a flat list.
+  // Both status cards follow the accounts and disclose their own flat lists.
   const alertFooter = findNode(nodes.get("board"), n => n.className?.startsWith("wb-alert-footer"));
   const [alertSummary] = alertFooter.children;
   assert.equal(alertFooter.tag, "details");
   assert.equal(alertSummary.tag, "summary");
+  assert.match(text(alertSummary).trimStart(), /^待处理事件/);
   assert.ok(findNode(alertSummary, n => n.className === "wb-alert-preview"), "the preview belongs to the expandable row");
   assert.equal(findNode(alertSummary, n => n.tag === "button"), undefined, "the row is one native control");
+  const quota = findNode(nodes.get("board"), n => n.className === "wb-quota-details");
+  assert.equal(quota.tag, "details");
+  assert.equal(quota.children[0].tag, "summary");
+  assert.match(text(quota.children[0]).trimStart(), /^模型额度/);
+  for (const summary of [alertSummary, quota.children[0]]) {
+    assert.equal(summary.lastChild.className, "wb-chevron");
+    assert.equal(summary.lastChild.getAttribute("aria-hidden"), "true");
+  }
   assert.ok(text(nodes.get("board")).indexOf("国内测试 个人 · 连登 8 天") < text(nodes.get("board")).indexOf("模型额度"));
   assert.match(text(nodes.get("board")), /模型额度[\s\S]*kimi-k3-1[\s\S]*国内测试[\s\S]*额度已用完[\s\S]*kimi-k3\.1-pro[\s\S]*企业号[\s\S]*排队中/);
   alertFooter.open = true;
@@ -587,7 +684,15 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
     get lastChild() { return this.children.at(-1); }
   }
   const nodes = new Map(), requests = [], syncRequests = [];
-  for (const id of ["state", "note", "request-status", "request-title", "request-hint", "request-check", "request-records", "board", "jobs", "panel", "cn-state", "intl-state", "sched-pill", "intl-model-pick", "settings", "settings-form", "open-settings", "close-settings", "save-settings", "save-status", "wb-nav-toggle"]) nodes.set(id, new Element("div"));
+  for (const id of ["state", "note", "request-status", "request-title", "request-hint", "request-check", "request-records", "board", "jobs", "panel", "cn-state", "intl-state", "sched-pill", "intl-model-pick", "settings", "settings-form", "open-settings", "close-settings", "save-settings", "save-status", "wb-nav-toggle", "plugin-version"]) nodes.set(id, new Element("div"));
+  const repoAddress = Object.assign(new Element("input"), {
+    value: "https://github.com/sabercomo/magpie-workbuddy-plus",
+    select() { this.selected = true; }
+  });
+  const repoButton = Object.assign(new Element("button"), { dataset: { action: "open-github" } });
+  const repoFallback = Object.assign(new Element("div"), { hidden: true });
+  nodes.set("github-fallback", repoFallback);
+  nodes.set("github-address", repoAddress);
   for (const id of ["sync-settings", "sync-role-hint", "sync-account-row", "sync-accounts", "sync-select-all", "sync-pick-summary", "sync-pick-count", "sync-result", "sync-result-title", "sync-result-hint", "sync-result-time",
     "sync-snapshot", "sync-actions", "sync-now", "sync-switch-master", "sync-switch-hint", "sync-clear", "sync-clear-hint",
     "sync-clear-confirm-panel", "sync-clear-cancel", "sync-clear-confirm", "sync-device-row", "sync-device-hint", "sync-devices"]) nodes.set(id, new Element("div"));
@@ -610,6 +715,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
     };
   };
   let releaseSave, navigations = 0;
+  const pollTimers = [];
   const context = vm.createContext({
     location: { reload() { navigations++; } },
     WBPLUS: {
@@ -622,18 +728,54 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
     },
     crypto,
     magpie: { options: { get: async () => ({}), set: async opts => { if (opts.request) requests.push(opts.request); if (opts.syncRequest) syncRequests.push(opts.syncRequest); } } },
-    document: { head, body: bodyEl, getElementById: id => nodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
-    setInterval() {}, setTimeout(fn, ms) { if (ms === 3000) releaseSave = fn; }, clearTimeout() {}, console: { error() {} }
+    document: { head, body: bodyEl, getElementById: id => nodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: selector => selector === "[data-action]" ? [repoButton] : [], querySelector: () => null, addEventListener() {} },
+    setInterval() {}, setTimeout(fn, ms) { if (ms === 3000) releaseSave = fn; if (ms === 1000 || ms === 15000) pollTimers.push({ fn, ms }); }, clearTimeout() {}, console: { error() {} }
   });
   const view = context.WBPLUS, saveButton = nodes.get("save-settings");
-  context.WBPLUS = { ...view, version: undefined, settings: undefined, intlSchedules: undefined };
+  context.WBPLUS = { ...view, at: 0, version: undefined, settings: undefined, intlSchedules: undefined };
   context.globalThis = context;
   for (const file of ["../page/board.js", "../page/requests.js", "../page/app.js"]) vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), context);
   assert.match(nodes.get("note").textContent, /后台是旧版本.*重启电脑/);
+  assert.equal(nodes.get("plugin-version").hidden, true);
   assert.equal(saveButton.disabled, true);
   await saveButton.onclick({ currentTarget: saveButton });
   await assert.rejects(vm.runInContext('ask("config", { config: { concurrency: 2 } })', context), /后台是旧版本/);
   assert.equal(requests.length, 0, "the old snapshot must not submit a settings or board configuration request");
+  const firstPoll = pollTimers.shift();
+  assert.equal(firstPoll?.ms, 1000, "cold sidebar checks for an available snapshot without waiting 15 seconds");
+  firstPoll.fn();
+  assert.deepEqual(pollTimers, [], "a pending poll does not queue a second read");
+  head.lastChild.onerror();
+  const retryPoll = pollTimers.shift();
+  assert.equal(retryPoll?.ms, 1000, "file not published yet: keep waiting in the startup window");
+  retryPoll.fn();
+  context.WBPLUS = view;
+  head.lastChild.onload();
+  assert.equal(pollTimers.shift()?.ms, 15000, "successful first data returns to steady-state polling");
+  assert.equal(navigations, 0);
+  assert.equal(requests.length, 0, "startup polling never sends a host request");
+  context.location.protocol = "https:";
+  context.location.hostname = "magpie.example.test";
+  await repoButton.onclick();
+  assert.equal(requests.length, 0, "the web UI must not ask the Docker host to open a browser");
+  assert.equal(repoFallback.hidden, false);
+  assert.equal(repoAddress.selected, true, "clipboard denial still leaves a selected, copyable address");
+  const copied = [];
+  context.navigator = { clipboard: { writeText: async text => { copied.push(text); } } };
+  await repoButton.onclick();
+  assert.deepEqual(copied, [repoAddress.value]);
+  assert.equal(repoFallback.hidden, true);
+  assert.equal(requests.length, 0);
+  context.location.hostname = "wails.localhost";
+  await repoButton.onclick();
+  assert.deepEqual(requests.map(r => r.action), ["open-github"], "the desktop WebView keeps the native opener");
+  const githubRequest = requests.shift();
+  context.WBPLUS = { ...view, request: { id: githubRequest.id, action: "open-github", ok: false, error: "无法打开浏览器" } };
+  vm.runInContext("paint()", context);
+  assert.equal(repoFallback.hidden, false, "native opener failure also leaves a copyable address");
+  repoFallback.hidden = true;
+  delete context.location.protocol;
+  delete context.location.hostname;
   for (const patch of [{ schedules: { daily: [] } }, { intlSchedules: { daily: "09:00", web: [] } }]) {
     context.WBPLUS = { ...view, ...patch };
     vm.runInContext("paint()", context);
@@ -649,6 +791,8 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   assert.equal(saveButton.disabled, true);
   context.WBPLUS = view;
   vm.runInContext("paint()", context);
+  assert.equal(nodes.get("plugin-version").hidden, false);
+  assert.equal(nodes.get("plugin-version").textContent, `v${view.version}`, "the sidebar uses the running version in the snapshot");
   assert.equal(saveButton.disabled, false);
   assert.equal(nodes.get("note").hidden, true);
 
@@ -849,4 +993,97 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   vm.runInContext("paint()", context);
   assert.equal(selectAll.hidden, true);
   assert.equal(nodes.get("sync-pick-summary").hidden, true);
+});
+
+test("the page shows why it cannot reach the service, holds its controls, and recovers by itself", async () => {
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.value = ""; this.dataset = {}; this.style = {}; this.classList = { toggle(c, force) { this._on = force; } }; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    setAttribute(k, v) { (this.attributes ||= {})[k] = v; }
+    getAttribute(k) { return this.attributes?.[k] ?? null; }
+    removeAttribute() {}
+    querySelectorAll() { return []; }
+    remove() {}
+    focus() {}
+    get lastChild() { return this.children.at(-1); }
+  }
+  // One stub per id the real page has, so a missing node never fails this test for the wrong reason.
+  const nodes = new Map(), requests = [];
+  const markup = readFileSync(new URL("../page/index.html", import.meta.url), "utf8");
+  for (const [, id] of markup.matchAll(/\bid="([A-Za-z0-9-]+)"/g)) nodes.set(id, new Element(id === "settings-form" ? "form" : "div"));
+  for (const id of ["settings", "request-status", "note", "github-fallback"]) nodes.get(id).hidden = true;
+  // The two header menus (a summary cannot be disabled) and the settings button.
+  const controls = ["run-menu", "add-menu", "open-settings"].map(id => Object.assign(new Element(id === "open-settings" ? "button" : "details"), { id }));
+  const form = nodes.get("settings-form");
+  form.elements = new Proxy({}, { get: () => ({ value: "", checked: false, readOnly: false }) });
+  form.reportValidity = () => true;
+  for (const id of ["settings-form", "sync-settings", "sync-accounts"]) Object.assign(nodes.get(id), { querySelectorAll: () => [], addEventListener() {} });
+  nodes.get("settings-form").querySelector = () => null;
+  const bodyEl = Object.assign(new Element("body"), { dataset: {} }), head = new Element("head");
+  const context = vm.createContext({
+    location: { reload() {} },
+    WBPLUS: { version, panel: "http://127.0.0.1:4389", build: "abc123", generated: new Date().toISOString(), at: Date.now(), enabled: true, intlEnabled: true,
+      schedules: structuredClone(defaults.schedules), intlSchedules: structuredClone(defaults.intlSchedules),
+      settings: { timezone: "Asia/Shanghai", spread: 10, proxy: "", intlProxy: "", intlWebModel: "auto", intlWeb: true, campaignApp: false, skillShare: true },
+      intl: { accounts: 0 }, today: { timezone: "Asia/Shanghai", next: null, slots: [] }, accounts: [], jobs: [] },
+    crypto,
+    magpie: { options: { get: async () => ({}), set: async opts => { if (opts.request) requests.push(opts.request); } } },
+    document: { head, body: bodyEl, getElementById: id => nodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: selector => selector === ".header-actions details, .header-actions button" ? controls : [], querySelector: () => null, addEventListener() {} },
+    setInterval() {}, setTimeout(fn, ms) { if (ms === 3000) releaseSave = fn; }, clearTimeout() {}, console: { error() {} }
+  });
+  const healthy = context.WBPLUS;
+  context.globalThis = context;
+  for (const file of ["page/board.js", "page/requests.js", "page/app.js"]) vm.runInContext(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"), context);
+  vm.runInContext("paint()", context);
+  assert.match(nodes.get("state").textContent, /^余额更新于 /);
+  assert.deepEqual(controls.map(c => c.inert), [false, false, false], "a reachable service leaves the controls usable");
+  assert.equal(nodes.get("note").hidden, true);
+
+  // The plugin wrote this because the service did not answer.
+  const notice = "后台无响应：访问 http://127.0.0.1:3439 超时，请查看 service.log。若端口仍在监听且本机 TCP 测试失败，请检查 Windows 防火墙或终端安全软件对 magpie-bun.exe 的规则。";
+  context.WBPLUS = { generated: new Date().toISOString(), fault: { state: "后台无响应", notice, blocked: "后台没有响应，暂时不能操作", severity: "bad", at: new Date().toISOString() } };
+  vm.runInContext("paint()", context);
+  const note = nodes.get("note");
+  assert.equal(nodes.get("state").textContent, "后台无响应");
+  assert.equal(note.hidden, false, "the reason is on the page, not only in Magpie's log");
+  assert.equal(note.textContent, notice, "the plugin's wording is shown as it is");
+  assert.equal(note.className, "note bad");
+  assert.deepEqual(controls.map(c => c.inert), [true, true, true], "both menus and settings cannot be opened");
+  assert.equal(nodes.get("save-settings").disabled, true);
+  assert.equal(nodes.get("plugin-version").hidden, true, "no service version is claimed");
+  assert.equal(requests.length, 0, "showing a fault sends nothing to Magpie");
+
+  // Nothing has reached the page yet: name the state, without guessing a cause.
+  context.WBPLUS = undefined;
+  vm.runInContext("paint()", context);
+  assert.equal(nodes.get("state").textContent, "后台还没有启动");
+  assert.equal(note.hidden, true, "no reason is known, so none is invented");
+  assert.deepEqual(controls.map(c => c.inert), [true, true, true]);
+  await assert.rejects(vm.runInContext('ask("all")', context), /后台还没有启动/);
+  assert.equal(requests.length, 0, "a press on a held control reaches Magpie as no request");
+
+  // An older service will not step aside. It is still a service, and Settings is how the port is changed: the header stays usable.
+  context.WBPLUS = { generated: new Date().toISOString(), handoff: "old" };
+  vm.runInContext("paint()", context);
+  assert.equal(nodes.get("state").textContent, "后台尚未完成升级");
+  assert.deepEqual(controls.map(c => c.inert), [false, false, false], "the header controls are not held for an old service");
+  assert.match(note.textContent, /后台是旧版本/, "the page's own notice for an old service stays");
+  assert.equal(nodes.get("note").className, "note bad");
+
+  // The service answers again and its next board replaces the fault: nothing for the user to dismiss.
+  context.WBPLUS = healthy;
+  vm.runInContext("paint()", context);
+  assert.match(nodes.get("state").textContent, /^余额更新于 /);
+  assert.deepEqual(controls.map(c => c.inert), [false, false, false]);
+  assert.equal(nodes.get("save-settings").disabled, false);
+});
+
+test("neither Plus settings panel owns the Magpie automatic update switch", () => {
+  for (const page of ["../page/", "../public/"]) {
+    const html = readFileSync(new URL(page + "index.html", import.meta.url), "utf8");
+    const script = readFileSync(new URL(page + "app.js", import.meta.url), "utf8");
+    assert.doesNotMatch(html, /name="autoUpdate"|>自动更新<|plugin-update-title/);
+    assert.doesNotMatch(script, /autoUpdate/);
+  }
 });

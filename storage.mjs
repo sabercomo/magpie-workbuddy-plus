@@ -1,10 +1,15 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 
 export const dataDir = process.env.WORKBUDDY_PLUS_DIR || join(homedir(), ".config", "workbuddy-plus");
 export const magpieDir = process.env.WORKBUDDY_PLUS_MAGPIE_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "magpie");
+export const navigationTabs = Object.freeze(["board", "usage", "accounts", "tasks", "schedule", "models"]);
+const completeNavOrder = value => {
+  const keys = new Set(Array.isArray(value) ? value.filter(k => navigationTabs.includes(k)) : []);
+  return [...keys, ...navigationTabs.filter(k => !keys.has(k))];
+};
 export const defaults = {
   // Each build's schedule has its own switch: China's, then WorkBuddy AI's.
   // Off, its slots don't run; its buttons still do.
@@ -64,11 +69,39 @@ export function writeJSON(file, value) {
   renameSync(temporary, file);
 }
 
+const emptyState = () => ({ daily: {}, reports: {}, slots: {}, jobs: [] });
+
+// Called by the Runner after the service has claimed the data directory.
+// Keep the original bytes before replacing anything; filesystem errors are
+// not corruption and must not turn into a fresh state.
+export function loadState(dir) {
+  const file = join(dir, "state.json"), raw = readFileSync(file);
+  const text = raw.toString("utf8");
+  try { return JSON.parse(text); }
+  catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+
+  let state;
+  const stripped = text.trim().replace(/^\0+|\0+$/g, "");
+  if (stripped !== text.trim()) {
+    try {
+      const parsed = JSON.parse(stripped);
+      if (parsed && Array.isArray(parsed.jobs) && ["daily", "reports", "slots"].every(key =>
+        parsed[key] && typeof parsed[key] === "object" && !Array.isArray(parsed[key]))) state = parsed;
+    } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+  }
+  const backup = mkdtempSync(join(dir, "state-backup-"));
+  writeFileSync(join(backup, "state.json"), raw, { mode: 0o600, flag: "wx" });
+  const restored = state || { ...emptyState(), recoveredAt: Date.now() };
+  writeJSON(file, restored);
+  console.warn(state ? "WorkBuddy Plus：已恢复状态文件，原文件已备份。" : "WorkBuddy Plus：状态记录无法读取，原文件已备份；今天的自动任务暂停，明天恢复。");
+  return restored;
+}
+
 export function initialize(dir = dataDir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const [name, value] of Object.entries({
     "config.json": defaults,
-    "state.json": { daily: {}, reports: {}, slots: {}, jobs: [] }
+    "state.json": emptyState()
   })) {
     if (!existsSync(join(dir, name))) writeJSON(join(dir, name), value);
   }
@@ -173,9 +206,9 @@ export function intlSchedules(config) {
 // schedules and `intl: false` stopped WorkBuddy AI altogether: its schedule
 // switch takes over both, and its slots carry on from China's times.
 export function settle(config) {
-  const { intl: _, ...rest } = config;
+  const { intl: _, autoUpdate: _legacyUpdate, ...rest } = config;
   const schedules = { ...defaults.schedules, ...withoutKeepalive(rest.schedules || {}) };
-  return { ...rest, concurrency: rest.concurrency ?? 1, tasksCacheTtl: rest.tasksCacheTtl ?? 20, progressCacheHours: rest.progressCacheHours ?? 6, campaignApp: rest.campaignApp === true, skillShare: rest.skillShare !== false, intlProxy: typeof rest.intlProxy === "string" ? rest.intlProxy : "", schedules, intlEnabled: intlOn(config), intlSchedules: intlSchedules({ ...rest, schedules }), disabledAccounts: Array.isArray(rest.disabledAccounts) ? rest.disabledAccounts : [], pausedAccounts: Array.isArray(rest.pausedAccounts) ? rest.pausedAccounts : [] };
+  return { ...rest, navOrder: completeNavOrder(rest.navOrder), concurrency: rest.concurrency ?? 1, tasksCacheTtl: rest.tasksCacheTtl ?? 20, progressCacheHours: rest.progressCacheHours ?? 6, campaignApp: rest.campaignApp === true, skillShare: rest.skillShare !== false, intlProxy: typeof rest.intlProxy === "string" ? rest.intlProxy : "", schedules, intlEnabled: intlOn(config), intlSchedules: intlSchedules({ ...rest, schedules }), disabledAccounts: Array.isArray(rest.disabledAccounts) ? rest.disabledAccounts : [], pausedAccounts: Array.isArray(rest.pausedAccounts) ? rest.pausedAccounts : [] };
 }
 
 // Every kind of slot, the build it serves and what it runs. WorkBuddy AI's
@@ -205,7 +238,7 @@ const times = (value, name) => {
   }
 };
 
-export function validateConfig(value, current) {
+export function validateConfig({ autoUpdate: _legacyUpdate, ...value }, current) {
   if (current) value = { ...value, proxy: restoreProxy(value.proxy, current.proxy), intlProxy: restoreProxy(value.intlProxy, current.intlProxy) };
   if (typeof value.enabled !== "boolean" || typeof value.proxy !== "string" || typeof value.magpieDir !== "string") throw new Error("开关、代理或 Magpie 路径无效");
   if (value.proxy && !/^https?:\/\//.test(value.proxy)) throw new Error("代理需要 http:// 或 https:// 地址");
@@ -224,6 +257,12 @@ export function validateConfig(value, current) {
   if (!Array.isArray(value.disabledAccounts) || value.disabledAccounts.some(a => typeof a !== "string")) throw new Error("账号停用列表无效");
   if (!Array.isArray(value.pausedAccounts) || value.pausedAccounts.some(a => typeof a !== "string")) throw new Error("暂停任务列表无效");
   if (value.intlWebModel !== undefined && !(typeof value.intlWebModel === "string" && /^[\w.:-]{1,80}$/.test(value.intlWebModel))) throw new Error("国际版网页会话模型无效");
+  if (value.navOrder !== undefined) {
+    if (!Array.isArray(value.navOrder) || value.navOrder.length > navigationTabs.length ||
+        new Set(value.navOrder).size !== value.navOrder.length || value.navOrder.some(k => !navigationTabs.includes(k)))
+      throw new Error("导航顺序无效");
+    value.navOrder = completeNavOrder(value.navOrder);
+  }
   const schedules = { ...defaults.schedules, ...withoutKeepalive(value.schedules || {}) };
   times(schedules, "schedules");
   if (value.intlSchedules === undefined) return { ...value, schedules };

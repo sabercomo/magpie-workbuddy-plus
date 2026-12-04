@@ -1,20 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { defaults, accounts, calendar, initialize, intlSchedules, legacySchedules, plan, proxyFor, readJSON, settle, validateConfig, writeJSON } from "../storage.mjs";
+import { defaults, navigationTabs, accounts, calendar, initialize, intlSchedules, legacySchedules, plan, proxyFor, readJSON, settle, validateConfig, writeJSON } from "../storage.mjs";
 import { WorkBuddyClient, isRestricted } from "../client.mjs";
 import { dropped } from "../network.mjs";
 import { EventEmitter } from "node:events";
 import { Runner, jobOutcome, magpieBin, repositoryCommand, shifted } from "../runner.mjs";
-import { createService, answering } from "../server.mjs";
-import { WorkBuddyPlusPlugin, portOf, handoff } from "../index.mjs";
+import { createService, answering, claimMarker, portTaken, windowsProcessStart } from "../server.mjs";
+import { WorkBuddyPlusPlugin, portOf, handoff, describeFault } from "../index.mjs";
 import { actions } from "../engine.mjs";
 import { newer, version } from "../storage.mjs";
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 function fixture(t) {
@@ -115,6 +115,13 @@ test("retired renewal slots disappear from saved config and old renewals stay ou
   assert.throws(() => runner.submit(["keepalive"], ["cn:u1"]), /无效的操作/);
 });
 
+test("legacy Plus auto-update preference is ignored without changing Magpie settings", () => {
+  const saved = { ...defaults, autoUpdate: true, schedules: { ...defaults.schedules, daily: ["07:12"] } };
+  assert.equal("autoUpdate" in settle(saved), false);
+  assert.equal("autoUpdate" in validateConfig(saved), false);
+  assert.deepEqual(settle(saved).schedules.daily, ["07:12"]);
+});
+
 test("timer slots survive restart and do not run twice at the same minute", async t => {
   const p = fixture(t), config = p.config();
   config.enabled = true; config.schedules.tasks = ["09:00"];
@@ -131,6 +138,78 @@ test("timer slots survive restart and do not run twice at the same minute", asyn
   const restored = readJSON(file);
   assert.equal(restored.jobs.length, 1);
   assert.equal(restored.slots[key].status, "succeeded");
+});
+
+test("startup migrates valid legacy slot history even when an empty slot entry is present", t => {
+  const p = fixture(t), config = p.config();
+  config.enabled = true; config.schedules.tasks = ["09:00"];
+  writeJSON(join(p.dir, "config.json"), config);
+  const file = join(p.dir, "state.json"), state = readJSON(file), key = "2026-10-29:tasks:09:00";
+  const finished = "2026-10-29T01:00:15.000Z";
+  const job = { id: "legacy-completed", actions: ["tasks"], accounts: ["cn:u1"], status: "succeeded", logs: [], finished };
+  state.slots = { "2026-10-28:tasks:09:00": null, [key]: { job: job.id, attempts: 1 } };
+  state.jobs = [job];
+  writeJSON(file, state);
+  const runner = new Runner(p.dir);
+  runner.tick(new Date("2026-10-29T01:00:30Z"));
+  assert.deepEqual(runner.state.jobs, [job], "startup preserves history and does not dispatch the completed slot again");
+  assert.deepEqual(readJSON(file).slots[key], { job: job.id, attempts: 1, status: "succeeded", finished });
+  assert.deepEqual(p.config(), config);
+});
+
+test("startup recovers a complete state surrounded by NULs without losing jobs or slot records", t => {
+  const { dir } = fixture(t), file = join(dir, "state.json"), state = readJSON(file);
+  const key = "2026-10-29:tasks:09:00", finished = "2026-10-29T01:00:15.000Z";
+  state.jobs = [{ id: "completed", actions: ["tasks"], accounts: ["cn:u1"], status: "succeeded", logs: [], finished }];
+  state.slots[key] = { job: "completed", status: "succeeded", attempts: 1, finished };
+  const damaged = Buffer.from(`\0${JSON.stringify(state)}\n\0\0`);
+  writeFileSync(file, damaged);
+  const runner = new Runner(dir);
+  assert.deepEqual(runner.state.jobs, state.jobs);
+  assert.deepEqual(runner.state.slots, state.slots);
+  assert.equal(runner.state.recoveredAt, undefined);
+  const backups = readdirSync(dir).filter(name => name.startsWith("state-backup-"));
+  assert.equal(backups.length, 1);
+  assert.deepEqual(readFileSync(join(dir, backups[0], "state.json")), damaged);
+  assert.deepEqual(readJSON(file), runner.state);
+});
+
+test("unreadable state is backed up and does not replay today's slots or pre-recovery page requests", async t => {
+  const { dir, config } = fixture(t), file = join(dir, "state.json"), cfgFile = join(dir, "config.json");
+  const damaged = Buffer.alloc(64);
+  writeFileSync(file, damaged);
+  const cfg = config();
+  cfg.enabled = cfg.intlEnabled = true;
+  cfg.schedules.tasks = ["00:00"];
+  cfg.intlSchedules.daily = ["00:00"];
+  writeJSON(cfgFile, cfg);
+  const authFile = join(cfg.magpieDir, "plugin-auth.json"), auth = readJSON(authFile);
+  writeJSON(authFile, { ...auth, "workbuddy-ai": { ...auth["workbuddy#u1"], uid: "u2" } });
+  const runner = new Runner(dir);
+  const backup = readdirSync(dir).find(name => name.startsWith("state-backup-"));
+  assert.ok(backup);
+  assert.deepEqual(readFileSync(join(dir, backup, "state.json")), damaged);
+  if (process.platform !== "win32") assert.equal(statSync(join(dir, backup, "state.json")).mode & 0o777, 0o600);
+  assert.deepEqual(readJSON(cfgFile), cfg);
+  const restarted = new Runner(dir), at = restarted.state.recoveredAt;
+  assert.ok(Number.isFinite(at) && at > 0);
+  assert.equal(at, runner.state.recoveredAt);
+  assert.equal(restarted.boardView().enabled, false);
+  assert.equal(restarted.boardView().intlEnabled, false);
+  const now = new Date(at), next = new Date(at + 86400_000);
+  assert.ok(restarted.today(cfg, now).slots.every(s => s.paused));
+  assert.ok(restarted.today(cfg, next).slots.every(s => !s.paused));
+  let runs = 0;
+  restarted.run = async () => { runs++; };
+  restarted.tick(now);
+  assert.equal(restarted.state.jobs.length, 0);
+  const replay = await restarted.pageRequest({ id: "unknowable-previous-job", at: at - 1, action: "activity" });
+  assert.equal(replay.ok, false);
+  assert.equal(replay.beforeDispatch, undefined, "do not assume this request never ran before corruption");
+  assert.equal(runs, 0);
+  restarted.tick(next);
+  assert.equal(runs, 2);
+  assert.deepEqual(readdirSync(dir).filter(n => n.startsWith("state-backup-")), [backup]);
 });
 
 test("a successful slot survives job history eviction and a restart without rerunning", async t => {
@@ -380,6 +459,26 @@ test("an older service steps aside for a newer plugin, never mid-job; the same o
   assert.deepEqual(later, [60_000]);
 });
 
+test("handoff retries a timed-out status once; only a confirmed older listener is asked to stop", async () => {
+  for (const scenario of ["older", "busy", "same", "newer", "refused", "unresponsive", "foreign"]) {
+    const paths = [];
+    const fetcher = async url => {
+      const path = new URL(url).pathname;
+      paths.push(path);
+      if (paths.length === 1 || scenario === "unresponsive") throw new DOMException("timeout", "TimeoutError");
+      if (path === "/api/handoff") return Response.json(scenario === "busy" ? { busy: true } : {}, { status: scenario === "busy" ? 409 : 202 });
+      if (scenario === "refused" || paths.length > 2) throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+      if (scenario === "foreign") return Response.json({ error: "not Plus" }, { status: 503 });
+      return Response.json({ config: {}, version: ({ same: "0.8.18", newer: "0.8.19" })[scenario] || "0.8.15" });
+    };
+    const run = handoff({ fetcher, mine: "0.8.18", wait: async () => {}, tries: 1 });
+    if (scenario === "unresponsive") await assert.rejects(run, /后台无响应.*127\.0\.0\.1.*service\.log/);
+    else if (scenario === "foreign") await assert.rejects(run, /无法确认/);
+    else assert.equal(await run, ({ older: "stopped", busy: "busy", refused: "none" })[scenario] || "current");
+    assert.deepEqual(paths, ["/api/status", "/api/status", ...(scenario === "older" ? ["/api/handoff", "/api/status"] : scenario === "busy" ? ["/api/handoff"] : [])]);
+  }
+});
+
 test("handoff verifies the listener when a service restarts without an observable port gap", async () => {
   for (const replacement of ["0.7.10", "0.8.3"]) {
     let asked = false;
@@ -457,13 +556,18 @@ test("provider or model-only 11140 does not pause an account for the day", async
   config.schedules.tasks = ["09:10", "21:10"];
   writeJSON(join(p.dir, "config.json"), config);
   let denied = true, calls = 0;
-  const fetcher = async () => {
-    calls++;
+  const paths = [];
+  const fetcher = async url => {
+    const path = new URL(url).pathname;
+    paths.push(path);
+    if (path === "/v2/activity/growth/subscribe-task/status") return Response.json({ code: 0, data: {} });
+    if (path === "/v2/activity/growth/tasks") calls++;
     return denied ? Response.json({ code: 11140, msg: "该模型已被限制使用，请稍后再试" }, { status: 403 }) : Response.json({ code: 0, data: { tasks: [] } });
   };
   const runner = new Runner(p.dir, { gap: 0, fetcher });
   runner.tick(new Date("2026-10-29T01:10:00Z")); await settled(runner);
   assert.equal(calls, 1);
+  assert.deepEqual(paths, ["/v2/activity/growth/subscribe-task/status", "/v2/activity/growth/tasks"]);
   const first = runner.state.jobs[0];
   assert.equal(first.status, "failed");
   assert.equal(runner.state.restricted?.["cn:u1"], undefined);
@@ -956,6 +1060,43 @@ test("a login added in Magpie itself refreshes the board at the next beat, not w
   assert.deepEqual(runner.board.accounts.map(a => a.id), ["cn:u1", "cn:u2"]);
 });
 
+test("Magpie renewal invalidates the board cache for both realms without exposing tokens", async t => {
+  const p = fixture(t), authFile = join(p.magpieDir, "plugin-auth.json");
+  const oldExpiry = Date.now() - 60_000, newExpiry = Date.now() + 28 * 86400_000;
+  const saved = readJSON(authFile);
+  saved["workbuddy#u1"] = { ...p.auth, expires: oldExpiry };
+  saved["workbuddy-ai"] = { ...p.auth, uid: "u9", expires: oldExpiry };
+  writeJSON(authFile, saved);
+  let requests = 0;
+  const runner = new Runner(p.dir, { gap: 0, fetcher: async () => {
+    requests++;
+    return Response.json({ code: 0, data: {} });
+  } });
+  await runner.refreshBoard();
+  assert.equal(runner.board.accounts.length, 2);
+  assert.ok(runner.board.accounts.every(a => a.expires === oldExpiry));
+  const before = runner.board, beforeRequests = requests;
+  assert.equal(await runner.refreshBoard(3 * 60_000), before);
+  assert.equal(requests, beforeRequests);
+  // Emulate an upstream atomic replacement, never renew from Plus.
+  for (const key of ["workbuddy#u1", "workbuddy-ai"]) {
+    saved[key] = { ...saved[key], access: `fake-renewed-access-${key}`, refresh: `fake-renewed-refresh-${key}`, expires: newExpiry };
+  }
+  writeJSON(authFile, saved);
+  assert.ok(runner.status().accounts.every(a => a.expires === newExpiry));
+  assert.ok(runner.board.accounts.every(a => a.expires === oldExpiry));
+  await runner.refreshBoard(3 * 60_000);
+  assert.notEqual(runner.board, before);
+  assert.ok(runner.board.accounts.every(a => a.expires === newExpiry));
+  assert.ok(runner.boardView().accounts.every(a => a.health.state !== "expired"));
+  const visible = JSON.stringify([runner.status(), runner.boardView()]);
+  assert.doesNotMatch(visible, /fake-renewed-(?:access|refresh)-/);
+  assert.deepEqual(readJSON(authFile), saved, "Plus must not change upstream credentials");
+  const after = runner.board, afterRequests = requests;
+  assert.equal(await runner.refreshBoard(3 * 60_000), after);
+  assert.equal(requests, afterRequests);
+});
+
 test("the service port comes from the plugin option, then the environment, then 3439", () => {
   assert.equal(portOf({ port: 4389 }, { WORKBUDDY_PLUS_PORT: "5000" }), 4389);
   assert.equal(portOf({ port: "nope" }, { WORKBUDDY_PLUS_PORT: "5000" }), 5000);
@@ -1018,27 +1159,117 @@ test("an old service that cannot target the plugin page leaves a diagnostic, not
   }
 });
 
+// A service that holds the port but never answers (a frozen process, or a
+// firewall dropping loopback packets) leaves the page on whatever it last
+// read. The reason is written where the page looks, not only into the log.
+// `before` seeds the snapshot the page already has.
+async function unresponsivePlugin(t, before) {
+  const dir = mkdtempSync(join(tmpdir(), "wb-plus-silent-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = new URL("../", import.meta.url);
+  for (const file of readdirSync(root).filter(name => name.endsWith(".mjs") || name === "package.json" || name === "page" || name === "sync")) {
+    cpSync(new URL(file, root), join(dir, file), { recursive: true });
+  }
+  mkdirSync(join(dir, "state"), { recursive: true });
+  mkdirSync(join(dir, "page"), { recursive: true });
+  const page = join(dir, "page", "data.js");
+  rmSync(page, { force: true });
+  if (before) writeFileSync(page, `globalThis.WBPLUS = ${JSON.stringify(before)};\n`);
+  const sockets = new Set();
+  // Accept and keep the connection open: every request runs to its timeout.
+  const silent = createServer(() => {});
+  silent.on("connection", socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
+  await new Promise(resolve => silent.listen(0, "127.0.0.1", resolve));
+  t.after(() => { for (const socket of sockets) socket.destroy(); silent.close(); });
+  const env = { ...process.env, WORKBUDDY_PLUS_DIR: join(dir, "state"), WORKBUDDY_PLUS_MAGPIE_DIR: join(dir, "magpie") };
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `import { WorkBuddyPlusPlugin } from "./index.mjs";
+    await WorkBuddyPlusPlugin({}, { port: ${silent.address().port} });`], { cwd: dir, env });
+  t.after(() => child.kill());
+  let stderr = "";
+  child.stderr.on("data", chunk => { stderr += chunk; });
+  const exited = new Promise(resolve => child.once("close", resolve));
+  return { dir, page, exited, stderr: () => stderr };
+}
+
+test("a service that never answers leaves the reason in the page's snapshot", { timeout: 20_000 }, async t => {
+  const { dir, exited, stderr } = await unresponsivePlugin(t);
+  assert.equal(await exited, 0, "the plugin host process ends normally");
+  const text = readFileSync(join(dir, "page", "data.js"), "utf8");
+  assert.match(text, /globalThis\.WBPLUS = /);
+  const view = new Function(text.replace("globalThis.WBPLUS =", "return"))();
+  assert.equal(view.fault.state, "后台无响应");
+  assert.match(view.fault.notice, new RegExp(`127\\.0\\.0\\.1:\\d+`), "the notice names the address that did not answer");
+  assert.match(view.fault.notice, /service\.log/, "the notice points at the service log");
+  assert.ok(view.fault.at && view.generated, "the snapshot says when it was written");
+  // A diagnostic snapshot is not a board: nothing to act on, nothing sensitive.
+  for (const key of ["accounts", "jobs", "settings", "request", "pageReceipts", "sync"]) assert.equal(view[key], undefined, `${key} must not appear in a diagnostic snapshot`);
+  assert.match(stderr(), /后台无响应/, "the log keeps the same reason");
+});
+
+test("a live board is never replaced by a fault; an old or faulty one is", { timeout: 60_000 }, async t => {
+  const live = { version, generated: new Date().toISOString(), accounts: [{ id: "cn:u1" }], pageReceipts: [{ id: "r1", action: "all", ok: true }] };
+  const old = { ...live, generated: new Date(Date.now() - 30 * 60_000).toISOString() };
+  const cases = [
+    ["fresh board", live, false],
+    ["board older than 25 minutes", old, true],
+    ["an earlier fault", { generated: new Date().toISOString(), fault: { state: "后台无响应", notice: "earlier" } }, true],
+    // "后台尚未完成升级" already tells the page what is wrong: an older service that will not step aside.
+    ["a handoff notice", { generated: new Date().toISOString(), handoff: "old" }, false]
+  ];
+  for (const [name, before, replaced] of cases) {
+    const { page, exited } = await unresponsivePlugin(t, before);
+    assert.equal(await exited, 0, name);
+    const text = readFileSync(page, "utf8"), view = new Function(text.replace("globalThis.WBPLUS =", "return"))();
+    assert.equal("fault" in view, replaced, `${name}: ${replaced ? "shows the fault" : "keeps what the service wrote"}`);
+    // Untouched means byte for byte: no new field, no new timestamp.
+    if (!replaced) assert.equal(text, `globalThis.WBPLUS = ${JSON.stringify(before)};\n`, `${name}: the snapshot is left exactly as it was`);
+  }
+});
+
+test("each way of not reaching the service is named for what it is", () => {
+  const timedOutCause = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+  const frozen = describeFault(new Error("后台无响应：访问 http://127.0.0.1:3439 超时，请查看 service.log。", { cause: timedOutCause }));
+  assert.equal(frozen.state, "后台无响应");
+  assert.equal(frozen.blocked, "后台没有响应，暂时不能操作");
+  assert.equal(frozen.notice, "后台无响应：访问 http://127.0.0.1:3439 超时，请查看 service.log。", "the service's own wording is kept, not reworded");
+  // The service exits at startup: rpc reports the last line it logged.
+  const exited = describeFault(new Error("发现旧版后台锁。仅在确认所有共用此数据目录的旧后台都已停止后，才可移走旧的 .service-lock 目录再启动；不需要删除配置或状态文件。"));
+  assert.equal(exited.state, "后台启动失败");
+  assert.match(exited.notice, /旧版后台锁/, "the service's reason reaches the page whole");
+  const taken = describeFault(new Error(portTaken(3439, "EACCES")));
+  assert.equal(taken.state, "后台启动失败");
+  assert.match(taken.notice, /端口 3439 无法使用/);
+  // A rejected handoff is not a lost service and never gets here.
+  for (const notice of [frozen.notice, exited.notice, taken.notice]) assert.ok(!/access|refresh/.test(notice));
+});
+
 test("only a WorkBuddy Plus answering on the port counts as one running", async () => {
   assert.equal(await answering(1, async () => Response.json({ config: {} })), true);
   assert.equal(await answering(1, async () => Response.json({ hello: 1 })), false);
   assert.equal(await answering(1, async () => { throw new Error("ECONNREFUSED"); }), false);
 });
 
-test("Windows reports a local timeout without replaying a saved task", { skip: process.platform !== "win32" }, async t => {
+test("RPC reports a local timeout without replaying a saved task", async t => {
   const paths = [];
+  let statusTimesOut = false;
   const { promise: reported, resolve } = Promise.withResolvers();
   t.mock.method(console, "error", (...parts) => resolve(parts.join(" ")));
   t.mock.method(globalThis, "fetch", async url => {
     const { pathname } = new URL(url);
     paths.push(pathname);
-    if (pathname === "/api/status") return Response.json({ config: {}, version });
+    if (pathname === "/api/status") {
+      if (statusTimesOut) throw new DOMException("The operation timed out", "TimeoutError");
+      return Response.json({ config: {}, version });
+    }
     throw new TypeError("fetch failed", { cause: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) });
   });
   const { tool } = await WorkBuddyPlusPlugin({}, { port: 4389, request: { action: "all" } });
-  assert.match(await reported, /127\.0\.0\.1:4389.*超时.*防火墙/);
+  const message = await reported;
+  assert.match(message, /后台无响应.*127\.0\.0\.1:4389.*service\.log/);
+  if (process.platform === "win32") assert.match(message, /超时.*防火墙/);
   assert.deepEqual(paths, ["/api/status", "/api/page-target"]);
-  t.mock.method(globalThis, "fetch", async () => { throw new DOMException("The operation timed out", "TimeoutError"); });
-  await assert.rejects(tool.status.execute(), /127\.0\.0\.1:4389.*超时.*防火墙/);
+  statusTimesOut = true;
+  await assert.rejects(tool.status.execute(), /后台无响应.*127\.0\.0\.1:4389.*service\.log/);
 });
 
 // Windows reserves port ranges (netsh excludedportrange) with nothing
@@ -1126,6 +1357,18 @@ test("standalone services cannot share a data directory across ports and can rec
 
   owner.child.kill("SIGKILL"); await owner.closed;
   separate.child.kill("SIGKILL"); await separate.closed;
+  if (process.platform === "linux" && ["/usr/bin/flock", "/bin/flock"].some(file => existsSync(file))) {
+    const lock = join(shared, ".service-lock"), [name] = readdirSync(lock);
+    const marker = join(lock, name), crashed = { ...readJSON(marker), host: "recreated-container-predecessor" };
+    const legacy = { host: crashed.host, pid: 1, port: a };
+    writeJSON(marker, legacy);
+    const blocked = start(b);
+    assert.equal(await blocked.closed, 1, "a marker from an older container cannot prove its owner exited");
+    assert.match(blocked.stderr, /旧版后台锁.*\.service-lock/);
+    assert.deepEqual(readJSON(marker), legacy);
+    assert.equal(readJSON(stateFile).pageRequest.id, "owner-receipt");
+    writeJSON(marker, crashed);
+  }
   const replacement = start(b);
   await ready(replacement);
   assert.equal(readJSON(stateFile).pageRequest.id, "owner-receipt");
@@ -1133,6 +1376,100 @@ test("standalone services cannot share a data directory across ports and can rec
   assert.equal(handoff.status, 202);
   assert.equal(await replacement.closed, 0);
   await ready(start(b));
+});
+
+test("Windows reclaims a PID reused after the marker was created without touching state", t => {
+  const { dir } = fixture(t);
+  const state = join(dir, "state.json"), config = join(dir, "config.json");
+  const lock = join(dir, ".service-lock"), marker = join(lock, "12345678-1234-4321-8123-123456789abc");
+  writeJSON(state, { jobs: [{ id: "keep" }] });
+  const originals = [readFileSync(state, "utf8"), readFileSync(config, "utf8")];
+  const owner = { host: hostname(), pid: process.pid, port: 3439 };
+  mkdirSync(lock);
+  writeJSON(marker, owner);
+  const born = statSync(marker).birthtimeMs;
+  const claim = started => claimMarker(dir, 4389, false, { platform: "win32", processStart: pid => {
+    assert.equal(pid, owner.pid);
+    return started;
+  } });
+  for (const started of [undefined, born - 5000, born + 500]) {
+    assert.deepEqual(claim(started), { port: owner.port });
+    assert.deepEqual(readJSON(marker), owner);
+  }
+  const taken = claim(born + 5000);
+  assert.equal(typeof taken.release, "function", "a live PID newer than the lock is not its owner");
+  t.after(taken.release);
+  assert.equal(existsSync(marker), false);
+  assert.equal(readJSON(join(lock, readdirSync(lock)[0])).port, 4389);
+  assert.deepEqual([readFileSync(state, "utf8"), readFileSync(config, "utf8")], originals);
+});
+
+test("Windows process creation time is used only when the system query succeeds", () => {
+  const systemRoot = "C:\\Windows";
+  const result = (status, stdout) => (command, args, options) => {
+    assert.equal(command, systemRoot + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    assert.ok(args.includes("-NoProfile") && args.includes("-NonInteractive"));
+    assert.match(args.at(-1), /Get-Process -Id 123 -ErrorAction Stop/);
+    assert.ok(options.timeout > 0);
+    return { status, stdout };
+  };
+  assert.equal(windowsProcessStart(123, result(0, "1796250000123\r\n"), systemRoot), 1796250000123);
+  for (const reply of [result(1, "1796250000123"), result(null, null), result(0, ""), result(0, "0"), result(0, "warning\n1796250000123")]) {
+    assert.equal(windowsProcessStart(123, reply, systemRoot), undefined);
+  }
+});
+
+test("Windows PowerShell reads the current process creation time", { skip: process.platform !== "win32" }, () => {
+  const started = windowsProcessStart(process.pid);
+  assert.ok(started <= performance.timeOrigin + 1000 && started > performance.timeOrigin - 60_000, `unexpected process creation time: ${started}`);
+});
+
+test("offline recovery backs up only a legacy marker and refuses a held kernel lease", {
+  skip: process.platform !== "linux" || !["/usr/bin/flock", "/bin/flock"].some(file => existsSync(file))
+}, async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "wb-plus-legacy-recovery-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lock = join(dir, ".service-lock"), id = "12345678-1234-4321-8123-123456789abc";
+  const old = { host: "previous-container", pid: 100, port: 4389 };
+  const state = join(dir, "state.json"), config = join(dir, "config.json");
+  writeFileSync(state, '{"jobs":[]}');
+  writeFileSync(config, '{"enabled":false}');
+  mkdirSync(lock);
+  writeJSON(join(lock, id), old);
+
+  const recover = (...flags) => spawnSync(process.execPath, [fileURLToPath(new URL("../cli.mjs", import.meta.url)), "recover-legacy-lock", ...flags], {
+    env: { ...process.env, WORKBUDDY_PLUS_DIR: dir }, encoding: "utf8", timeout: 3000
+  });
+  const explicit = () => recover("--confirm-all-stopped");
+  const intact = () => assert.deepEqual(readJSON(join(lock, id)), old);
+  assert.notEqual(recover().status, 0);
+  intact();
+
+  const flock = ["/usr/bin/flock", "/bin/flock"].find(file => existsSync(file));
+  const holder = spawn(flock, [join(dir, ".service-lease"), process.execPath, "-e", 'console.log("held");process.stdin.resume()']);
+  const done = new Promise(resolve => holder.once("close", resolve));
+  t.after(async () => { holder.stdin.end(); await done; });
+  await new Promise((resolve, reject) => { holder.stdout.once("data", resolve); holder.once("error", reject); holder.once("exit", reject); });
+  const busy = explicit();
+  assert.notEqual(busy.status, 0);
+  assert.match(busy.stderr, /仍在使用/);
+  intact();
+  holder.stdin.end(); await done;
+
+  const modern = { ...old, pid: 0, lock: "flock-v1" };
+  writeJSON(join(lock, id), modern);
+  assert.notEqual(explicit().status, 0);
+  assert.deepEqual(readJSON(join(lock, id)), modern);
+  writeJSON(join(lock, id), old);
+  const success = explicit();
+  assert.equal(success.status, 0, success.stderr);
+  assert.equal(existsSync(lock), false);
+  const backups = readdirSync(dir).filter(name => name.startsWith(".service-lock-backup-"));
+  assert.equal(backups.length, 1);
+  assert.deepEqual(readJSON(join(dir, backups[0], ".service-lock", id)), old);
+  assert.equal(readFileSync(state, "utf8"), '{"jobs":[]}');
+  assert.equal(readFileSync(config, "utf8"), '{"enabled":false}');
+  assert.equal(existsSync(join(dir, ".service-lease")), true);
 });
 
 // Windows' http.sys answers on some ports with nothing of ours there; the
@@ -1275,4 +1612,25 @@ test("interleaved sidebar requests retain their own receipts across an upgrade a
   assert.equal(restarted.state.jobs.length, 1);
   assert.deepEqual(restarted.boardView().pageReceipts, [saved, legacy]);
   assert.deepEqual(restarted.boardView().request, saved);
+});
+
+test("saved navigation order is shared by both panels, without masking legacy or unrelated settings", t => {
+  const p = fixture(t), r = new Runner(p.dir);
+  const original = p.config(), wanted = ["usage", "models", "board", "accounts", "tasks", "schedule"];
+  assert.deepEqual(r.boardView().settings.navOrder, navigationTabs);
+  const submit = (navOrder, id) => r.pageRequest({ action: "config", id, at: Date.now(), config: { navOrder } });
+  assert.equal(submit(wanted, "nav-order").ok, true);
+  assert.deepEqual(new Runner(p.dir).status().config.navOrder, wanted);
+  assert.deepEqual(r.boardView().settings.navOrder, wanted);
+  for (const [i, invalid] of [["usage", "usage"], ["unknown"], null, "usage"].entries()) {
+    assert.equal(submit(invalid, "nav-bad-" + i).ok, false);
+    assert.deepEqual(p.config().navOrder, wanted);
+  }
+  assert.deepEqual(p.config().schedules, original.schedules);
+  assert.deepEqual(p.config().intlSchedules, original.intlSchedules);
+  assert.equal(p.config().magpieDir, original.magpieDir);
+  assert.deepEqual(r.updateConfig({ navOrder: ["models"] }).navOrder, ["models", ...navigationTabs.filter(k => k !== "models")]);
+  assert.deepEqual(settle({ ...original, navOrder: ["retired-tab", "usage", "usage"] }).navOrder,
+    ["usage", ...navigationTabs.filter(k => k !== "usage")]);
+  assert.deepEqual(r.updateConfig({ navOrder: navigationTabs }).navOrder, navigationTabs);
 });
