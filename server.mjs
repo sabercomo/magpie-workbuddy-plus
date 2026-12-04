@@ -164,7 +164,9 @@ export function windowsProcessStart(pid, run = spawnSync, systemRoot = process.e
   if (!systemRoot || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
   const powershell = win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const result = run(powershell, ["-NoProfile", "-NonInteractive", "-Command",
-    `$started = (Get-Process -Id ${pid} -ErrorAction Stop).StartTime; if ($null -ne $started) { ([DateTimeOffset]$started).ToUnixTimeMilliseconds() }`
+    // A protected process hides StartTime from Get-Process while still existing;
+    // CIM exposes its creation time, which is what tells a reused PID from a live owner.
+    `$started = (Get-Process -Id ${pid} -ErrorAction Stop).StartTime; if ($null -eq $started) { $started = (Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop).CreationDate }; if ($null -ne $started) { ([DateTimeOffset]$started).ToUnixTimeMilliseconds() }`
   ], { windowsHide: true, timeout: 2500, maxBuffer: 4096, encoding: "utf8" });
   const out = result.stdout?.trim();
   if (result.status !== 0 || !/^\d+$/.test(out ?? "")) return undefined;

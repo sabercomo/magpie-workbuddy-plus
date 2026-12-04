@@ -1419,9 +1419,25 @@ test("Windows process creation time is used only when the system query succeeds"
   }
 });
 
+test("Windows falls back to the CIM creation time when Get-Process hides StartTime", () => {
+  const systemRoot = "C:\\Windows";
+  let script;
+  const run = (command, args) => { script = args.at(-1); return { status: 0, stdout: "1796250000123\r\n" }; };
+  assert.equal(windowsProcessStart(123, run, systemRoot), 1796250000123);
+  assert.match(script, /\$null -eq \$started/);
+  assert.match(script, /Get-CimInstance Win32_Process -Filter "ProcessId=123"/);
+  assert.match(script, /CreationDate/);
+});
+
 test("Windows PowerShell reads the current process creation time", { skip: process.platform !== "win32" }, () => {
   const started = windowsProcessStart(process.pid);
   assert.ok(started <= performance.timeOrigin + 1000 && started > performance.timeOrigin - 60_000, `unexpected process creation time: ${started}`);
+});
+
+test("Windows PowerShell reads a protected process creation time", { skip: process.platform !== "win32" }, () => {
+  // System (PID 4) hides StartTime from Get-Process on current Windows builds.
+  const started = windowsProcessStart(4);
+  assert.ok(Number.isSafeInteger(started) && started > 0, `unexpected process creation time: ${started}`);
 });
 
 test("offline recovery backs up only a legacy marker and refuses a held kernel lease", {
