@@ -922,3 +922,33 @@ details[open]>:is(.wb-alert-bar,.wb-quota-summary)>.wb-chevron{transform:rotate(
 @media(prefers-reduced-motion:reduce){.wb-pill-switch,.wb-pill-switch::before{transition:none}}
 
 /* The one-control settings group shares the task toggles' left edge on both panels. */
+
+/* Hallmark: one reorder list inside the shared Settings card. */
+.wb-board .wb-nav-order-settings{display:block;padding:0}
+.wb-nav-order-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid var(--wb-line)}
+.wb-nav-order-head h3{margin:0}
+.wb-nav-order-head .hint{margin:2px 0 0}
+.wb-nav-order-head button[aria-disabled=true]{opacity:.45;cursor:default}
+.wb-nav-order-list{list-style:none;padding:0;margin:0}
+.wb-nav-order-row{position:relative;display:flex;align-items:center;gap:7px;min-height:46px;padding:0 13px;border-bottom:1px solid var(--wb-line)}
+.wb-nav-order-row:last-child{border-bottom:0;border-end-start-radius:11px;border-end-end-radius:11px}
+.wb-nav-order-label,.wb-nav-order-controls{display:flex;align-items:center;gap:7px;min-width:0}
+.wb-nav-order-label{flex:1}
+.wb-nav-order-label svg{color:var(--wb-muted);flex:none}
+.wb-nav-order-controls{gap:2px}
+.wb-board .wb-nav-order-control{appearance:none;border:0;border-radius:7px;background:none;color:var(--wb-muted);display:grid;place-items:center;width:32px;height:34px;padding:0;cursor:pointer;flex:none}
+.wb-board .wb-nav-order-control svg{pointer-events:none}
+.wb-board .wb-nav-order-control[aria-disabled=true]{opacity:.4;cursor:default}
+.wb-board .wb-nav-order-grip{cursor:grab;touch-action:none}
+.wb-board .wb-nav-order-grip:active{cursor:grabbing}
+.wb-nav-order-control:focus-visible{outline:2px solid var(--wb-accent);outline-offset:1px}
+@media(hover:hover){.wb-nav-order-control:not([aria-disabled=true]):hover{background:var(--wb-hover)}}
+.wb-nav-order-row.nav-dragging{background:var(--wb-soft)}
+.wb-nav-order-row.nav-before::before,.wb-nav-order-row.nav-after::after{content:"";position:absolute;inset-inline:3px;border-top:2px solid var(--wb-accent);z-index:1;pointer-events:none}
+.wb-nav-order-row.nav-before::before{top:-1px}
+.wb-nav-order-row.nav-after::after{bottom:-1px}
+.wb-nav-order-live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:520px){
+  .wb-nav-order-head,.wb-nav-order-row{padding-inline:9px}
+  .wb-board .wb-nav-order-control{width:38px}
+}

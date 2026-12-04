@@ -51,6 +51,9 @@ The plugin's page in Magpie's light and dark theme; every account and figure is 
     <td width="50%"><img src="docs/images/widgets.png" alt="Widgets view"><br><sub><b>Widgets</b>: one fact per tile, summed across accounts</sub></td>
   </tr>
   <tr>
+    <td colspan="2"><img src="docs/images/usage.png" alt="Usage: today’s spending, trends, and ranks" width="88%"><br><sub><b>Usage</b>: see today’s total, filter by date, scope or account, and click a bar to drill down</sub></td>
+  </tr>
+  <tr>
     <td width="50%"><img src="docs/images/models-cn.png" alt="Models view: WorkBuddy China"><br><sub><b>Models · China</b>: each model's id, native reasoning levels, context and multiplier, with subscriber priority, limited-time free and night discounts marked</sub></td>
     <td width="50%"><img src="docs/images/models-intl.png" alt="Models view: WorkBuddy AI"><br><sub><b>Models · WorkBuddy AI</b>: what a Free account can use first, Pro-only models dimmed below</sub></td>
   </tr>
@@ -71,6 +74,8 @@ Search for this project under Magpie's Plugins → Discover → Unofficial (「�
 
 ```sh
 magpie plugin add github:sabercomo/magpie-workbuddy-plus
+# Or install the stable release from npm; choose one path.
+magpie plugin add npm:magpie-workbuddy-plus
 ```
 
 Then open "WorkBuddy Plus" in Magpie's sidebar (or **http://127.0.0.1:3439**), check the account list and turn on the switches at the right of the 「国内版」 (China) and 「国际版」 (WorkBuddy AI) rows in 「今日定时」 (dark green is running, gray is paused). **Both are paused after a fresh install**; manual runs work either way.
@@ -215,6 +220,12 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 | Three consecutive network errors on one route | Timeouts, refused connections or resets (`ECONNRESET`) pause new scheduled runs on that route for 10 minutes. Manual runs are still available and a successful request on the same route clears the pause. The two versions share a pause only when they use the same proxy; direct connections and different proxies are tracked separately. |
 | Wake or restart | Catches up on slots due that day after sleep, retries failures and avoids duplicate runs after a restart. |
 
+### Board spending and Usage
+
+- The board shows credits earned today, personal spending and a seven-day spending trend separately for China and International. The default is Today. Use the date menu to pick Yesterday, Last 7 days or a date, or click a trend bar. The version-order button is available when showing both versions. The account list can sort by spending. Credits earned still show only today's grants and can be filtered by source.
+- The Usage tab defaults to Today. Select All to combine China personal, International personal and deduplicated enterprise team spending with per-scope subtotals (grants still count personal accounts only), or switch to China, International or Enterprise separately. Other date options are 7 days, one month, six months, all available history and a custom interval (up to 366 days). Click a bar to drill into its day or month. Account filters (including enterprise accounts) apply to totals, charts, rankings and recent deductions; the Enterprise view focuses on team spending and each login's own model breakdown and deductions.
+- Totals use Beijing time and come from WorkBuddy billing, including directly billed client usage, rather than Magpie gateway token counts. The latest seven days refresh with the board. Older spending comes from the local daily ledger, with missing dates requested on demand. All History shows the available records and automatically checks gaps in the last six months. Unavailable dates are not counted as zero; old dates retain only daily summaries, and past grants not already recorded are not reconstructed.
+
 ### Board views and account details
 
 **Accounts and credits**
@@ -262,8 +273,8 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 
 | Where | What you can do |
 | --- | --- |
-| Magpie sidebar | Board, Accounts & health, Tasks, Schedule & Logs and Models. Board shows the account count; Tasks badges due compensation, failed compensation reads and unsupported tasks only. |
-| Navigation and views | The control left of the title switches between horizontal tabs and sidebar and remembers the choice. Wide sidebar is resizable; narrow uses icons. The board's view picker shares a row with the version filter. |
+| Magpie sidebar | Board, Usage, Accounts & health, Tasks, Schedule & Logs and Models. Board shows the account count; Tasks badges due compensation, failed compensation reads and unsupported tasks only. |
+| Navigation and views | The control left of the title switches between horizontal tabs and sidebar and remembers the choice. Wide sidebar is resizable; narrow uses icons. The board's view picker shares a row with the version filter. In Settings → Navigation order, drag tabs or use the arrows; saving applies the same order to both layouts. |
 | Refresh and schedule | Refresh beside the update time. Use the separate Today's Schedule switches for each version; manual runs still work. |
 | Plugin version | The running plugin version appears below the title, before the balance update time. |
 | Run now | Run all, Buddy travel, growth tasks or claim-only from beside the run history. |
@@ -421,6 +432,7 @@ Compensation, blind-box, dynamic-expert and check-in protocol changes still **ne
 | `~/.config/workbuddy-plus/state.json` | Run history, de-duplication and paused tasks |
 | `state-backup-*/state.json` in the same directory | Original file kept when the backend detects corrupt run state; do not overwrite the active state file |
 | `~/.config/workbuddy-plus/service.log` | Service log |
+| `usage-history.json` | Local daily ledger of hashed account identities, credits spent and earned, request counts and per-model totals; no request text or credentials |
 | `page/data.js` in the plugin | Board snapshot for Magpie, updated by the service |
 | `~/Library/LaunchAgents/io.github.sabercomo.magpie-workbuddy-plus.plist` | Optional macOS background launch |
 
@@ -543,6 +555,13 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), remove that installation only if you want to follow the default branch, then run `magpie plugin add github:sabercomo/magpie-workbuddy-plus`. Note any host plugin options such as the port first so you can restore them. Do not delete Plus's settings or run history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.28 changes**
+
+- The board defaults to today's spending and keeps China and International separate. Each group shows today's grants, the selected period's spending and a seven-day trend. Switch group priority or sort the list by spending ([#39](https://github.com/sabercomo/magpie-workbuddy-plus/issues/39)).
+- The new Usage tab filters by scope (All, China, International or Enterprise), date and account. It has a drill-down gain-and-spend chart plus account and model rankings. All includes enterprise spending deduplicated by team; only personal accounts contribute grants, and balances remain separate.
+- Recent data is saved as daily summaries, and earlier spending is read on demand. Missing dates are not zero. Deduction details remain limited to recent requests, with no request text or credentials stored.
+- In Settings → Navigation order, drag tabs, use the arrows or restore the default. The saved order applies to horizontal tabs and the plugin sidebar.
 
 **v0.8.27 changes**
 

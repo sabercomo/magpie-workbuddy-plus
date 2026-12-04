@@ -2,7 +2,7 @@
 // background service rewrites, and asks for work by saving a request into
 // the plugin's options (see index.mjs).
 const $ = id => document.getElementById(id);
-const names = { "open-github": "打开 GitHub", all: "执行所有任务", "pause-tasks": "暂停任务", "resume-tasks": "恢复任务", activity: "连登活跃", tasks: "成长任务", sweep: "补领奖励", task: "执行单任务", travel: "猫猫旅行", buddy: "开盲盒", compensation: "领取补偿", bonus: "连登福利", night: "夜猫子", inspect: "查询状态", web: "国际版网页会话", refresh: "刷新余额", login: "添加国内版账号", "login-intl": "添加国际版账号", pause: "暂停国内版定时", resume: "开启国内版定时", "intl-on": "开启国际版定时", "intl-off": "暂停国际版定时", retry: "重试失败任务", cancel: "停止执行", config: "保存设置" };
+const names = { "usage-history": "历史用量", "open-github": "打开 GitHub", all: "执行所有任务", "pause-tasks": "暂停任务", "resume-tasks": "恢复任务", activity: "连登活跃", tasks: "成长任务", sweep: "补领奖励", task: "执行单任务", travel: "猫猫旅行", buddy: "开盲盒", compensation: "领取补偿", bonus: "连登福利", night: "夜猫子", inspect: "查询状态", web: "国际版网页会话", refresh: "刷新余额", login: "添加国内版账号", "login-intl": "添加国际版账号", pause: "暂停国内版定时", resume: "开启国内版定时", "intl-on": "开启国际版定时", "intl-off": "暂停国际版定时", retry: "重试失败任务", cancel: "停止执行", config: "保存设置" };
 let pending = null; // Non-task settings and maintenance requests.
 let requestStatus, requestCheck, snapshotFailed = false, controlsLocked = false;
 function receiptFor(id) {
@@ -121,6 +121,7 @@ function paintView(view, status, canSave) {
     onQueue: accounts => ask("tasks", { accounts }),
     onRunAction: (action, accounts) => ask(action, accounts ? { accounts } : {}),
     onRefresh: () => ask("refresh"),
+    onUsageHistory: range => ask("usage-history", range),
     onPauseAccount: (account, paused) => ask(paused ? "pause-tasks" : "resume-tasks", { accounts: [account] }),
     onPauseAccounts: (accounts, paused) => ask(paused ? "pause-tasks" : "resume-tasks", { accounts }),
     onConfig: config => ask("config", { config }).then(() => "已提交，等待后台保存"),
@@ -435,6 +436,7 @@ if (syncSection) {
 
 const kinds = ["daily", "tasks", "sweep", "night"], intlKinds = ["daily", "web"];
 let edited = false, initialSettings;
+const navEditor = WBBoard.navigationOrderEditor?.($("nav-order-settings"), () => { edited = true; });
 function fillTimes(view, form, readOnly) {
   const fillTime = (name, times) => {
     const input = form.elements[name];
@@ -448,6 +450,7 @@ function fill(view) {
   const form = $("settings-form");
   if (!view?.settings || edited) return;
   fillTimes(view, form, false);
+  navEditor?.load(view.settings.navOrder);
   const pick = form.elements["intl-model"], wanted = view.settings.intlWebModel || "auto", host = $("intl-model-pick");
   if (!host.firstChild?.open) {
     pick.value = wanted;
@@ -500,6 +503,7 @@ function readSettings(form) {
   return {
     schedules: Object.fromEntries(kinds.map(k => [k, scheduleTimes(fields[k].value)])),
     intlSchedules: Object.fromEntries(intlKinds.map(k => [k, scheduleTimes(fields[`intl-${k}`].value)])),
+    ...(navEditor ? { navOrder: navEditor.value() } : {}),
     intlWebModel: fields["intl-model"].value || "auto", intlWeb: fields["intl-web-on"].checked,
     campaignApp: fields["campaign-app"].checked, skillShare: fields["skill-share"].checked, buddyAuto: fields["buddy-auto"].checked,
     spread: Number(fields.spread.value || 0), timezone: fields.timezone.value.trim(), proxy: fields.proxy.value.trim(),

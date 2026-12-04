@@ -68,7 +68,7 @@
   const taskCardsSaved = store("wb-task-cards"), taskAccountsSaved = store("wb-task-accounts");
   let navSide = navSaved.get() === "side", layout;
 
-  const tabs = [["board", "看板"], ["accounts", "账号与健康"], ["tasks", "任务"], ["schedule", "定时与记录"], ["models", "模型"]];
+  const tabs = [["board", "看板"], ["usage", "用量"], ["accounts", "账号与健康"], ["tasks", "任务"], ["schedule", "定时与记录"], ["models", "模型"]];
   const boardViews = [["list", "列表"], ["rings", "圆环"], ["widgets", "小组件"]];
   const abroad = a => a.realm === "intl";
   let order = orderSaved.get() === "intl" ? "intl" : "cn", both = false;
@@ -101,6 +101,7 @@
   const copyIcon = '<rect x="5" y="5" width="8.5" height="8.5" rx="2"/><path d="M10.5 5V3.5a1.5 1.5 0 0 0-1.5-1.5H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5H5"/>';
   const tabIcons = {
     board: '<rect x="2" y="2.5" width="5" height="5" rx="1.2"/><rect x="9" y="2.5" width="5" height="5" rx="1.2"/><rect x="2" y="9.5" width="5" height="4" rx="1.2"/><rect x="9" y="9.5" width="5" height="4" rx="1.2"/>',
+    usage: '<path d="M2 13.5h12M4.5 10.5v-3m3.5 3V3m3.5 7.5V5.5"/>',
     accounts: '<circle cx="6" cy="5.5" r="2.3"/><path d="M2 13c0-2.2 1.8-4 4-4s4 1.8 4 4"/><path d="M10.5 7.5a2 2 0 1 0 0-4"/><path d="M12 13c0-1.6-.6-3-1.7-3.8"/>',
     tasks: '<path d="M2.5 4.5h11M2.5 8h6M2.5 11.5h5"/><path d="M10.2 10.5l1.5 1.5 2.8-3"/>',
     schedule: '<circle cx="8" cy="8.2" r="5.5"/><path d="M8 5.2v3.2l2.1 1.2"/>',
@@ -210,7 +211,7 @@
   }
 
   const again = () => { if (last) { switched = true; render(last[0], last[1]); } };
-  const goTab = next => { if (next !== "schedule") prizeRecord = null; tab = next; savedTab.set(next); switched = true; again(); };
+  const goTab = next => { if (next !== "board") { boardMenu = ""; boardDateDays = false; } if (next !== "schedule") prizeRecord = null; tab = next; savedTab.set(next); switched = true; again(); };
   const setMode = next => { mode = next; savedView.set(next); if (next !== "rings") focus = null; again(); };
 
   const kinds = { daily: "活跃 · 旅行 · 福利", tasks: "成长任务", sweep: "补领清扫", night: "夜猫子", "intl-daily": "活跃 · 签到 · 福利", "intl-web": "网页会话" };
@@ -898,8 +899,16 @@
       const got = personal.filter(a => earned(a, now).tone === "ok").length;
       facts.push(personal.length === 1 ? `每日奖励${earned(personal[0], now).label.replace(/^今日/, " 今日")}` : `每日奖励 ${got}/${personal.length} 今日到账`);
     }
-    facts.push(`近 7 天 ${num(credit)}`);
-    head.append(el("div", "wb-sub wb-group-meta", facts.join(" · ")));
+    if (!globalThis.WBUsage) facts.push(`近 7 天 ${num(credit)}`);
+    const meta = el("div", "wb-sub wb-group-meta");
+    if (facts.length) meta.append(el("span", undefined, facts.join(" · ")));
+    if (globalThis.WBUsage) {
+      if (facts.length) meta.append(el("span", "wb-meta-dot", "·"));
+      const jump = el("button", "wb-link-btn", "查看用量统计 →");
+      jump.type = "button"; jump.onclick = () => { WBUsage.enter(kind); goTab("usage"); };
+      meta.append(jump);
+    }
+    head.append(meta);
     return head;
   }
 
@@ -1072,7 +1081,7 @@
   const earningsOf = (a, day) => !a.enterprise && a.ledger?.earned?.day === day ? a.ledger.earned : null;
   const earnedValue = (snapshot, filter) => snapshot ? filter ? snapshot.modules?.[filter] || 0 : snapshot.total : null;
 
-  function earnedCard(kind, rows, day) {
+  function earnedCard(kind, rows, day, inStrip = false) {
     const personal = rows.filter(a => !a.enterprise);
     if (!personal.length) return {};
     const snapshots = personal.map(a => earningsOf(a, day)), ready = snapshots.filter(Boolean);
@@ -1081,7 +1090,7 @@
     const single = personal.length === 1, folded = !single && earnedFolded.has(kind);
     const compact = single || folded, card = el("section", `wb-earned${compact ? " compact" : ""}`);
     const picked = earnedFilter.get(kind);
-    const filter = !compact && mods.some(m => m.key === picked) ? picked : null;
+    const filter = (inStrip || !compact) && mods.some(m => m.key === picked) ? picked : null;
     if (!filter) earnedFilter.delete(kind);
     card.dataset.earnedRealm = kind;
     const realmLabel = kind === "intl" ? "国际版" : "国内版";
@@ -1089,6 +1098,34 @@
     const amount = earnedText(ready.length ? total : null);
     const missing = personal.length - ready.length;
     const missingText = missing ? ready.length ? `${missing} 个账号积分未更新` : "积分流水未更新" : "";
+    if (inStrip) {
+      card.className = "wb-realm-cell";
+      const top = line(el("span", "wb-label", "今日获得"),
+        el("span", "wb-sub", filter ? earnedLabel.get(filter) : "不含企业"));
+      const n = filter ? mods.find(m => m.key === filter)?.value : ready.length ? total : null;
+      const fig = el("div", "wb-realm-figure");
+      fig.append(el("strong", `wb-realm-number${n != null ? " wb-gain" : ""}`, earnedText(n)), el("span", "wb-sub", "积分"));
+      card.append(top, fig);
+      const chips = el("div", "wb-src-chips"), bar = el("div", "wb-earned-bar");
+      chips.setAttribute("role", "group"); chips.setAttribute("aria-label", "按来源筛选今日获得");
+      bar.setAttribute("aria-hidden", "true");
+      for (const m of mods) {
+        const part = el("span", `wb-earned-tone-${m.i}${filter && filter !== m.key ? " dim" : ""}`);
+        part.style.flexGrow = String(m.value); bar.append(part);
+        const b = el("button", "wb-src-chip");
+        b.type = "button"; b.dataset.usageControl = `earned:${kind}:${m.key}`;
+        b.setAttribute("aria-pressed", String(filter === m.key));
+        const dot = el("i", `wb-earned-tone-${m.i}`);
+        dot.setAttribute("aria-hidden", "true");
+        b.append(dot, `${m.label} ${earnedText(m.value)}`);
+        b.onclick = () => { if (m.key === filter) earnedFilter.delete(kind); else earnedFilter.set(kind, m.key); again(); };
+        chips.append(b);
+      }
+      if (mods.length > 1) card.append(bar);
+      if (mods.length) card.append(chips);
+      if (missingText || !mods.length) card.append(el("span", "wb-sub", missingText || "今日暂无新到账积分"));
+      return { card, filter };
+    }
     const lead = el("span", "wb-earned-lead");
     lead.append(el("span", "wb-label", "今日获得"), el("strong", `wb-earned-total${ready.length ? " wb-gain" : ""}`, amount));
     if (single) {
@@ -1169,7 +1206,135 @@
     return { card, filter };
   }
 
-  function account(a, now, earnings) {
+  let boardWhen = "today", spendSort = false;
+  const boardDates = now => globalThis.WBUsage?.recentRange(now, "Asia/Shanghai");
+  function boardSpending(now) {
+    const dates = boardDates(now);
+    if (!dates) return null;
+    const today = dates.at(-1), yesterday = dates.at(-2);
+    if (boardWhen !== "week" && boardWhen !== "yesterday" && !dates.includes(boardWhen)) boardWhen = "today";
+    const d = boardWhen === "today" ? today : boardWhen === "yesterday" ? yesterday : boardWhen;
+    return { dates, selected: boardWhen === "week" ? dates : [d],
+      label: boardWhen === "week" ? "近 7 天消耗" : d === today ? "今日消耗" : d === yesterday ? "昨日消耗" : `${d.slice(5).replace("-", "/")} 消耗` };
+  }
+  const debit = (account, dates) => globalThis.WBUsage.stats(last?.[1], account, dates);
+  function periodButton(d, dates, callback) {
+    const last = dates.at(-1), prev = dates.at(-2);
+    callback(d === last ? "today" : d === prev ? "yesterday" : d);
+  }
+  function spendStrip(kind, rows, earned, range) {
+    const label = kind === "cn" ? "国内版" : "国际版", personal = rows.filter(a => !a.enterprise);
+    const values = personal.map(a => debit(a, range.selected)), present = values.filter(v => v.credit != null);
+    const sum = list => list.reduce((v, x) => v + Math.round(x * 100), 0) / 100;
+    const amount = WBUsage.amount(present.length ? sum(present.map(v => v.credit)) : null);
+    const first = el("section", "wb-realm-cell");
+    first.append(line(el("span", "wb-label", range.label), el("span", "wb-sub",
+      range.selected.length > 1 && present.length && values.every(v => v.seen === range.selected.length)
+        ? `日均 ${fine(sum(present.map(v => v.credit)) / range.selected.length)}` : "")));
+    const number = line(el("strong", "wb-realm-number", amount), el("span", "wb-sub", "积分"));
+    number.className = "wb-realm-figure"; first.append(number);
+    const missing = values.filter(v => v.seen < range.selected.length).length;
+    const caption = present.length ? `${present.length} 个个人账号 · ${present.reduce((n, d) => n + d.count, 0)} 次请求` :
+      personal.length ? "用量暂未更新" : "没有个人账号";
+    first.append(el("span", "wb-sub", caption + (present.length && missing ? ` · ${missing} 个记录不全` : "")));
+    const teamItems = WBUsage.teams(last?.[1], rows).map(a => debit(a, range.selected).credit).filter(Number.isFinite);
+    if (teamItems.length) first.append(el("span", "wb-sub", `企业 ${fine(sum(teamItems))} · 单列`));
+    const third = el("section", "wb-realm-cell");
+    third.append(line(el("span", "wb-label", "近 7 天趋势"), el("span", "wb-sub", range.selected.map(d => d.slice(5).replace("-", "/")).filter((_, i, a) => !i || i === a.length - 1).join("–"))));
+    const bars = el("div", "wb-mini-bars"), counts = range.dates.map(d => {
+      const hits = personal.map(a => debit(a, [d]).credit).filter(Number.isFinite);
+      return hits.length ? sum(hits) : null;
+    });
+    bars.setAttribute("aria-label", `${label}近 7 天消耗趋势`); bars.setAttribute("role", "group");
+    const max = Math.max(1, ...counts);
+    range.dates.forEach((d, i) => {
+      const b = el("button", "wb-mini-day"), track = el("span", "wb-mini-day-track"), fill = el("span", "wb-mini-day-fill");
+      b.type = "button"; b.dataset.usageControl = `board-chart:${kind}:${d}`;
+      b.title = `${d}：${counts[i] == null ? "暂未更新" : fine(counts[i]) + " 积分"}`;
+      b.setAttribute("aria-label", b.title); b.setAttribute("aria-pressed", String(range.selected.includes(d)));
+      fill.style.height = `${counts[i] > 0 ? Math.max(12, counts[i] * 100 / max) : counts[i] === 0 ? 8 : 0}%`;
+      b.onclick = () => periodButton(d, range.dates, key => { boardWhen = key; again(); });
+      track.append(fill); b.append(track, el("small", undefined, i === 6 ? "今" : i === 5 ? "昨" : String(+d.slice(-2)))); bars.append(b);
+    });
+    third.append(bars);
+    const strip = el("section", "wb-realm-kpis");
+    strip.setAttribute("aria-label", `${label}收支与 7 天趋势`);
+    strip.append(...(earned ? [earned] : []), first, third);
+    return strip;
+  }
+  let boardMenu = "", boardDateDays = false;
+  const downIcon = '<path d="m4.5 6 3.5 3.5L11.5 6"/>';
+  const orderIcon = '<path d="M4.5 12V4L2 6.5m2.5-2.5L7 6.5M11.5 4v8L9 9.5m2.5 2.5L14 9.5"/>';
+  function boardFilterMenu(key, label, ...contents) {
+    const box = el("details", "ua-pop wb-board-menu"), summary = el("summary"), menu = el("div", "ua-menu");
+    box.open = boardMenu === key;
+    summary.dataset.usageControl = key;
+    summary.title = label;
+    summary.setAttribute("aria-label", label);
+    summary.append(...contents);
+    box.append(summary, menu);
+    box.ontoggle = () => {
+      if (!box.isConnected) return;
+      if (box.open) boardMenu = key;
+      else if (boardMenu === key) {
+        boardMenu = "";
+        if (key === "board-day-picker") boardDateDays = false;
+      }
+    };
+    box.onkeydown = e => {
+      if (e.key !== "Escape" || !box.open) return;
+      e.stopPropagation();
+      e.preventDefault();
+      box.open = false;
+      summary.focus();
+    };
+    return { box, menu, summary, select: next => {
+      boardMenu = ""; boardDateDays = false;
+      box.open = false; summary.focus(); next();
+    } };
+  }
+  function boardOption(label, selected, click) {
+    const b = el("button", "ua-menu-choice", label);
+    b.type = "button";
+    if (selected != null) b.setAttribute("aria-pressed", String(selected));
+    b.onclick = click;
+    return b;
+  }
+  function boardTimeFilter(info) {
+    const presets = [["today", "今日"], ["yesterday", "昨日"], ["week", "近 7 天"]];
+    const name = presets.find(([k]) => k === boardWhen)?.[1] || info.selected[0].slice(5).replace("-", "/");
+    const dateIcon = icon('<rect x="2.5" y="4" width="11" height="9" rx="1.5"/><path d="M5.5 2.5v3m5-3v3M2.5 7h11"/>');
+    dateIcon.setAttribute("class", "wb-date-icon");
+    const { box, menu, select } = boardFilterMenu("board-day-picker", `消耗日期：${name}`, dateIcon, el("span", undefined, name), icon(downIcon, 11));
+    box.className += " wb-board-period";
+    const pick = value => select(() => { boardWhen = value; again(); });
+    const draw = () => {
+      if (boardDateDays) {
+        const back = boardOption("‹ 时间范围", null, () => show(false));
+        menu.replaceChildren(back, el("hr"), ...[...info.dates].reverse().map((d, i) =>
+          boardOption(d.slice(5).replace("-", "/") + (i === 0 ? " · 今日" : i === 1 ? " · 昨日" : ""),
+            info.selected.length === 1 && info.selected[0] === d, () => periodButton(d, info.dates, pick))));
+      } else {
+        const custom = boardOption("按日", !presets.some(([key]) => key === boardWhen), () => show(true));
+        custom.append(el("span", "wb-sub", "›"));
+        menu.replaceChildren(...presets.map(([key, label]) => boardOption(label, boardWhen === key, () => pick(key))), el("hr"), custom);
+      }
+    };
+    const show = sub => { boardDateDays = sub; draw(); menu.firstChild?.focus(); };
+    const toggle = box.ontoggle;
+    box.ontoggle = () => { toggle(); if (box.isConnected && !box.open) draw(); };
+    draw();
+    return box;
+  }
+  function boardViewMenu() {
+    const label = boardViews.find(([k]) => k === mode)?.[1] || "列表";
+    const { box, menu, select } = boardFilterMenu("board-view-menu", `显示方式：${label}`, icon(viewIcons[mode]));
+    box.className += " wb-board-view-menu";
+    menu.append(...boardViews.map(([key, name]) => boardOption(name, key === mode, () => select(() => setMode(key)))));
+    return box;
+  }
+
+  function account(a, now, earnings, spending) {
     const wrap = el("div", "wb-acct"), row = el("button", "wb-row"), panel = el("div", "wb-detail"), inner = el("div", "wb-detail-in");
     const id = `wb-detail-${String(a.id).replace(/[^\w-]/g, "_")}`, open = expanded.has(a.id);
     row.type = "button";
@@ -1191,10 +1356,17 @@
     row.append(el("span", "wb-avatar", Array.from(a.name || "?")[0]), who, money);
     if (earnings) {
       const snapshot = earningsOf(a, earnings.day), value = earnedValue(snapshot, earnings.filter);
-      const earned = el("span", `wb-earned-value${value > 0 ? " wb-gain" : " wb-sub"}`, earnedText(value));
+      const earned = el("span", `wb-earned-value${value > 0 ? " wb-gain" : " wb-sub"}${a.enterprise ? " is-ent-empty" : ""}`, earnedText(value));
       earned.title = a.enterprise ? "企业额度不计入" : value == null ? "积分流水未更新" : `${earnedLabel.get(earnings.filter) || "今日获得"} ${earnedText(value)} 积分`;
       row.append(earned);
       row.className += " wb-row-earnings";
+    }
+    if (spending) {
+      const value = debit(a, spending.selected).credit;
+      const spent = el("span", "wb-spend-col", value > 0 ? `−${fine(value)}` : value === 0 ? "0" : "—");
+      spent.title = `${spending.label}${a.enterprise ? "（企业团队）" : ""}：${value == null ? "用量暂未更新" : fine(value) + " 积分"}`;
+      spent.setAttribute("aria-label", spent.title);
+      row.className += ` wb-with-spend${a.enterprise ? " wb-ent-row" : ""}`; row.append(spent);
     }
     row.append(glance, el("span", "wb-chevron", "›"));
 
@@ -1221,21 +1393,32 @@
   }
 
   function listView(rows, now) {
-    const box = el("div", "wb-view-list"), day = earnedDay.format(now);
+    const box = el("div", "wb-view-list"), day = earnedDay.format(now), spending = boardSpending(now);
     builds(rows).forEach(([kind, mine], i) => {
       const group = el("section", "wb-group"), list = el("div", "wb-list");
       group.setAttribute("aria-label", kind === "intl" ? "国际版" : "国内版");
-      const earned = earnedCard(kind, mine, day);
+      const earned = earnedCard(kind, mine, day, !!spending);
       if (i === 0 || earned.card) {
         const head = el("div", `wb-row wb-list-head${earned.card ? " wb-row-earnings" : ""}`);
         head.append(el("span"), el("span", undefined, "账号"), el("span", undefined, "积分 · 按作废先后"));
         if (earned.card) head.append(el("span", "wb-earned-value", earned.filter ? `今日 · ${earnedLabel.get(earned.filter)}` : "今日获得"));
+        if (spending) {
+          const sort = el("button", "wb-sort-head wb-spend-col", spending.label + (spendSort ? " ↓" : " ↕"));
+          sort.type = "button"; sort.dataset.usageControl = "spend-sort:" + kind;
+          sort.title = spendSort ? "恢复默认顺序" : `按${spending.label}从高到低排序`;
+          sort.setAttribute("aria-pressed", String(spendSort));
+          sort.onclick = () => { spendSort = !spendSort; again(); };
+          head.className += " wb-with-spend"; head.append(sort);
+        }
         head.append(el("span", undefined, "今日 · 7 天"), el("span"));
         list.append(head);
       }
-      for (const a of mine) list.append(account(a, now, earned.card ? { day, filter: earned.filter } : null));
+      const ordered = spending && spendSort ? [...mine].sort((a,b) => +a.enterprise - +b.enterprise ||
+        (debit(b, spending.selected).credit ?? -Infinity) - (debit(a, spending.selected).credit ?? -Infinity)) : mine;
+      for (const a of ordered) list.append(account(a, now, earned.card ? { day, filter: earned.filter } : null, spending));
       group.append(groupHead(kind, mine, now, i === 0));
-      if (earned.card) group.append(earned.card);
+      if (spending) group.append(spendStrip(kind, mine, earned.card, spending));
+      else if (earned.card) group.append(earned.card);
       group.append(list);
       box.append(group);
     });
@@ -1244,15 +1427,16 @@
   }
 
   function ringsView(rows, now) {
-    const box = el("div", "wb-view-rings"), day = earnedDay.format(now);
+    const box = el("div", "wb-view-rings"), day = earnedDay.format(now), spending = boardSpending(now);
     if (focus && !rows.some(a => a.id === focus)) focus = null;
     box.append(segs([["all", "全部"], ...rows.map(a => [a.id, a.enterprise ? "企业" : a.name])], focus || "all", v => { focus = v === "all" ? null : v; again(); }, "选择账号"));
     if (!focus) {
       builds(rows).forEach(([kind, mine], i) => {
         const group = el("section", "wb-group"), grid = el("div", "wb-ringcards");
-        const { card: earned, filter } = earnedCard(kind, mine, day);
+        const { card: earned, filter } = earnedCard(kind, mine, day, !!spending);
         group.append(groupHead(kind, mine, now, i === 0, true));
-        if (earned) group.append(earned);
+        if (spending) group.append(spendStrip(kind, mine, earned, spending));
+        else if (earned) group.append(earned);
         group.append(grid);
         box.append(group);
         for (const a of mine) {
@@ -1264,6 +1448,7 @@
             el("span", "wb-sub", r ? (done === all ? "今日全部完成" : `今日完成 ${done}/${all}`) : `近 7 天 ${num(a.usage?.credit)} 积分`));
           const value = earnedValue(earningsOf(a, day), filter);
           if (value != null) card.append(el("span", "wb-gain", `${earnedLabel.get(filter) || "今日获得"} ${earnedText(value)}`));
+          if (spending) card.append(el("span", "wb-sub", `${spending.label} ${WBUsage.amount(debit(a, spending.selected).credit)}`));
           card.onclick = () => { focus = a.id; again(); };
           grid.append(card);
         }
@@ -1290,6 +1475,7 @@
     money.append(amount);
     if (a.balance?.packages.length) money.append(timeline(a.balance, now));
     const use = el("div", "wb-card"), u = a.usage;
+    if (spending) use.append(line(el("span", "wb-label", spending.label), el("span", "wb-sub", `${WBUsage.amount(debit(a, spending.selected).credit)} 积分`)));
     use.append(line(el("span", "wb-label", "近 7 天用量"), el("span", "wb-sub", u ? `${num(u.credit)} 积分 · ${u.count} 次` : a.errors.usage || "")));
     if (u) { use.append(bars(u)); if (u.models.length) use.append(el("div", "wb-sub", u.models.map(m => `${m.model} ${num(m.credit)}`).join(" · "))); }
     side.append(money, use);
@@ -1357,9 +1543,19 @@
       credits.append(row);
     }
 
-    const used = rows.filter(a => a.usage), total = used.reduce((s, a) => s + a.usage.credit, 0);
-    const usage = widget("m", "", "近 7 天用量");
-    usage.append(el("strong", "wb-w-corner", `${num(total)} 积分`));
+    const spending = boardSpending(now);
+    const used = (spending ? personal : rows).filter(a => a.usage), total = used.reduce((s, a) => s + a.usage.credit, 0);
+    const usage = widget("m", "", spending?.label || "近 7 天用量");
+    const usageCorner = el("strong", "wb-w-corner", spending ? "" : `${num(total)} 积分`);
+    if (spending) {
+      const parts = builds(personal).map(([kind, rows]) => {
+        const values = rows.map(a => debit(a, spending.selected).credit).filter(Number.isFinite);
+        const value = values.length ? values.reduce((sum, v) => sum + v, 0) : null;
+        return `${kind === "intl" ? "国际" : "国内"} ${WBUsage.amount(value)}`;
+      });
+      usageCorner.textContent = parts.join(" · ") || "—";
+    }
+    usage.append(usageCorner);
     if (used.length) {
       const span = used[0].usage.days.map(x => x.date), sums = span.map(day => used.reduce((s, a) => s + (a.usage.days.find(x => x.date === day)?.credit || 0), 0)), top = Math.max(...sums, 1);
       const chart = el("div", "wb-chart wb-stack");
@@ -1367,6 +1563,7 @@
         const col = el("div", "wb-col"), stack = el("div", "wb-stack-col");
         stack.style.height = `${Math.max(3, sums[i] / top * 100)}%`;
         used.forEach((a, k) => { const credit = a.usage.days.find(x => x.date === day)?.credit || 0; if (!credit) return; const seg = el("span", `wb-acc-${k % 3}`); seg.style.flexGrow = String(credit); seg.title = `${a.name} ${day}：${num(credit)} 积分`; stack.append(seg); });
+        if (spending && !spending.selected.includes(day)) col.classList.add("wb-usage-dim");
         col.append(stack, el("small", undefined, day.slice(8)));
         chart.append(col);
       });
@@ -1605,24 +1802,45 @@
     if (!both && realmFilter !== "all") realmFilter = "all";
     const shownRows = realmFilter === "all" ? rows : rows.filter(a => realmFilter === "intl" ? abroad(a) : !abroad(a));
 
-    const toolbar = el("div", "wb-board-toolbar");
-    const leftControls = el("div", "wb-board-filters");
+    const toolbar = el("div", "wb-board-toolbar wb-board-controls");
+    const leftControls = el("div", "wb-board-filters"), rightControls = el("div", "wb-view-switch");
+    const spending = boardSpending(now);
     if (both) {
       const cnCount = rows.filter(a => !abroad(a)).length, intlCount = rows.filter(abroad).length;
-      leftControls.append(segs([["all", `全部 ${rows.length}`], ["cn", `国内版 ${cnCount}`], ["intl", `国际版 ${intlCount}`]], realmFilter, v => { realmFilter = v; again(); }, "版本筛选"));
-      if (realmFilter === "all" && mode !== "widgets") {
-        const swap = el("button", "wb-swap-btn", `⇅ ${order === "cn" ? "国内版优先" : "国际版优先"}`);
-        swap.type = "button";
-        swap.title = "切换国内版与国际版显示先后";
-        swap.onclick = () => { order = order === "cn" ? "intl" : "cn"; orderSaved.set(order); again(); };
-        leftControls.append(swap);
+      const opts = [["all", "全部", rows.length], ["cn", "国内版", cnCount], ["intl", "国际版", intlCount]];
+      const realms = segs(opts.map(([key, label, count]) => [key, `${label} ${count}`]), realmFilter,
+        value => { realmFilter = value; again(); }, "版本筛选", null, "usageControl");
+      realms.className += " wb-board-realms";
+      for (const [i, [key, label, count]] of opts.entries()) {
+        const b = realms.children[i];
+        b.dataset.usageControl = "board-realm:" + key;
+        b.setAttribute("aria-label", `${label} ${count}`);
+        b.replaceChildren(el("span", undefined, label), el("span", "wb-board-count", String(count)));
       }
-    } else {
-      leftControls.append(el("span", "wb-sub", `共 ${rows.length} 个账号`));
+      const [, current, count] = opts.find(([key]) => key === realmFilter);
+      const { box: picker, menu, select } = boardFilterMenu("board-realm-menu", `版本筛选：${current} ${count}`,
+        el("span", undefined, `${current} ${count}`), icon(downIcon, 10));
+      picker.className += " wb-board-realm-menu";
+      menu.append(...opts.map(([key, label, n]) => boardOption(`${label} ${n}`, key === realmFilter,
+        () => select(() => { realmFilter = key; again(); }))));
+      leftControls.append(realms, picker);
+    } else leftControls.append(el("span", "wb-sub wb-board-account-count", `共 ${rows.length} 个账号`));
+    if (both && realmFilter === "all") {
+      const preferred = order === "cn" ? "国内版优先" : "国际版优先";
+      const swap = el("button", "wb-swap-btn");
+      swap.type = "button";
+      swap.dataset.usageControl = "board-swap";
+      swap.title = `${preferred} · 切换版别顺序`;
+      swap.setAttribute("aria-label", preferred);
+      swap.append(icon(orderIcon), el("span", undefined, preferred));
+      swap.onclick = () => { order = order === "cn" ? "intl" : "cn"; orderSaved.set(order); again(); };
+      leftControls.append(swap);
     }
-
-    const rightControls = el("div", "wb-view-switch");
-    rightControls.append(el("span", "wb-sub wb-view-label", "显示方式"), segs(boardViews, mode, setMode, "切换显示方式", viewIcons));
+    const viewSwitch = segs(boardViews, mode, setMode, "切换显示方式", viewIcons, "usageControl");
+    viewSwitch.className += " wb-board-view-wide";
+    for (const b of viewSwitch.children) b.dataset.usageControl = "board-mode:" + b.dataset.usageControl;
+    if (spending) rightControls.append(boardTimeFilter(spending));
+    rightControls.append(viewSwitch, boardViewMenu());
     toolbar.append(leftControls, rightControls);
     box.append(toolbar);
 
@@ -2039,10 +2257,100 @@
     return box;
   }
 
+  function navOrder(raw) {
+    const keys = tabs.map(([key]) => key);
+    const valid = new Set(Array.isArray(raw) ? raw.filter(key => keys.includes(key)) : []);
+    return [...valid, ...keys.filter(key => !valid.has(key))];
+  }
+
+  function navigationOrderEditor(root, onChange) {
+    const list = root?.querySelector?.("[data-nav-list]"), reset = root?.querySelector?.("[data-nav-reset]");
+    const status = root?.querySelector?.("[data-nav-status]");
+    if (!list || !reset || !status) return null;
+    const labels = new Map(tabs), defaults = navOrder(), same = (a, b) => a.join() === b.join();
+    const arrows = {
+      up: '<path d="M8 12V4M4.5 7.5 8 4l3.5 3.5"/>', down: '<path d="M8 4v8M4.5 8.5 8 12l3.5-3.5"/>',
+      grip: '<path d="M5 4h.1m5.9 0h.1M5 8h.1m5.9 0h.1M5 12h.1m5.9 0h.1" stroke-width="2.4"/>'
+    };
+    let saved = defaults, draft = [], drag;
+    const clearDrag = () => {
+      for (const row of list.children) row.classList.remove("nav-dragging", "nav-before", "nav-after");
+      drag = null;
+    };
+    const move = (key, to, via) => {
+      const from = draft.indexOf(key);
+      if (from === to || to < 0 || to >= draft.length) return;
+      const next = [...draft];
+      next.splice(from, 1); next.splice(to, 0, key);
+      draw(next, key, via);
+      status.textContent = `${labels.get(key)}移到第 ${to + 1} 位`;
+      onChange?.();
+    };
+    function draw(next, focused, via) {
+      draft = next;
+      reset.setAttribute("aria-disabled", String(same(next, defaults)));
+      list.replaceChildren(...next.map((key, i) => {
+        const row = el("li", "wb-nav-order-row"), rail = el("div", "wb-nav-order-controls"), who = el("span", "wb-nav-order-label");
+        row.dataset.key = key; who.append(icon(tabIcons[key], 15), labels.get(key));
+        const control = (kind, label) => {
+          const b = el("button", "wb-nav-order-control");
+          b.type = "button"; b.title = label; b.dataset.navMove = kind;
+          b.setAttribute("aria-label", `${labels.get(key)}：${label}`); b.append(icon(arrows[kind], 15));
+          return b;
+        };
+        const grip = control("grip", "拖动排序");
+        grip.className += " wb-nav-order-grip";
+        grip.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+        grip.onpointerdown = e => {
+          if (!e.isPrimary || e.button !== 0) return;
+          e.preventDefault(); grip.focus({ preventScroll: true }); grip.setPointerCapture(e.pointerId);
+          drag = { key, y: e.clientY, target: null };
+        };
+        grip.onpointermove = e => {
+          if (drag?.key !== key || (drag.target == null && Math.abs(e.clientY - drag.y) < 5)) return;
+          row.classList.add("nav-dragging");
+          for (const n of list.children) n.classList.remove("nav-before", "nav-after");
+          const other = [...list.children].filter(n => n !== row);
+          const before = other.find(n => { const rect = n.getBoundingClientRect(); return e.clientY < rect.top + rect.height / 2; });
+          drag.target = before ? other.indexOf(before) : other.length;
+          if (before) before.classList.add("nav-before"); else other.at(-1)?.classList.add("nav-after");
+        };
+        grip.onpointerup = () => {
+          const target = drag?.target; clearDrag();
+          if (target != null) move(key, target, "grip");
+        };
+        grip.onpointercancel = grip.onlostpointercapture = clearDrag;
+        grip.onkeydown = e => {
+          if (!e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+          e.preventDefault(); move(key, i + (e.key === "ArrowUp" ? -1 : 1), "grip");
+        };
+        for (const [kind, label, delta] of [["up", "上移", -1], ["down", "下移", 1]]) {
+          const b = control(kind, label);
+          b.setAttribute("aria-disabled", String(i + delta < 0 || i + delta >= next.length));
+          b.onclick = () => move(key, i + delta, kind);
+          rail.append(b);
+        }
+        row.append(grip, who, rail);
+        return row;
+      }));
+      if (focused) [...list.children].find(n => n.dataset.key === focused)?.querySelector(`[data-nav-move="${via}"]`)?.focus({ preventScroll: true });
+    }
+    reset.onclick = () => {
+      if (same(draft, defaults)) return;
+      draw([...defaults]); status.textContent = "已恢复默认顺序"; onChange?.();
+    };
+    return {
+      load(value) { saved = navOrder(value); if (!same(draft, saved)) draw([...saved]); return [...saved]; },
+      value: () => [...draft],
+      changed: () => !same(draft, saved)
+    };
+  }
+
   function navBar(className) {
     const nav = el("nav", `wb-nav ${className}`);
     nav.setAttribute("aria-label", "主导航");
     for (const [key, label] of tabs) {
+      if (key === "usage" && !globalThis.WBUsage) continue;
       const button = el("button", "wb-nav-tab");
       button.type = "button";
       button.dataset.tab = key;
@@ -2155,6 +2463,16 @@
       return;
     }
 
+    const desiredNav = navOrder(view?.settings?.navOrder);
+    for (const nav of [topNav, sideNav]) {
+      const buttons = [...nav.children], byKey = new Map(buttons.map(b => [b.dataset.tab, b]));
+      const ordered = desiredNav.flatMap(key => byKey.has(key) ? [byKey.get(key)] : []);
+      if (ordered.some((node, i) => node !== buttons[i])) {
+        const active = document.activeElement;
+        nav.append(...ordered);
+        if (ordered.includes(active)) active.focus({ preventScroll: true });
+      }
+    }
     const openCount = taskBadgeCount(rows);
     const badges = { board: `${rows.length} 账号`, tasks: openCount ? `${openCount} 待办` : "" };
     for (const nav of [topNav, sideNav]) {
@@ -2169,11 +2487,13 @@
       }
     }
     const focusedScope = document.activeElement?.dataset.accountScope;
+    const usageControl = document.activeElement?.dataset.usageControl;
     let body;
     if (tab === "accounts") body = accountsView(rows, view, now);
     else if (tab === "tasks") body = tasksView(rows, now);
     else if (tab === "schedule") body = scheduleWorkbench(view, now);
     else if (tab === "models") body = modelsView(view);
+    else if (tab === "usage" && globalThis.WBUsage) body = WBUsage.render(rows, view, now, hooks.onUsageHistory);
     else body = boardTab(rows, view, now);
 
     if (switched) { body.className = `${body.className || ""} wb-enter`.trim(); switched = false; }
@@ -2181,6 +2501,7 @@
       for (const button of body.querySelectorAll(".wb-task-run,.wb-task-run-all,.wb-task-sweep,.wb-work-button")) button.disabled = true;
     }
     content.replaceChildren(body);
+    if (usageControl) [...content.querySelectorAll("[data-usage-control]")].find(n => n.dataset.usageControl === usageControl && n.getClientRects?.().length)?.focus({ preventScroll: true });
     if (tab === "accounts" && focusedScope) document.getElementById(`wb-account-scope-${focusedScope}`).focus({ preventScroll: true });
   }
 
@@ -2234,5 +2555,5 @@
 
   function showRecords() { prizeRecord = null; workTab = "runs"; recordChannel = "all"; recordsFailed = false; goTab("schedule"); }
 
-  globalThis.WBBoard = { showRecords, render, when, showVersion, serviceStatus, boardPlaceholder, keepHeaderMenusInBounds, picker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges };
+  globalThis.WBBoard = { showRecords, render, when, showVersion, serviceStatus, boardPlaceholder, keepHeaderMenusInBounds, picker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges, navigationOrderEditor };
 })();

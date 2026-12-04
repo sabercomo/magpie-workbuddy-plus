@@ -8,7 +8,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { accounts, calendar, checkins, initialize, intlAccount, intlSchedules, loadState, magpieDir, maskProxy, plan, proxyFor, publicAccount, publicConfig, readJSON, settle, validateConfig, version, writeJSON } from "./storage.mjs";
 import { WorkBuddyClient } from "./client.mjs";
 import { actions, perform } from "./engine.mjs";
-import { checkin, collect, usageSince, writePage } from "./board.mjs";
+import { checkin, collect, usageSince, usageWindow, writePage } from "./board.mjs";
+import { billingTimezone, dayRange, missingWindows, UsageHistory } from "./usage-history.mjs";
 import { ledger } from "./history.mjs";
 import { routingRefusals } from "./limits.mjs";
 import { chinaModels, enterpriseModels, intlModels } from "./models.mjs";
@@ -43,7 +44,7 @@ function networkRoute(config, realm) {
 }
 
 const boardSource = (config, a) => [config.magpieDir, a.id, a.key, a.auth.enterpriseId, a.auth.domain];
-const usageScope = (config, a) => JSON.stringify([...boardSource(config, a), config.timezone]);
+const usageScope = (config, a) => JSON.stringify(boardSource(config, a));
 function recentUsage(first, other, oldestDay) {
   const rows = new Map([...other, ...first].map(r => [r.rid, r]));
   return [...rows.values()].filter(r => r.when.slice(0, 10) >= oldestDay).sort((a, b) => b.at - a.at).slice(0, 50);
@@ -161,6 +162,7 @@ export class Runner {
     this.board = { at: 0, accounts: [] };
     this.boardStale = true;
     this.usageSamples = new Map();
+    this.usageHistory = new UsageHistory(dir);
     this.modelSnapshot = null;
     this.state = loadState(dir);
     delete this.state.network; // The old global pause has no attributable route.
@@ -209,7 +211,7 @@ export class Runner {
     return { version, config: publicConfig(config), syncPaused: syncView(config.magpieDir)?.paused === true, intlSchedules: intlSchedules(config), intlModels: (this.board.models?.intl?.models || []).map(({ id, name, rate, promo, tier }) => ({ id, name, rate, promo, tier })), accounts: this.list().map(publicAccount), jobs: this.state.jobs.filter(visibleJob), daily: this.state.daily, slots: this.state.slots };
   }
   // A job queued or running: the service must not be swapped out under it.
-  working() { return this.controllers.size > 0 || this.state.jobs.some(j => ["running", "queued"].includes(j.status)); }
+  working() { return !!this.usageBackfill || this.controllers.size > 0 || this.state.jobs.some(j => ["running", "queued"].includes(j.status)); }
   recoveryDay(day, timezone) {
     return this.state.recoveredAt > 0 && day === calendar(new Date(this.state.recoveredAt), timezone).day;
   }
@@ -246,6 +248,8 @@ export class Runner {
   boardView() {
     const config = this.config(), found = checkins(config), { day } = calendar(new Date(), config.timezone);
     const now = Date.now();
+    let usageHistory = {};
+    try { usageHistory = this.usageHistory.public(config, this.list()); } catch {}
     const sync = syncView(config.magpieDir), syncPaused = sync?.paused === true;
     const schedulePaused = syncPaused || this.recoveryDay(day, config.timezone);
     if (sync?.target) {
@@ -271,7 +275,8 @@ export class Runner {
     return {
       version, generated: new Date().toISOString(), panel: this.panel, at: this.board.at, refreshing: !!this.boarding, enabled: config.enabled && !schedulePaused, intlEnabled: config.intlEnabled && !schedulePaused, schedules: config.schedules, intlSchedules: intlSchedules(config), sync,
       // What Magpie's page shows in its settings, for installs whose local panel can't be reached (Docker).
-      settings: { timezone: config.timezone, spread: this.spread(config), proxy: maskProxy(config.proxy), intlProxy: maskProxy(config.intlProxy || ""), intlWebModel: config.intlWebModel || "auto", intlWeb: config.intlWeb !== false, campaignApp: config.campaignApp === true, skillShare: config.skillShare, buddyAuto: config.buddyAuto === true, concurrency: config.concurrency, tasksCacheTtl: config.tasksCacheTtl, progressCacheHours: config.progressCacheHours },
+      settings: { navOrder: config.navOrder, timezone: config.timezone, spread: this.spread(config), proxy: maskProxy(config.proxy), intlProxy: maskProxy(config.intlProxy || ""), intlWebModel: config.intlWebModel || "auto", intlWeb: config.intlWeb !== false, campaignApp: config.campaignApp === true, skillShare: config.skillShare, buddyAuto: config.buddyAuto === true, concurrency: config.concurrency, tasksCacheTtl: config.tasksCacheTtl, progressCacheHours: config.progressCacheHours },
+      usageHistory, usageBackfill: this.usageBackfillState ?? (this.usageHistory.readOnly ? { storage: true } : null),
       accounts: this.board.accounts.map(({ key, ...a }) => {
         const row = this.withLedger(a, key, found, day);
         // A successful portal read can still list tasks whose writes were refused as closed.
@@ -453,8 +458,10 @@ export class Runner {
         else if (row.errors.tasks && snapshots[account.id] && Date.now() - snapshots[account.id].at < config.progressCacheHours * 3600_000) {
           row.tasks = { ...snapshots[account.id].tasks, cachedAt: snapshots[account.id].at };
         }
+        this.usageHistory.observe(config, account, { days: row.usage?.archiveDays, grants: row.balance?.grants, stamp: at });
         collected.push({ row, key: account.key, saved, history, at, day });
       }
+      this.flushUsageHistory();
       for (const id of Object.keys(this.state.taskSnapshots || {})) if (!list.some(a => a.id === id)) delete this.state.taskSnapshots[id];
       this.save();
       const models = await this.refreshModels(config, list);
@@ -466,7 +473,7 @@ export class Runner {
           sample.at = at;
           sample.error = row.errors.usage;
           if (row.usage) {
-            const { recent, ...summary } = row.usage;
+            const { recent, archiveDays, ...summary } = row.usage;
             sample.summary = summary;
             sample.recent = recentUsage(recent, sample.recent, summary.days[0].date);
           } else if (saved?.day !== day) delete sample.summary;
@@ -484,6 +491,44 @@ export class Runner {
     this.publish();
     return this.boarding;
   }
+  flushUsageHistory() {
+    try { this.usageHistory.flush(); }
+    catch { this.usageHistory.readOnly = true; }
+  }
+  requestUsageHistory({ from, to, accounts: ids }) {
+    const config = this.config(), today = calendar(new Date(), billingTimezone).day;
+    const days = dayRange(from, to);
+    if (to >= today) throw new PageRejection("历史回填只读取已结束的日期");
+    const logins = this.list();
+    if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !logins.some(a => a.id === id)))
+      throw new PageRejection("账号列表无效");
+    if (this.usageBackfill) throw new PageRejection("正在补读历史用量");
+    const wanted = logins.filter(a => ids.includes(a.id));
+    const key = JSON.stringify([from, to, [...new Set(ids)].sort(), config.magpieDir]);
+    if (this.usageBackfillKey === key && Date.now() - (this.usageBackfillAt || 0) < 60_000)
+      throw new PageRejection("刚检查过这个区间，请稍后再试");
+    this.usageBackfillKey = key;
+    this.usageBackfillAt = Date.now();
+    this.usageBackfillState = { busy: true };
+    const signal = AbortSignal.timeout(120_000);
+    this.usageBackfill = (async () => {
+      let failed = false;
+      for (const login of wanted) {
+        if (signal.aborted) { failed = true; break; }
+        const client = new WorkBuddyClient(login, config, { ...this.clientOptions, gap: 300, signal });
+        try {
+          for (const dates of missingWindows(this.usageHistory.read(config, login), days)) {
+            const data = await usageWindow(client, dates, { enterprise: login.enterprise, historical: true });
+            this.usageHistory.observe(config, login, { days: data.archiveDays, source: "backfill" });
+            this.flushUsageHistory();
+          }
+        } catch { failed = true; }
+      }
+      this.usageBackfillState = { busy: false, failed, storage: this.usageHistory.readOnly };
+    })().finally(() => { this.usageBackfill = null; this.publish(); });
+    this.usageBackfill.catch(() => {});
+    return this.usageBackfillState;
+  }
   // The minute-by-minute read that keeps deductions fresh between the heavier
   // full refreshes. It pulls only the requests since each account's cursor,
   // merges them into the board's recent list without replacing the summary
@@ -498,14 +543,14 @@ export class Runner {
     let logins;
     try { logins = this.list(); } catch { return board; }
     const skipped = this.state.usageSkip ||= {};
-    const oldest = calendar(new Date(Date.now() - 6 * 86400_000), config.timezone).day;
+    const oldest = calendar(new Date(Date.now() - 6 * 86400_000), billingTimezone).day;
     const results = await Promise.all(logins.map(async login => {
       const k = String(login.key || login.id), sample = this.usageSamples.get(login.id);
       if (login.enabled === false || sample?.scope !== usageScope(config, login) || Date.now() < (skipped[k] || 0)) return;
       // A cursor older than an hour, or none at all, starts a fresh window.
       const since = sample.lastAt && Date.now() - sample.synced < 3600_000 ? sample.lastAt : "";
       try {
-        const { rows } = await usageSince(new WorkBuddyClient(login, config, { gap: 300, ...this.clientOptions }), config.timezone, since);
+        const { rows } = await usageSince(new WorkBuddyClient(login, config, { gap: 300, ...this.clientOptions }), billingTimezone, since);
         delete skipped[k];
         return { id: login.id, sample, rows, at: Date.now() };
       } catch (e) {
@@ -589,13 +634,15 @@ export class Runner {
         this.repoRequests.set(id, opening);
         return opening;
       }
-      if (request.action === "refresh") { this.boardStale = true; this.refreshBoard(0, request.accounts).catch(e => console.error(e)); }
+      if (request.action === "usage-history") this.requestUsageHistory(request);
+      else if (request.action === "refresh") { this.boardStale = true; this.refreshBoard(0, request.accounts).catch(e => console.error(e)); }
       else if (["login", "login-intl"].includes(request.action)) this.login(request.action === "login-intl" ? "intl" : "cn");
       else if (["pause", "resume"].includes(request.action)) this.updateConfig({ enabled: request.action === "resume" });
       else if (request.action === "config") {
         // The sidebar can edit these settings. Account and schedule switches
         // have their own actions, and the host configuration path stays local.
         const given = request.config || {}, changes = {};
+        if (Object.hasOwn(given, "navOrder")) changes.navOrder = given.navOrder;
         for (const key of ["schedules", "intlSchedules", "intlWebModel", "timezone"]) if (given[key]) changes[key] = given[key];
         for (const key of ["intlWeb", "campaignApp", "skillShare", "buddyAuto"]) if (typeof given[key] === "boolean") changes[key] = given[key];
         for (const key of ["proxy", "intlProxy", "concurrency", "tasksCacheTtl", "progressCacheHours", "spread"]) if (given[key] !== undefined) changes[key] = given[key];

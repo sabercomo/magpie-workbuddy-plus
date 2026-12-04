@@ -26,12 +26,12 @@ export function createService({ dir = dataDir, runner = new Runner(dir), stop = 
       const url = new URL(request.url, `http://${host}`);
       if (request.method === "GET" && url.pathname === "/api/status") return send(200, runner.status());
       if (request.method === "GET" && url.pathname === "/api/board") return send(200, runner.boardView());
-      if (request.method === "GET" && ["/", "/app.js", "/style.css", "/board.js", "/board.css", "/icon.svg"].includes(url.pathname)) {
+      if (request.method === "GET" && ["/", "/app.js", "/style.css", "/board.js", "/board.css", "/usage.js", "/usage.css", "/icon.svg"].includes(url.pathname)) {
         const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
         const type = { html: "text/html", js: "text/javascript", css: "text/css", svg: "image/svg+xml" }[file.split(".").pop()];
         response.writeHead(200, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'" });
         // The board renderer is shared with Magpie's page, which may only load files from page/.
-        return response.end(readFileSync(new URL(file, file.startsWith("board.") || file === "icon.svg" ? shared : root)));
+        return response.end(readFileSync(new URL(file, /^(board|usage)\./.test(file) || file === "icon.svg" ? shared : root)));
       }
       if (request.method !== "POST") return send(404, { error: "未知地址" });
       if (request.headers["x-workbuddy-plus"] !== "1" || !request.headers["content-type"]?.startsWith("application/json")) return send(403, { error: "缺少操作请求头" });
@@ -58,6 +58,11 @@ export function createService({ dir = dataDir, runner = new Runner(dir), stop = 
         return send(202, runner.boardView());
       }
       if (url.pathname === "/api/page") return send(200, await runner.pageRequest(value));
+      if (url.pathname === "/api/usage-history") {
+        const status = runner.requestUsageHistory(value);
+        runner.publish();
+        return send(202, status);
+      }
       if (url.pathname === "/api/login") return send(202, runner.login(value.realm));
       if (url.pathname === "/api/page-target") return send(200, runner.addPageTarget(value.file));
       // A plugin updated to a newer version asks this service to step aside so

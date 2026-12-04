@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, 
 import { hostname, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { defaults, accounts, calendar, initialize, intlSchedules, legacySchedules, plan, proxyFor, readJSON, settle, validateConfig, writeJSON } from "../storage.mjs";
+import { defaults, navigationTabs, accounts, calendar, initialize, intlSchedules, legacySchedules, plan, proxyFor, readJSON, settle, validateConfig, writeJSON } from "../storage.mjs";
 import { WorkBuddyClient, isRestricted } from "../client.mjs";
 import { dropped } from "../network.mjs";
 import { EventEmitter } from "node:events";
@@ -1612,4 +1612,25 @@ test("interleaved sidebar requests retain their own receipts across an upgrade a
   assert.equal(restarted.state.jobs.length, 1);
   assert.deepEqual(restarted.boardView().pageReceipts, [saved, legacy]);
   assert.deepEqual(restarted.boardView().request, saved);
+});
+
+test("saved navigation order is shared by both panels, without masking legacy or unrelated settings", t => {
+  const p = fixture(t), r = new Runner(p.dir);
+  const original = p.config(), wanted = ["usage", "models", "board", "accounts", "tasks", "schedule"];
+  assert.deepEqual(r.boardView().settings.navOrder, navigationTabs);
+  const submit = (navOrder, id) => r.pageRequest({ action: "config", id, at: Date.now(), config: { navOrder } });
+  assert.equal(submit(wanted, "nav-order").ok, true);
+  assert.deepEqual(new Runner(p.dir).status().config.navOrder, wanted);
+  assert.deepEqual(r.boardView().settings.navOrder, wanted);
+  for (const [i, invalid] of [["usage", "usage"], ["unknown"], null, "usage"].entries()) {
+    assert.equal(submit(invalid, "nav-bad-" + i).ok, false);
+    assert.deepEqual(p.config().navOrder, wanted);
+  }
+  assert.deepEqual(p.config().schedules, original.schedules);
+  assert.deepEqual(p.config().intlSchedules, original.intlSchedules);
+  assert.equal(p.config().magpieDir, original.magpieDir);
+  assert.deepEqual(r.updateConfig({ navOrder: ["models"] }).navOrder, ["models", ...navigationTabs.filter(k => k !== "models")]);
+  assert.deepEqual(settle({ ...original, navOrder: ["retired-tab", "usage", "usage"] }).navOrder,
+    ["usage", ...navigationTabs.filter(k => k !== "usage")]);
+  assert.deepEqual(r.updateConfig({ navOrder: navigationTabs }).navOrder, navigationTabs);
 });
