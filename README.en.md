@@ -541,6 +541,8 @@ Before importing, stop the old machine's relevant Magpie services and any other 
 
 **Installed through Magpie:** Update in Magpie under Extensions → Plugins → Installed. To opt in to automatic updates, use the WorkBuddy Plus switch there (Magpie v0.1.5308 or later). The old Plus switch does not turn on the Magpie switch. For unpinned GitHub installs, Magpie follows the repository's default branch, not just its stable releases. To install only releases, choose a release tag manually. An install fixed to a tag or commit, including a commit installed by the old Plus updater, does not follow the default branch; see Pinned install below to switch. Older Magpie versions and source or image-bundled copies can still be updated manually as before. Reopen the sidebar if it still shows the old version.
 
+**GitHub install doesn't see updates:** Check the full Plus source in `magpie plugin list`. A tag or commit after `#` is checked at that fixed ref; an unpinned GitHub install still checks GitHub, not npm. To follow stable releases through npm, run `magpie plugin add npm:magpie-workbuddy-plus` where Magpie runs (inside the same container for Docker). On Magpie v0.1.5624 this replaces the install without uninstalling it first and keeps plugin options, the auto-update switch, Plus settings and history. Check afterward that the plugin list shows only one copy of Plus.
+
 **macOS background service:** Update in the source folder and reinstall. Settings and history stay in place.
 
 ```sh
@@ -555,9 +557,14 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 
 | Case | What to do |
 | --- | --- |
-| Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), remove that installation only if you want to follow the default branch, then run `magpie plugin add github:sabercomo/magpie-workbuddy-plus`. Note any host plugin options such as the port first so you can restore them. Do not delete Plus's settings or run history. |
+| Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), switch to npm as explained above for stable releases. To follow the GitHub default branch, use the install source `github:sabercomo/magpie-workbuddy-plus` without a `#` suffix. Do not delete Plus settings or history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.30 changes**
+
+- On Windows, if `Get-Process` cannot read the start time for a PID recorded in an old service lock, Plus checks CIM before deciding whether that PID was reused. If the start time is still unknown, Plus leaves the lock, settings and history alone ([#40](https://github.com/sabercomo/magpie-workbuddy-plus/pull/40)).
+- Documented how to switch an existing GitHub install to npm without uninstalling Plus first ([#38](https://github.com/sabercomo/magpie-workbuddy-plus/issues/38)).
 
 **v0.8.29 changes**
 
