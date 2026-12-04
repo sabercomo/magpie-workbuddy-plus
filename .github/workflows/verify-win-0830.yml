@@ -1,0 +1,37 @@
+name: Verify v0.8.30 on Windows
+
+on:
+  push:
+    branches: ['codex/verify-v0.8.30-windows']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify release candidate and PowerShell 5.1
+        shell: powershell
+        run: |
+          $changes = @(git diff --name-only 'HEAD^' HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 1 -or $changes[0] -ne '.github/workflows/verify-win-0830.yml') {
+            throw 'Verification must run the unchanged release candidate'
+          }
+          git rev-parse 'HEAD^'
+          if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
+            throw 'Windows PowerShell 5.1 is required'
+          }
+          Write-Output ('Windows PowerShell ' + $PSVersionTable.PSVersion)
+      - name: Full Node 22 suite including the real CIM fallback
+        shell: powershell
+        run: npm test
