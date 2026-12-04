@@ -25,6 +25,7 @@ shot accounts "tab=accounts" 900
 shot rings "view=rings"
 shot widgets "view=widgets"
 shot usage "tab=usage" 1060
+shot usage-curves 'tab=usage&dark=1&click=[data-usage-control="chart-mode:curve"]' 1060
 shot alerts "view=list&to=.wb-alert-footer&click=.wb-alert-toggle" 360
 shot models-cn "tab=models&realm=cn"
 shot models-intl "tab=models&realm=intl"

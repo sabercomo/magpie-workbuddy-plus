@@ -51,7 +51,10 @@ The plugin's page in Magpie's light and dark theme; every account and figure is 
     <td width="50%"><img src="docs/images/widgets.png" alt="Widgets view"><br><sub><b>Widgets</b>: one fact per tile, summed across accounts</sub></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/images/usage.png" alt="Usage: today’s spending, trends, and ranks" width="88%"><br><sub><b>Usage</b>: see today’s total, filter by date, scope or account, and click a bar to drill down</sub></td>
+    <td colspan="2"><img src="docs/images/usage.png" alt="Usage: today’s credits earned and spent, diverging bars, and rankings" width="88%"><br><sub><b>Usage · Bars</b>: see today’s total, filter by date, scope or account, and click a bar to drill down</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/images/usage-curves.png" alt="Dark Usage view: area curves for credits earned and spent" width="88%"><br><sub><b>Usage · Curves</b>: switch the same data to a curve and select a date for details</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/models-cn.png" alt="Models view: WorkBuddy China"><br><sub><b>Models · China</b>: each model's id, native reasoning levels, context and multiplier, with subscriber priority, limited-time free and night discounts marked</sub></td>
@@ -555,6 +558,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), remove that installation only if you want to follow the default branch, then run `magpie plugin add github:sabercomo/magpie-workbuddy-plus`. Note any host plugin options such as the port first so you can restore them. Do not delete Plus's settings or run history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.29 changes**
+
+- Upgraded the Usage chart to a zero-dependency SVG chart with a one-click toggle between diverging bars and smooth area curves. The bar view uses a unified-scale dynamic zero baseline, vertical gradient bars, dashed gridlines, daily/monthly average reference lines and direct bar labels (switching to upward spend-only bars for Enterprise); the curve view draws monotone cubic Bezier areas that break across missing dates.
+- Added an edge-aware floating tooltip card on hover and keyboard focus, unified the neutral segmented toolbar track, removed redundant defensive caveats from the Usage UI, and consolidated data-boundary notes in [DEFENSIVE_NOTES.txt](DEFENSIVE_NOTES.txt).
 
 **v0.8.28 changes**
 
