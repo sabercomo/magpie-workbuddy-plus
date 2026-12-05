@@ -211,7 +211,12 @@
   }
 
   const again = () => { if (last) { switched = true; render(last[0], last[1]); } };
-  const goTab = next => { if (next !== "board") { boardMenu = ""; boardDateDays = false; } if (next !== "schedule") prizeRecord = null; tab = next; savedTab.set(next); switched = true; again(); };
+  const goTab = next => {
+    if (!tabs.some(([key]) => key === next)) return;
+    if (next !== "board") { boardMenu = ""; boardDateDays = false; }
+    if (next !== "schedule") prizeRecord = null;
+    tab = next; savedTab.set(next); hooks.onTabChange?.(next); switched = true; again();
+  };
   const setMode = next => { mode = next; savedView.set(next); if (next !== "rings") focus = null; again(); };
 
   const kinds = { daily: "活跃 · 旅行 · 福利", tasks: "成长任务", sweep: "补领清扫", night: "夜猫子", "intl-daily": "活跃 · 签到 · 福利", "intl-web": "网页会话" };
@@ -2555,5 +2560,5 @@
 
   function showRecords() { prizeRecord = null; workTab = "runs"; recordChannel = "all"; recordsFailed = false; goTab("schedule"); }
 
-  globalThis.WBBoard = { showRecords, render, when, showVersion, serviceStatus, boardPlaceholder, keepHeaderMenusInBounds, picker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges, navigationOrderEditor };
+  globalThis.WBBoard = { showRecords, render, when, showVersion, serviceStatus, boardPlaceholder, keepHeaderMenusInBounds, picker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges, navOrder, navigationOrderEditor };
 })();

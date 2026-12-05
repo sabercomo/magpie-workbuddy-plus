@@ -681,6 +681,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
     querySelectorAll() { return []; }
     remove() {}
     focus() {}
+    get firstChild() { return this.children[0]; }
     get lastChild() { return this.children.at(-1); }
   }
   const nodes = new Map(), requests = [], syncRequests = [];
@@ -714,10 +715,22 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
       head.children.splice(head.children.indexOf(script), 1);
     };
   };
-  let releaseSave, navigations = 0;
+  let releaseSave, expireSave, restoredOptions = {}, uncertainSave = false, navigations = 0;
   const pollTimers = [];
+  const history = { state: {}, replaceState(state) { this.state = state; } };
+  const localStorage = { getItem() { throw new DOMException("opaque iframe", "SecurityError"); }, setItem() { throw new DOMException("opaque iframe", "SecurityError"); } };
+  const location = {
+    href: "http://magpie.test/plugins/fixture/index.html?existing=kept",
+    get search() { return new URL(this.href).search; },
+    get hash() { return new URL(this.href).hash; },
+    replace(href) {
+      if (href.split("#")[0] !== this.href.split("#")[0]) navigations++;
+      this.href = href;
+    },
+    reload() { navigations++; }
+  };
   const context = vm.createContext({
-    location: { reload() { navigations++; } },
+    history, localStorage, location, URL, URLSearchParams,
     WBPLUS: {
       version, panel: "http://127.0.0.1:4389", build: "abc123", generated: new Date().toISOString(), at: Date.now(), enabled: true, intlEnabled: true,
       schedules: structuredClone(defaults.schedules), intlSchedules: structuredClone(defaults.intlSchedules),
@@ -727,9 +740,9 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
       jobs: []
     },
     crypto,
-    magpie: { options: { get: async () => ({}), set: async opts => { if (opts.request) requests.push(opts.request); if (opts.syncRequest) syncRequests.push(opts.syncRequest); } } },
+    magpie: { options: { get: async () => restoredOptions, set: async opts => { if (opts.request) requests.push(opts.request); if (opts.syncRequest) syncRequests.push(opts.syncRequest); if (uncertainSave) throw new Error("fixture write reply lost"); } } },
     document: { head, body: bodyEl, getElementById: id => nodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: selector => selector === "[data-action]" ? [repoButton] : [], querySelector: () => null, addEventListener() {} },
-    setInterval() {}, setTimeout(fn, ms) { if (ms === 3000) releaseSave = fn; if (ms === 1000 || ms === 15000) pollTimers.push({ fn, ms }); }, clearTimeout() {}, console: { error() {} }
+    setInterval() {}, setTimeout(fn, ms) { if (ms === 3000) releaseSave = fn; if (ms === 30000) expireSave = fn; if (ms === 1000 || ms === 15000) pollTimers.push({ fn, ms }); }, clearTimeout() {}, console: { error() {} }
   });
   const view = context.WBPLUS, saveButton = nodes.get("save-settings");
   context.WBPLUS = { ...view, at: 0, version: undefined, settings: undefined, intlSchedules: undefined };
@@ -816,6 +829,11 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   await findNode(nodes.get("board"), n => n.textContent === "补领奖励" && n.className === "wb-task-sweep").onclick();
   assert.equal(requests.at(-1).action, "sweep");
   assert.equal(navigations, 1, "confirmed write opens the HTML entry");
+  const reopenedURL = new URL(location.href);
+  assert.equal(reopenedURL.pathname, "/plugins/fixture/index.html");
+  assert.equal(reopenedURL.searchParams.get("existing"), "kept");
+  assert.equal(reopenedURL.hash, "#wb-tab=tasks", "reload must carry the tab without Web Storage or history state");
+  assert.equal(history.state.wbPending.id, requests.at(-1).id, "tab persistence must not erase the receipt marker");
   const count = requests.length;
   await assert.rejects(vm.runInContext('ask("all")', context), /确认/);
   assert.equal(requests.length, count);
@@ -848,6 +866,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   acknowledge();
 
   // The App conversation setting is saved by Magpie's page too.
+  nodes.get("open-settings").onclick();
   assert.equal(form.elements["campaign-app"].checked, false);
   form.elements["campaign-app"].checked = true;
   assert.equal(form.elements.intlProxy.value, "http://127.0.0.1:1082", "the international proxy is filled from the saved config");
@@ -857,6 +876,14 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   await button.onclick({ currentTarget: button });
   const savedPage = requests.filter(r => r.action === "config").at(-1);
   assert.deepEqual(JSON.parse(JSON.stringify(savedPage.config)), { campaignApp: true, intlProxy: "direct" }, "the Magpie form only sends settings changed since it was filled");
+  assert.equal(nodes.get("settings").hidden, false, "a successful submission must not close Settings");
+  assert.match(nodes.get("save-status").textContent, /等待后台保存/);
+  vm.runInContext("paint()", context);
+  assert.equal(form.elements.intlProxy.value, "direct", "a stale snapshot must not roll back the draft");
+  view.settings = { ...view.settings, ...savedPage.config };
+  acknowledge();
+  assert.equal(nodes.get("settings").hidden, false, "the receipt must not close Settings");
+  assert.equal(nodes.get("save-status").textContent, "已保存设置。");
   assert.equal(button.disabled, true, "the save button is disabled while saving");
 
   // A malformed international proxy is rejected locally too.
@@ -875,6 +902,68 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   assert.equal(nodes.get("save-status").classList._on, true);
   assert.equal(button.disabled, false, "a rejected save does not disable the button");
   assert.equal(requests.filter(r => r.action === "config").length, 1, "nothing is sent for an invalid time");
+
+  form.elements.daily.value = defaults.schedules.daily.join(", ");
+  form.elements.spread.value = 15;
+  await button.onclick();
+  const rejected = requests.at(-1);
+  assert.equal(rejected.config.spread, 15);
+  view.request = { id: rejected.id, action: "config", ok: false, error: "测试：未保存" };
+  vm.runInContext("paint()", context);
+  assert.equal(nodes.get("settings").hidden, false);
+  assert.match(nodes.get("save-status").textContent, /保存失败.*未保存/);
+  assert.equal(Number(form.elements.spread.value), 15, "the failed save preserves the draft");
+  releaseSave();
+  await button.onclick();
+  assert.equal(requests.at(-1).config.spread, 15, "the same changes can be retried after rejection");
+  view.settings = { ...view.settings, ...requests.at(-1).config };
+  acknowledge();
+  releaseSave();
+
+  expireSave = undefined;
+  form.elements.spread.value = 17;
+  const savesBefore = requests.filter(r => r.action === "config").length;
+  await button.onclick();
+  releaseSave();
+  assert.equal(button.disabled, true, "an unconfirmed save stays locked");
+  await button.onclick();
+  assert.equal(requests.filter(r => r.action === "config").length, savesBefore + 1);
+  assert.equal(typeof expireSave, "function", "missing settings receipts must have a deadline");
+  expireSave();
+  assert.match(nodes.get("save-status").textContent, /未确认.*保存/);
+  assert.equal(Number(form.elements.spread.value), 17);
+  assert.equal(button.disabled, true, "an unresolved write must not be superseded after the UI timeout");
+  const delayed = requests.at(-1);
+  form.elements.spread.value = 18;
+  nodes.get("settings-form").oninput();
+  await button.onclick();
+  assert.equal(requests.filter(r => r.action === "config").length, savesBefore + 1);
+  nodes.get("intl-model-pick").firstChild.open = true;
+  view.settings = { ...view.settings, ...delayed.config, skillShare: false, intlWebModel: "fixture-concurrent-model" };
+  acknowledge();
+  assert.equal(nodes.get("save-status").textContent, "已保存设置。", "a late receipt still settles an unconfirmed save");
+  assert.equal(Number(form.elements.spread.value), 18, "a late receipt does not overwrite newer edits");
+  assert.equal(form.elements["skill-share"].checked, false, "a different writer's change appears on untouched controls");
+  assert.equal(form.elements["intl-model"].value, "fixture-concurrent-model", "an open picker uses the actual saved baseline");
+  assert.equal(nodes.get("intl-model-pick").firstChild.open, true, "refresh does not close the picker");
+  await button.onclick();
+  assert.equal(requests.filter(r => r.action === "config").length, savesBefore + 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests.at(-1).config)), { spread: 18 });
+  view.settings = { ...view.settings, ...requests.at(-1).config };
+  acknowledge();
+  releaseSave();
+
+  uncertainSave = true;
+  form.elements.spread.value = 19;
+  await button.onclick();
+  uncertainSave = false;
+  assert.match(nodes.get("save-status").textContent, /未确认.*保存/);
+  assert.doesNotMatch(nodes.get("save-status").textContent, /提交失败/, "a lost reply is not proof of write failure");
+  const ambiguous = requests.at(-1);
+  view.settings = { ...view.settings, ...ambiguous.config };
+  acknowledge();
+  assert.equal(nodes.get("save-status").textContent, "已保存设置。");
+  releaseSave();
 
   const now = Date.now(), target = "3895cb43-f6c8-4081-89ae-01cf236350aa";
   const master = { name: "设备 102A4DEC", role: "master", local: false, online: true, seen: now - 120_000 };
@@ -993,6 +1082,76 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   vm.runInContext("paint()", context);
   assert.equal(selectAll.hidden, true);
   assert.equal(nodes.get("sync-pick-summary").hidden, true);
+  // Reopen the actual app script in an opaque frame, not just its board renderer.
+  const loadAgain = (overrides = {}) => {
+    const frame = vm.createContext({
+      ...context, location, localStorage, history: { state: {}, replaceState() {} },
+      WBPLUS: view, setTimeout() {}, setInterval() {}, ...overrides
+    });
+    frame.globalThis = frame;
+    for (const file of ["../page/board.js", "../page/requests.js", "../page/app.js"]) {
+      vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), frame);
+    }
+    return frame;
+  };
+  location.href = location.href.split("#")[0] + "#existing-anchor";
+  const result = loadAgain();
+  result.WBBoard.goTab("board");
+  assert.equal(location.hash, "#existing-anchor&wb-tab=board", "switching tabs preserves the original fragment");
+  result.WBBoard.goTab("does-not-exist");
+  assert.equal(location.hash, "#existing-anchor&wb-tab=board", "invalid tabs cannot overwrite the marker");
+  result.WBBoard.goTab("tasks");
+  loadAgain();
+  assert.equal(bodyEl.dataset.wbTab, "tasks", "actual app startup restores the newest tab even without storage");
+  assert.equal(location.hash, "#existing-anchor&wb-tab=tasks");
+  const previousWrites = requests.length;
+  restoredOptions = { request: { id: "fixture-later-action", action: "refresh", at: Date.now() },
+    wbConfigReceipt: { id: "fixture-settings-reload", at: Date.now() } };
+  const pendingFrame = loadAgain();
+  await setImmediate();
+  assert.equal(button.disabled, true, "a new frame discovers the pending save without replay");
+  nodes.get("open-settings").onclick();
+  const beforeSave = Number(form.elements.spread.value);
+  form.elements.spread.value = beforeSave + 2;
+  nodes.get("settings-form").oninput();
+  view.settings = { ...view.settings, spread: beforeSave + 1 };
+  view.request = { id: restoredOptions.wbConfigReceipt.id, ok: true, action: "config" };
+  vm.runInContext("paint()", pendingFrame);
+  assert.equal(button.disabled, false);
+  assert.equal(nodes.get("save-status").textContent, "已保存设置。");
+  assert.equal(Number(form.elements.spread.value), beforeSave + 2, "the recovered ACK does not erase newer edits");
+  assert.equal(requests.length, previousWrites);
+  form.elements.spread.value = beforeSave;
+  await button.onclick();
+  assert.equal(requests.at(-1).config.spread, beforeSave, "a deliberate reversal compares with the confirmed snapshot");
+
+  let clock = Date.now();
+  class FrameDate extends Date { static now() { return clock; } }
+  restoredOptions = { wbConfigReceipt: { id: "fixture-settings-expired", at: clock } };
+  view.request = undefined;
+  view.generated = new Date(clock).toISOString();
+  const expiryFrame = loadAgain({ Date: FrameDate });
+  await setImmediate();
+  assert.equal(button.disabled, true);
+  clock += 600_001;
+  vm.runInContext("paint()", expiryFrame);
+  assert.equal(button.disabled, true, "a pre-expiry snapshot does not unlock a retry");
+  const optionsRead = Promise.withResolvers();
+  const reopenWrites = requests.length;
+  const reopenedExpiry = loadAgain({ Date: FrameDate, magpie: { ...context.magpie,
+    options: { ...context.magpie.options, get: () => optionsRead.promise }
+  } });
+  assert.equal(button.disabled, true, "Save is not available before the host restore");
+  await button.onclick();
+  assert.equal(requests.length, reopenWrites, "an early click does not submit");
+  optionsRead.resolve(restoredOptions);
+  await setImmediate();
+  assert.equal(button.disabled, true, "a new frame also cannot save against a pre-expiry snapshot");
+  view.generated = new Date(clock).toISOString();
+  vm.runInContext("paint()", reopenedExpiry);
+  assert.equal(button.disabled, false, "the same frame can retry once a fresh snapshot follows expiry");
+  assert.match(nodes.get("save-status").textContent, /可以重试/);
+
 });
 
 test("the page shows why it cannot reach the service, holds its controls, and recovers by itself", async () => {
@@ -1074,6 +1233,7 @@ test("the page shows why it cannot reach the service, holds its controls, and re
   // The service answers again and its next board replaces the fault: nothing for the user to dismiss.
   context.WBPLUS = healthy;
   vm.runInContext("paint()", context);
+  await setImmediate(); // The options bridge must finish initial recovery before Save is available.
   assert.match(nodes.get("state").textContent, /^余额更新于 /);
   assert.deepEqual(controls.map(c => c.inert), [false, false, false]);
   assert.equal(nodes.get("save-settings").disabled, false);

@@ -561,6 +561,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.31 changes**
+
+- Fixed the Magpie sidebar returning to the dashboard after saving settings or submitting a task. Settings stays open after saving, and task submissions keep the current tab ([#42](https://github.com/sabercomo/magpie-workbuddy-plus/issues/42)).
+
 **v0.8.30 changes**
 
 - On Windows, if `Get-Process` cannot read the start time for a PID recorded in an old service lock, Plus checks CIM before deciding whether that PID was reused. If the start time is still unknown, Plus leaves the lock, settings and history alone ([#40](https://github.com/sabercomo/magpie-workbuddy-plus/pull/40)).
