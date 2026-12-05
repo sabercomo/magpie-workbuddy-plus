@@ -16,10 +16,10 @@ function page(t) {
     get: async () => host.saved,
     set: async next => { writes.push(next); host.saved = next; }
   };
-  const open = (h = history) => {
+  const open = (h = history, restoreConfig) => {
     const context = vm.createContext({ setTimeout, clearTimeout, Date });
     script.runInContext(context);
-    return context.WBRequests({ options: host, receipt: id => host.receipts.get(id) ?? host.ack, changed: s => states.push(s), wake: () => wakes.push(structuredClone(host.saved.request)), history: h });
+    return context.WBRequests({ options: host, receipt: id => host.receipts.get(id) ?? host.ack, changed: s => states.push(s), wake: () => wakes.push(structuredClone(host.saved.request)), history: h, restoreConfig });
   };
   return { host, history, open, wakes, ui: open(), writes, phase: () => states.at(-1)?.phase };
 }
@@ -236,4 +236,48 @@ test("a suspended frame observing a successful set after its deadline does not w
   };
   await ui.send(job("late"));
   assert.equal(ui.locked(), true); assert.equal(phase(), "unknown"); assert.deepEqual(wakes, []);
+});
+
+test("a settings receipt survives a later task without allowing overlapping config writes", async t => {
+  const { host, open, writes } = page(t);
+  const config = (id, opts) => ({ request: { id, action: "config", at: Date.now(), config: opts } });
+  const original = config("old-config", { campaignApp: true });
+  await open(null).send(original);
+  assert.deepEqual(JSON.parse(JSON.stringify(host.saved.wbConfigReceipt)), { id: "old-config", at: original.request.at });
+  await open(null).send(job("job-before-receipt"));
+  assert.equal(host.saved.request.id, "job-before-receipt");
+  assert.equal(host.saved.wbConfigReceipt.id, "old-config");
+  host.receipts.set(host.saved.request.id, { id: host.saved.request.id, ok: true });
+  const restored = [];
+  const reopened = open(null, (...args) => restored.push(args));
+  await reopened.restore();
+  assert.deepEqual(restored, [[original.request.id, original.request.at]]);
+  assert.equal(writes.length, 2, "restoring a receipt does not replay either write");
+  await assert.rejects(reopened.send(config("retry", { campaignApp: false, spread: 13 })), /确认/);
+  assert.equal(writes.length, 2);
+  host.receipts.set(original.request.id, { id: original.request.id, ok: true });
+  await reopened.send(config("confirmed", { campaignApp: false, spread: 13 }));
+  assert.equal(writes.length, 3);
+  t.mock.timers.tick(10 * 60_000);
+  await reopened.send(config("expired", { spread: 15 }));
+  assert.equal(writes.length, 4);
+});
+
+test("a pending sidebar save never blocks stopping tasks or pausing schedules", async t => {
+  const { host, open, writes } = page(t);
+  for (const action of ["cancel", "pause", "intl-off", "pause-tasks"]) {
+    host.saved = { request: { id: "config-" + action, action: "config", at: Date.now() } };
+    await open(null).send({ request: { id: "stop-" + action, action, at: Date.now() } });
+    assert.equal(writes.at(-1).request.action, action);
+  }
+});
+
+test("a config paired with a sync write is not an unresolved ordinary save", async t => {
+  const { host, open, writes } = page(t);
+  host.saved = { request: { id: "pair", action: "config", at: Date.now() }, syncRequest: { id: "pair" } };
+  const ui = open(null);
+  await ui.restore();
+  await ui.send(job("following-job"));
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].request.id, "following-job");
 });

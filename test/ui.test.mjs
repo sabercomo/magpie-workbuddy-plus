@@ -714,7 +714,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
       head.children.splice(head.children.indexOf(script), 1);
     };
   };
-  let releaseSave, expireSave, navigations = 0;
+  let releaseSave, expireSave, restoredOptions = {}, uncertainSave = false, navigations = 0;
   const pollTimers = [];
   const history = { state: {}, replaceState(state) { this.state = state; } };
   const localStorage = { getItem() { throw new DOMException("opaque iframe", "SecurityError"); }, setItem() { throw new DOMException("opaque iframe", "SecurityError"); } };
@@ -739,7 +739,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
       jobs: []
     },
     crypto,
-    magpie: { options: { get: async () => ({}), set: async opts => { if (opts.request) requests.push(opts.request); if (opts.syncRequest) syncRequests.push(opts.syncRequest); } } },
+    magpie: { options: { get: async () => restoredOptions, set: async opts => { if (opts.request) requests.push(opts.request); if (opts.syncRequest) syncRequests.push(opts.syncRequest); if (uncertainSave) throw new Error("fixture write reply lost"); } } },
     document: { head, body: bodyEl, getElementById: id => nodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: selector => selector === "[data-action]" ? [repoButton] : [], querySelector: () => null, addEventListener() {} },
     setInterval() {}, setTimeout(fn, ms) { if (ms === 3000) releaseSave = fn; if (ms === 30000) expireSave = fn; if (ms === 1000 || ms === 15000) pollTimers.push({ fn, ms }); }, clearTimeout() {}, console: { error() {} }
   });
@@ -931,10 +931,12 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   expireSave();
   assert.match(nodes.get("save-status").textContent, /未确认.*保存/);
   assert.equal(Number(form.elements.spread.value), 17);
-  assert.equal(button.disabled, false);
+  assert.equal(button.disabled, true, "an unresolved write must not be superseded after the UI timeout");
   const delayed = requests.at(-1);
   form.elements.spread.value = 18;
   nodes.get("settings-form").oninput();
+  await button.onclick();
+  assert.equal(requests.filter(r => r.action === "config").length, savesBefore + 1);
   view.settings = { ...view.settings, ...delayed.config };
   acknowledge();
   assert.equal(nodes.get("save-status").textContent, "已保存设置。", "a late receipt still settles an unconfirmed save");
@@ -944,6 +946,18 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   assert.equal(requests.at(-1).config.spread, 18);
   view.settings = { ...view.settings, ...requests.at(-1).config };
   acknowledge();
+  releaseSave();
+
+  uncertainSave = true;
+  form.elements.spread.value = 19;
+  await button.onclick();
+  uncertainSave = false;
+  assert.match(nodes.get("save-status").textContent, /未确认.*保存/);
+  assert.doesNotMatch(nodes.get("save-status").textContent, /提交失败/, "a lost reply is not proof of write failure");
+  const ambiguous = requests.at(-1);
+  view.settings = { ...view.settings, ...ambiguous.config };
+  acknowledge();
+  assert.equal(nodes.get("save-status").textContent, "已保存设置。");
   releaseSave();
 
   const now = Date.now(), target = "3895cb43-f6c8-4081-89ae-01cf236350aa";
@@ -1085,6 +1099,22 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   loadAgain();
   assert.equal(bodyEl.dataset.wbTab, "tasks", "actual app startup restores the newest tab even without storage");
   assert.equal(location.hash, "#existing-anchor&wb-tab=tasks");
+  const previousWrites = requests.length;
+  restoredOptions = { request: { id: "fixture-later-action", action: "refresh", at: Date.now() },
+    wbConfigReceipt: { id: "fixture-settings-reload", at: Date.now() } };
+  const pendingFrame = loadAgain();
+  await setImmediate();
+  assert.equal(button.disabled, true, "a new frame discovers the pending save without replay");
+  view.request = { id: restoredOptions.wbConfigReceipt.id, ok: true, action: "config" };
+  vm.runInContext("paint()", pendingFrame);
+  assert.equal(button.disabled, false);
+  assert.equal(nodes.get("save-status").textContent, "已保存设置。");
+  assert.equal(requests.length, previousWrites);
+  restoredOptions = { request: { id: "fixture-settings-expired", action: "config", at: Date.now() - 600_001 } };
+  view.request = undefined;
+  loadAgain();
+  await setImmediate();
+  assert.equal(button.disabled, false, "a fresh sidebar can save after the old request really expires");
 
 });
 

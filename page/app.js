@@ -27,6 +27,12 @@ const requests = WBRequests({
   wake: () => location.reload(),
   options: { get: () => magpie.options.get(), set: options => magpie.options.set(options) },
   receipt: receiptFor,
+  restoreConfig: (id, at) => {
+    if (configSave) return;
+    configSave = { id, at };
+    watchConfigReceipt(id);
+    paint();
+  },
   changed: status => {
     if (requestStatus?.id !== status.id || requestStatus?.phase !== status.phase) requestCheck = undefined;
     requestStatus = status;
@@ -49,7 +55,7 @@ function renderRequest() {
     expired: ["旧请求已过期，结果待确认", "请先核对原任务的执行记录，再决定是否发起新任务。"],
     accepted: ["后台已接收", "请在执行记录中查看任务进度。"],
     rejected: ["后台已拒绝", `${detail}。本次投递未创建任务。`],
-    "not-submitted": ["尚未提交", "读取设置失败，本次没有写入请求。"]
+    "not-submitted": ["尚未提交", detail || "读取设置失败，本次没有写入请求。"]
   })[phase];
   $("request-status").hidden = false;
   $("request-status").dataset.phase = phase;
@@ -71,7 +77,20 @@ let build = globalThis.WBPLUS?.build;
 const upgradeHint = "后台是旧版本，请重启电脑后重试。独立安装请重新运行新版安装脚本。";
 const saveButton = $("save-settings");
 let blocked = "", saving = false, configSave;
-const waitingConfig = () => !!configSave && !configSave.expired;
+const waitingConfig = () => !!configSave;
+function watchConfigReceipt(id, uncertain = false) {
+  if (configSave?.id !== id) return;
+  const unknown = "未确认设置保存结果。请等待回执，或在旧请求过期后刷新侧栏核对。";
+  saveNote(uncertain ? unknown : "已提交，等待后台保存…", uncertain);
+  if (!uncertain) setTimeout(() => {
+    if (configSave?.id === id) saveNote(unknown, true);
+  }, 30_000);
+  // Only a fresh snapshot after expiry establishes the baseline for another
+  // save. Never guess which fields an earlier, unresolved write applied.
+  setTimeout(() => {
+    if (configSave?.id === id) saveNote("旧请求已过期。请刷新侧栏核对设置后再保存。", true);
+  }, Math.max(0, requests.expiresAt(configSave.at) - Date.now()));
+}
 
 function note(text, bad) { $("note").textContent = text; $("note").className = bad ? "note bad" : "note"; $("note").hidden = !text; }
 function showGithubAddress() {
@@ -148,10 +167,10 @@ function paintView(view, status, canSave) {
   const saved = configSave && receiptFor(configSave.id);
   if (saved) {
     const open = !$("settings").hidden;
-    if (saved.ok) {
+    if (saved.ok && configSave.config) {
       initialSettings = configSave.config;
       edited = open && Object.keys(WBBoard.settingsChanges(initialSettings, readSettings(syncForm))).length > 0;
-    } else if (open) edited = true;
+    } else if (!saved.ok && open && configSave.config) edited = true;
     configSave = undefined;
     saveNote(saved.ok ? "已保存设置。" : `保存失败：${saved.error}`, !saved.ok);
   }
@@ -473,7 +492,7 @@ function fillTimes(view, form, readOnly) {
 }
 function fill(view) {
   const form = $("settings-form");
-  if (!view?.settings || edited || waitingConfig()) return;
+  if (!view?.settings || edited || configSave?.config) return;
   fillTimes(view, form, false);
   navEditor?.load(view.settings.navOrder);
   const pick = form.elements["intl-model"], wanted = view.settings.intlWebModel || "auto", host = $("intl-model-pick");
@@ -511,10 +530,10 @@ if ($("sched-pill")) $("sched-pill").onclick = () => { settings(false); WBBoard.
 
 const sendOptions = changes => requests.send(changes);
 
-async function ask(action, extra = {}, id = syncRequestId()) {
+async function ask(action, extra = {}, id = syncRequestId(), at = Date.now()) {
   if (blocked && (requests.isJob(action) || ["config", "pause", "resume", "intl-on", "intl-off", "pause-tasks", "resume-tasks"].includes(action))) throw new Error(blocked);
   if (requests.locked()) throw new Error("请先确认上一次请求的状态");
-  await sendOptions({ request: { id, action, at: Date.now(), ...extra } });
+  await sendOptions({ request: { id, action, at, ...extra } });
   if (!requests.isJob(action)) {
     pending = id;
     note(action === "open-github" ? "正在打开 GitHub…" : `${names[action]}：已提交，等待 Magpie 重载插件…`);
@@ -565,24 +584,22 @@ saveButton.onclick = async () => {
       }, 120_000);
     } else {
       const id = syncRequestId();
-      configSave = { id, config };
-      await ask("config", { config: changes }, id);
-      if (configSave?.id === id) {
-        saveNote("已提交，等待后台保存…");
-        setTimeout(() => {
-          if (configSave?.id !== id) return;
-          // Release the control, but keep matching a delayed receipt unless
-          // the user sends a newer save.
-          configSave.expired = true;
-          if (pending === id) pending = null;
-          edited = !$("settings").hidden;
-          saveButton.disabled = saving || !!blocked || !!syncPending;
-          saveNote("未确认设置保存结果。请核对后再重试。", true);
-        }, 30_000);
-      }
+      const at = Date.now();
+      configSave = { id, config, at };
+      await ask("config", { config: changes }, id, at);
+      watchConfigReceipt(id);
     }
   }
-  catch (e) { syncPending = null; configSave = undefined; saveNote(`提交失败：${e.message}`, true); }
+  catch (e) {
+    syncPending = null;
+    // A timed-out write is not proof it failed. Keep the ID for a real
+    // receipt; a definitely rejected preflight, in contrast, wrote nothing.
+    if (configSave && e.uncertainWrite) watchConfigReceipt(configSave.id, true);
+    else {
+      configSave = undefined;
+      saveNote(`提交失败：${e.message}`, true);
+    }
+  }
   finally { setTimeout(() => { saving = false; saveButton.disabled = !!blocked || !!syncPending || waitingConfig(); }, 3000); }
 };
 
