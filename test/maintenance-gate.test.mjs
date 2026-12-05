@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { candidate, completeReview, saveReviewBlock, verifyReview } from "../scripts/maintenance-gate.mjs";
+import { candidate, completeReview, issueEvidence, linkedIssue, saveReviewBlock, testEvidence, verifyReview } from "../scripts/maintenance-gate.mjs";
 
 const base = "a".repeat(40), head = "b".repeat(40), other = "c".repeat(40);
 const repo = "sabercomo/magpie-workbuddy-plus";
@@ -200,4 +200,41 @@ test("an empty or malformed blocker does not merge or create a handoff", () => {
   for (const findings of [[], [42], ["   "], ["line one\nline two"], ["a".repeat(1001)]]) {
     assert.throws(() => completeReview(42, target, { head, base, verdict: "block", findings }, undefined, io), /valid verdict/);
   }
+});
+
+test("review reads the original linked GitHub Issue, including replies, without forwarding pasted credentials", () => {
+  const url = "https://github.com/" + repo + "/issues/31";
+  const issue = { number: 31, title: "Legacy lock", html_url: url, body: "Startup remains blocked.", comments: 1 };
+  const comments = [{ body: "Observed after upgrading. Authorization: Bearer synthetic_credential_for_fixture" }];
+  assert.equal(linkedIssue("Summary\n\nRefs #31\n"), 31);
+  assert.equal(linkedIssue("Documentation only"), null);
+  assert.throws(() => linkedIssue("Summary without the Issue", 31), /active checkpoint/);
+  assert.throws(() => linkedIssue("Refs #32", 31), /active checkpoint/);
+  assert.throws(() => linkedIssue("Refs #31\nRefs #32"), /single/);
+  assert.deepEqual(issueEvidence(31, issue, comments), {
+    number: 31, url, title: issue.title, body: issue.body,
+    comments: [{ body: "Observed after upgrading. Authorization: Bearer [credential redacted]" }],
+  });
+  for (const other of [{ ...issue, number: 32 }, { ...issue, pull_request: {} },
+    { ...issue, html_url: "https://github.com/other/repo/issues/31" }, { ...issue, comments: 2 }]) {
+    assert.throws(() => issueEvidence(31, other, comments), /incomplete or do not match/);
+  }
+});
+
+test("review receives successful exact-attempt CI jobs plus observed offline and Magpie results", () => {
+  const target = { head, ci: { id: 99, attempt: 2 } };
+  const jobs = ["linux", "windows", "test"].map(name => ({
+    name, run_id: 99, head_sha: head, status: "completed", conclusion: "success",
+  }));
+  const log = "# tests 5\n# pass 4\n# fail 0\n# skipped 1";
+  const host = { head, scenarios: ["save-in-settings", "task-reload", "standalone-tab"] };
+  assert.deepEqual(testEvidence(target, jobs, log, host), {
+    githubActions: { run: 99, attempt: 2, linux: "success", windows: "success", test: "success" },
+    offlineNode22: { head, tests: 5, pass: 4, fail: 0, skipped: 1 }, isolatedMagpie: host,
+  });
+  for (const change of [{ head_sha: other }, { run_id: 98 }, { status: "in_progress" }, { conclusion: "failure" }]) {
+    assert.throws(() => testEvidence(target, [{ ...jobs[0], ...change }, ...jobs.slice(1)], log, host));
+  }
+  assert.throws(() => testEvidence(target, jobs.slice(1), log), /CI jobs/);
+  assert.throws(() => testEvidence(target, jobs, log.replace("fail 0", "fail 1")), /offline/);
 });
