@@ -932,8 +932,16 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   assert.match(nodes.get("save-status").textContent, /未确认.*保存/);
   assert.equal(Number(form.elements.spread.value), 17);
   assert.equal(button.disabled, false);
+  const delayed = requests.at(-1);
+  form.elements.spread.value = 18;
+  nodes.get("settings-form").oninput();
+  view.settings = { ...view.settings, ...delayed.config };
+  acknowledge();
+  assert.equal(nodes.get("save-status").textContent, "已保存设置。", "a late receipt still settles an unconfirmed save");
+  assert.equal(Number(form.elements.spread.value), 18, "a late receipt does not overwrite newer edits");
   await button.onclick();
   assert.equal(requests.filter(r => r.action === "config").length, savesBefore + 2);
+  assert.equal(requests.at(-1).config.spread, 18);
   view.settings = { ...view.settings, ...requests.at(-1).config };
   acknowledge();
   releaseSave();
@@ -1067,14 +1075,16 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
     }
     return frame;
   };
+  location.href = location.href.split("#")[0] + "#existing-anchor";
   const result = loadAgain();
   result.WBBoard.goTab("board");
-  assert.equal(location.hash, "#wb-tab=board", "switching tabs updates the reload marker");
+  assert.equal(location.hash, "#existing-anchor&wb-tab=board", "switching tabs preserves the original fragment");
   result.WBBoard.goTab("does-not-exist");
-  assert.equal(location.hash, "#wb-tab=board", "invalid tabs cannot overwrite the marker");
+  assert.equal(location.hash, "#existing-anchor&wb-tab=board", "invalid tabs cannot overwrite the marker");
   result.WBBoard.goTab("tasks");
   loadAgain();
   assert.equal(bodyEl.dataset.wbTab, "tasks", "actual app startup restores the newest tab even without storage");
+  assert.equal(location.hash, "#existing-anchor&wb-tab=tasks");
 
 });
 

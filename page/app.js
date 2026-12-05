@@ -12,11 +12,11 @@ function receiptFor(id) {
 // An opaque Magpie frame can lose both Storage and history state on a
 // reload. Remember the current tab in a same-document fragment when it
 // changes, so no stale URL marker can override a later tab choice.
-const tabMarker = "#wb-tab=";
+const tabMarker = /(?:^#|&)wb-tab=([a-z-]+)$/;
 function rememberTab(tab) {
   const url = new URL(location.href);
-  if (url.hash && !url.hash.startsWith(tabMarker)) return;
-  const hash = tabMarker + tab;
+  const oldFragment = url.hash.replace(tabMarker, "");
+  const hash = (oldFragment ? oldFragment + "&" : "#") + "wb-tab=" + tab;
   if (url.hash === hash) return;
   url.hash = hash;
   try { location.replace(url.href); }
@@ -71,6 +71,7 @@ let build = globalThis.WBPLUS?.build;
 const upgradeHint = "后台是旧版本，请重启电脑后重试。独立安装请重新运行新版安装脚本。";
 const saveButton = $("save-settings");
 let blocked = "", saving = false, configSave;
+const waitingConfig = () => !!configSave && !configSave.expired;
 
 function note(text, bad) { $("note").textContent = text; $("note").className = bad ? "note bad" : "note"; $("note").hidden = !text; }
 function showGithubAddress() {
@@ -182,7 +183,7 @@ function paint() {
     console.error("[workbuddy-plus]", error);
     blocked ||= "无法显示后台数据，请刷新后重试。";
   }
-  saveButton.disabled = saving || !!blocked || !!syncPending || !!configSave;
+  saveButton.disabled = saving || !!blocked || !!syncPending || waitingConfig();
   // Only with no service to act on. A summary cannot be disabled, so each menu is made inert as a whole.
   for (const control of document.querySelectorAll(".header-actions details, .header-actions button")) control.inert = status.hold === true;
   if (blocked) {
@@ -472,7 +473,7 @@ function fillTimes(view, form, readOnly) {
 }
 function fill(view) {
   const form = $("settings-form");
-  if (!view?.settings || edited || configSave) return;
+  if (!view?.settings || edited || waitingConfig()) return;
   fillTimes(view, form, false);
   navEditor?.load(view.settings.navOrder);
   const pick = form.elements["intl-model"], wanted = view.settings.intlWebModel || "auto", host = $("intl-model-pick");
@@ -537,7 +538,7 @@ function readSettings(form) {
 // Magpie's iframe allows scripts but blocks native form submission.
 saveButton.onclick = async () => {
   const form = syncForm;
-  if (blocked || saving || syncPending || configSave || !initialSettings) return;
+  if (blocked || saving || syncPending || waitingConfig() || !initialSettings) return;
   if (!form.reportValidity()) return;
   const config = readSettings(form);
   const bad = [...Object.values(config.schedules), ...Object.values(config.intlSchedules)].flat().find(t => !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t));
@@ -570,7 +571,9 @@ saveButton.onclick = async () => {
         saveNote("已提交，等待后台保存…");
         setTimeout(() => {
           if (configSave?.id !== id) return;
-          configSave = undefined;
+          // Release the control, but keep matching a delayed receipt unless
+          // the user sends a newer save.
+          configSave.expired = true;
           if (pending === id) pending = null;
           edited = !$("settings").hidden;
           saveButton.disabled = saving || !!blocked || !!syncPending;
@@ -580,7 +583,7 @@ saveButton.onclick = async () => {
     }
   }
   catch (e) { syncPending = null; configSave = undefined; saveNote(`提交失败：${e.message}`, true); }
-  finally { setTimeout(() => { saving = false; saveButton.disabled = !!blocked || !!syncPending || !!configSave; }, 3000); }
+  finally { setTimeout(() => { saving = false; saveButton.disabled = !!blocked || !!syncPending || waitingConfig(); }, 3000); }
 };
 
 function reload(allowUpgrade = true, check, complete) {
@@ -641,7 +644,7 @@ $("request-records").onclick = () => {
   WBBoard.showRecords();
 };
 
-if (location.hash?.startsWith(tabMarker)) WBBoard.goTab(location.hash.slice(tabMarker.length));
+WBBoard.goTab(location.hash?.match(tabMarker)?.[1]);
 paint();
 requests.restore();
 // The first snapshot may not exist yet, or may not include account data.
