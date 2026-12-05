@@ -178,24 +178,27 @@ test("Usage defaults to all realms including deduplicated enterprise spending, k
   } };
   const paint = (rows, data = view) => WBUsage.render(rows, data, Date.parse(date + "T01:00:00Z"));
   const root = paint([cn, intl, team, peer]), [spend, gain] = classed(root, "ua-kpi");
-  const text = n => unfold(n).map(x => typeof x === "string" ? x : x?.textContent || "").join(" ");
-  assert.match(text(spend), /今日消耗合计.*521\.5.*国内 18\.5 · 国际 3 · 企业 500/);
+  const text = n => unfold(n).map(x => typeof x === "string" ? x : x?.textContent || "").join(" ").replace(/\s+/g, " ").replace(/(\d) (\.\d)/g, "$1$2");
+  assert.match(text(spend), /今日消耗合计.*521\.5.*国内 18\.5.*国际 3.*企业 500/);
   assert.match(text(gain), /今日获得.*\+45/);
   assert.doesNotMatch(text(spend), /1,021\.5/);
-  assert.match(text(root), /示例团队 · 企业.*500 积分/);
+  assert.match(text(root), /示例团队.*企业.*500 积分/);
   assert.match(text(root), /EntModel.*500 积分/);
 
   const incomplete = paint([cn, intl, team], { usageHistory: { [cn.id]: snapshot(18.5, 40), [team.id]: { ...snapshot(500, 0), team: "same-team" } } });
-  assert.match(text(classed(incomplete, "ua-kpi")[0]), /国内 18\.5 · 国际 — · 企业 500/);
+  assert.match(text(classed(incomplete, "ua-kpi")[0]), /国内 18\.5.*国际 —.*企业 500/);
   assert.match(text(classed(incomplete, "ua-banner")[0]), /部分日期缺少账单/);
+  assert.doesNotMatch(text(incomplete), /仅汇总已有记录|未留存历史入账|按已记录请求汇总|不保存扣分明细/);
 
   WBUsage.enter("enterprise");
   const onlyEnt = paint([cn, intl, team, peer]);
   const [entSpend, entGain, entNet] = classed(onlyEnt, "ua-kpi");
   assert.match(text(entSpend), /今日消耗.*500/);
   assert.match(text(entGain), /无每日入账/);
-  assert.match(text(entNet), /企业仅统计消耗/);
+  assert.doesNotMatch(text(entGain), /—\s*积分/);
+  assert.doesNotMatch(text(entNet), /—\s*积分/);
   assert.match(text(onlyEnt), /每天的消耗/);
+  assert.match(text(onlyEnt), /消耗柱图/);
   assert.match(text(onlyEnt), /EntModel.*500 积分/);
 
   WBUsage.enter("intl");
@@ -219,15 +222,18 @@ test("enterprise usageWindow archives team daily credit alongside login charges 
   assert.doesNotMatch(JSON.stringify(out.archiveDays), /ent-req-1|secret-prompt/);
 });
 
-test("Usage diverging chart highlights today, omits unrecorded upper gain bars, keeps consistent model tones and updates custom range label", async () => {
+test("Usage pure-SVG chart supports diverging bars, curve mode with honest gap breaks, consistent model tones, and custom range", async () => {
   const { runInNewContext } = await import("node:vm");
   const unfold = node => [node, ...(node?.children || []).flatMap(unfold)];
   const classed = (root, cls) => unfold(root).filter(n => n?.className?.split(" ").includes(cls));
-  const text = n => unfold(n).map(x => typeof x === "string" ? x : x?.textContent || "").join(" ");
+  const text = n => unfold(n).map(x => typeof x === "string" ? x : x?.textContent || "").join(" ").replace(/\s+/g, " ").replace(/(\d) (\.\d)/g, "$1$2");
   let current = null;
   const makeEl = tag => ({
     tag, children: [], dataset: {}, addEventListener() {}, style: { setProperty() {} }, attrs: {}, textContent: "", isConnected: true,
-    append(...nodes) { this.children.push(...nodes); }, setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; },
+    classList: { add() {}, remove() {}, toggle() {} },
+    append(...nodes) { this.children.push(...nodes); }, prepend(...nodes) { this.children.unshift(...nodes); },
+    replaceChildren(...nodes) { this.children = [...nodes]; }, remove() {},
+    setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; },
     replaceWith(next) { current = next; }
   });
   const sandbox = { document: { addEventListener() {}, createElement: makeEl, querySelectorAll: () => [] } };
@@ -236,21 +242,39 @@ test("Usage diverging chart highlights today, omits unrecorded upper gain bars, 
   const a = { id: "cn:a", realm: "cn", name: "主力号", balance: { balance: 1200 } };
   const models = ["M1", "M2", "M3", "M4"].map((model, i) => ({ model, credit: 40 - i * 8, count: 4 - i }));
   const view = { usageHistory: { [a.id]: { days: {
+    "2026-11-29": { credit: 30, count: 3, charges: 3, models },
     "2026-12-01": { credit: 50, count: 5, charges: 5, models },
     [date]: { credit: 100, gained: 140, count: 10, charges: 8, models }
   } } } };
   current = WBUsage.render([a], view, Date.parse(date + "T01:00:00Z"));
 
-  // Today's diverging column is highlighted and has both upward gain & downward spend bars;
-  // 2026-12-01 has spend without recorded grants so its upper gain slot stays empty (no fabricated zero bar).
-  const cols = classed(current, "ua-bf-col");
-  const todayCol = cols.find(c => c.dataset.usageControl === `bucket:${date}`);
-  const pastCol = cols.find(c => c.dataset.usageControl === "bucket:2026-12-01");
-  assert.equal(todayCol.getAttribute("aria-pressed"), "true");
-  assert.equal(classed(todayCol, "ua-bf-up")[0].children.length, 1);
-  assert.equal(classed(todayCol, "ua-bf-dn")[0].children.length, 1);
-  assert.equal(classed(pastCol, "ua-bf-up")[0].children.length, 0);
-  assert.equal(classed(pastCol, "ua-bf-dn")[0].children.length, 1);
+  // Today's SVG column is active with both gain & spend bars; 2026-12-01 has spend without recorded gain
+  // so no gain bar is fabricated; 2026-11-30 is missing so neither bar is drawn.
+  const groups = classed(current, "ua-svg-col-group");
+  const todayGrp = groups.find(g => g.getAttribute("data-bucket") === date);
+  const pastGrp = groups.find(g => g.getAttribute("data-bucket") === "2026-12-01");
+  const gapGrp = groups.find(g => g.getAttribute("data-bucket") === "2026-11-30");
+  const todayHit = classed(todayGrp, "ua-svg-hit")[0];
+  assert.equal(todayHit.getAttribute("aria-pressed"), "true");
+  assert.equal(classed(todayGrp, "ua-svg-bar-gain").length, 1);
+  assert.equal(classed(todayGrp, "ua-svg-bar-spend").length, 1);
+  assert.equal(classed(pastGrp, "ua-svg-bar-gain").length, 0);
+  assert.equal(classed(pastGrp, "ua-svg-bar-spend").length, 1);
+  assert.equal(classed(gapGrp, "ua-svg-bar-spend").length, 0);
+
+  // Switching to smooth curve mode renders SVG paths cleanly and does not bridge across missing dates.
+  const curveBtn = unfold(current).find(n => n?.dataset?.usageControl === "chart-mode:curve");
+  curveBtn.onclick();
+  assert.equal(classed(current, "ua-chart-svg")[0].getAttribute("data-chart-mode"), "curve");
+  // Spend exists on 11-29, 12-01, 12-03 with missing days in between => 3 single-point nodes, 0 bridged segments.
+  const spendSeries = unfold(current).find(n => n?.getAttribute?.("data-series") === "is-spend");
+  assert.equal(classed(spendSeries, "ua-svg-curve").length, 0);
+  assert.equal(classed(spendSeries, "ua-svg-node").length, 3);
+
+  // Switch back to bars mode cleanly.
+  const barsBtn = unfold(current).find(n => n?.dataset?.usageControl === "chart-mode:bars");
+  barsBtn.onclick();
+  assert.equal(classed(current, "ua-chart-svg")[0].getAttribute("data-chart-mode"), "bars");
 
   // All 4 model ranking bars keep the consistent neutral slate tone (no wrap-around back to accent at #4).
   const modelFills = classed(current, "ua-rank-track").slice(1).map(t => t.children[0]?.className);

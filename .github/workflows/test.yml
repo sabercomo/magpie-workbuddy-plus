@@ -42,3 +42,6 @@ jobs:
       - name: Windows loopback integration
         shell: powershell
         run: node --test test/diagnose-windows.integration.mjs
+      - name: Windows process and lock regression
+        shell: powershell
+        run: node --test --test-name-pattern '^Windows (reclaims a PID reused|process creation time|falls back to CIM|PowerShell)' test/storage-runner.test.mjs

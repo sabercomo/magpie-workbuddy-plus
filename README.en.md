@@ -51,7 +51,10 @@ The plugin's page in Magpie's light and dark theme; every account and figure is 
     <td width="50%"><img src="docs/images/widgets.png" alt="Widgets view"><br><sub><b>Widgets</b>: one fact per tile, summed across accounts</sub></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/images/usage.png" alt="Usage: today’s spending, trends, and ranks" width="88%"><br><sub><b>Usage</b>: see today’s total, filter by date, scope or account, and click a bar to drill down</sub></td>
+    <td colspan="2"><img src="docs/images/usage.png" alt="Usage: today’s credits earned and spent, diverging bars, and rankings" width="88%"><br><sub><b>Usage · Bars</b>: see today’s total, filter by date, scope or account, and click a bar to drill down</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/images/usage-curves.png" alt="Dark Usage view: area curves for credits earned and spent" width="88%"><br><sub><b>Usage · Curves</b>: switch the same data to a curve and select a date for details</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/models-cn.png" alt="Models view: WorkBuddy China"><br><sub><b>Models · China</b>: each model's id, native reasoning levels, context and multiplier, with subscriber priority, limited-time free and night discounts marked</sub></td>
@@ -538,6 +541,8 @@ Before importing, stop the old machine's relevant Magpie services and any other 
 
 **Installed through Magpie:** Update in Magpie under Extensions → Plugins → Installed. To opt in to automatic updates, use the WorkBuddy Plus switch there (Magpie v0.1.5308 or later). The old Plus switch does not turn on the Magpie switch. For unpinned GitHub installs, Magpie follows the repository's default branch, not just its stable releases. To install only releases, choose a release tag manually. An install fixed to a tag or commit, including a commit installed by the old Plus updater, does not follow the default branch; see Pinned install below to switch. Older Magpie versions and source or image-bundled copies can still be updated manually as before. Reopen the sidebar if it still shows the old version.
 
+**GitHub install doesn't see updates:** Check the full Plus source in `magpie plugin list`. A tag or commit after `#` is checked at that fixed ref; an unpinned GitHub install still checks GitHub, not npm. To follow stable releases through npm, run `magpie plugin add npm:magpie-workbuddy-plus` where Magpie runs (inside the same container for Docker). On Magpie v0.1.5624 this replaces the install without uninstalling it first and keeps plugin options, the auto-update switch, Plus settings and history. Check afterward that the plugin list shows only one copy of Plus.
+
 **macOS background service:** Update in the source folder and reinstall. Settings and history stay in place.
 
 ```sh
@@ -552,9 +557,19 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 
 | Case | What to do |
 | --- | --- |
-| Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), remove that installation only if you want to follow the default branch, then run `magpie plugin add github:sabercomo/magpie-workbuddy-plus`. Note any host plugin options such as the port first so you can restore them. Do not delete Plus's settings or run history. |
+| Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), switch to npm as explained above for stable releases. To follow the GitHub default branch, use the install source `github:sabercomo/magpie-workbuddy-plus` without a `#` suffix. Do not delete Plus settings or history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.30 changes**
+
+- On Windows, if `Get-Process` cannot read the start time for a PID recorded in an old service lock, Plus checks CIM before deciding whether that PID was reused. If the start time is still unknown, Plus leaves the lock, settings and history alone ([#40](https://github.com/sabercomo/magpie-workbuddy-plus/pull/40)).
+- Documented how to switch an existing GitHub install to npm without uninstalling Plus first ([#38](https://github.com/sabercomo/magpie-workbuddy-plus/issues/38)).
+
+**v0.8.29 changes**
+
+- Upgraded the Usage chart to a zero-dependency SVG chart with a one-click toggle between diverging bars and smooth area curves. The bar view uses a unified-scale dynamic zero baseline, vertical gradient bars, dashed gridlines, daily/monthly average reference lines and direct bar labels (switching to upward spend-only bars for Enterprise); the curve view draws monotone cubic Bezier areas that break across missing dates.
+- Added an edge-aware floating tooltip card on hover and keyboard focus, unified the neutral segmented toolbar track, removed redundant defensive caveats from the Usage UI, and consolidated data-boundary notes in [DEFENSIVE_NOTES.txt](DEFENSIVE_NOTES.txt).
 
 **v0.8.28 changes**
 

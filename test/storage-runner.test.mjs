@@ -1419,9 +1419,34 @@ test("Windows process creation time is used only when the system query succeeds"
   }
 });
 
+test("Windows falls back to CIM creation time only if StartTime is unavailable", () => {
+  const started = 1796250000123;
+  const windows = "C:\\Windows";
+  const read = cim => (_command, args) => {
+    const script = args.at(-1);
+    const guarded = /if \(\$null -eq \$started\) \{ \$started = \(Get-CimInstance Win32_Process -Filter "ProcessId=123" -ErrorAction Stop\)\.CreationDate \}/.test(script);
+    return guarded ? cim : { status: 0, stdout: "" };
+  };
+  assert.equal(windowsProcessStart(123, read({ status: 0, stdout: `${started}\r\n` }), windows), started);
+  assert.equal(windowsProcessStart(123, read({ status: 0, stdout: "" }), windows), undefined);
+  assert.equal(windowsProcessStart(123, read({ status: 1, stdout: String(started) }), windows), undefined);
+});
+
 test("Windows PowerShell reads the current process creation time", { skip: process.platform !== "win32" }, () => {
   const started = windowsProcessStart(process.pid);
   assert.ok(started <= performance.timeOrigin + 1000 && started > performance.timeOrigin - 60_000, `unexpected process creation time: ${started}`);
+});
+
+test("Windows PowerShell can read the System process creation time through CIM", { skip: process.platform !== "win32" }, () => {
+  const systemPid = 4;
+  const forceFallback = (command, args, options) => {
+    const original = args.at(-1);
+    const script = original.replace(/^\$started = \(Get-Process [^;]+\)\.StartTime;/, "$started = $null;");
+    assert.notEqual(script, original, "fixture must make Get-Process return no start time");
+    return spawnSync(command, [...args.slice(0, -1), script], options);
+  };
+  const started = windowsProcessStart(systemPid, forceFallback);
+  assert.ok(Number.isSafeInteger(started) && started > 0 && started <= Date.now(), `unexpected CIM creation time: ${started}`);
 });
 
 test("offline recovery backs up only a legacy marker and refuses a held kernel lease", {
