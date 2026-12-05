@@ -65,7 +65,7 @@ test("only the latest canonical PR workflow run for the current SHA may authoriz
 });
 
 test("scope classification rejects credentials, UI, automation, renames and unrelated version changes", () => {
-  for (const path of ["sync/index.mjs", "page/index.html", ".github/workflows/test.yml", "scripts/maintenance-gate.mjs", "test/maintenance-gate.test.mjs"]) {
+  for (const path of ["sync/index.mjs", "page/index.html", ".github/workflows/test.yml", "scripts/maintenance-gate.mjs", "test/maintenance-gate.test.mjs", "test/maintenance-work.test.mjs"]) {
     const x = fixture();
     x.files[0] = file(path);
     assert.throws(() => candidate(x), /scope/);

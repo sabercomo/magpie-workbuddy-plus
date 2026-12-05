@@ -28,7 +28,7 @@ export function candidate({ pr, login, base, forkPoint, runs, files, basePackage
   need(files.length > 0 && files.length === pr.changed_files, "incomplete PR file list");
   const runtime = f => f.status === "modified" && (backEnd.test(f.filename) || panelScript.test(f.filename));
   need(files.every(f => runtime(f) || (["added", "modified"].includes(f.status) && (metadata.has(f.filename)
-    || (testFile.test(f.filename) && f.filename !== "test/maintenance-gate.test.mjs")))), "change is outside auto-merge scope");
+    || (testFile.test(f.filename) && !f.filename.startsWith("test/maintenance-"))))), "change is outside auto-merge scope");
   const run = runs.filter(r => r.event === "pull_request" && r.head_sha === head && r.head_branch === pr.head.ref)
     .reduce((latest, r) => !latest || r.id > latest.id ? r : latest, null);
   need(run?.status === "completed" && run.conclusion === "success", "no successful current PR CI run");
