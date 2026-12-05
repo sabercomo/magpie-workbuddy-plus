@@ -1,0 +1,95 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { candidate, verifyReview } from "../scripts/maintenance-gate.mjs";
+
+const base = "a".repeat(40), head = "b".repeat(40), other = "c".repeat(40);
+const repo = "sabercomo/magpie-workbuddy-plus";
+const packageAt = version => ({ name: "magpie-workbuddy-plus", version, scripts: { test: "node --test" } });
+const file = (filename, status = "modified") => ({ filename, status });
+function fixture() {
+  return {
+    login: "maintainer", base, forkPoint: base,
+    pr: { number: 42, state: "open", draft: false, mergeable: true, changed_files: 5, user: { login: "maintainer" },
+      base: { ref: "main", repo: { full_name: repo } },
+      head: { ref: "codex/maintenance-history", sha: head, repo: { full_name: repo } } },
+    runs: [{ id: 2, event: "pull_request", head_sha: head, head_branch: "codex/maintenance-history", status: "completed", conclusion: "success" }],
+    files: ["history.mjs", "test/history.test.mjs", "package.json", "README.md", "README.en.md"].map(p => file(p)),
+    basePackage: packageAt("0.8.30"), headPackage: packageAt("0.8.31"), latestTag: "v0.8.30",
+  };
+}
+
+test("auto merge identifies the exact tested PR and its patch version", () => {
+  assert.deepEqual(candidate(fixture()), { head, base, version: "0.8.31" });
+  const x = fixture();
+  x.files = [file("LESSONS.md", "added")];
+  x.pr.changed_files = x.files.length;
+  x.headPackage = x.basePackage;
+  assert.deepEqual(candidate(x), { head, base, version: null });
+});
+
+test("draft, outside contributor, external repo, stale baseline and incomplete file list cannot merge", () => {
+  const changes = [
+    x => { x.pr.draft = true; },
+    x => { x.pr.user.login = "someone-else"; },
+    x => { x.pr.head.repo.full_name = "other/fork"; },
+    x => { x.pr.head.ref = "codex/unrelated"; },
+    x => { x.forkPoint = other; },
+    x => { x.pr.changed_files++; },
+  ];
+  for (const change of changes) {
+    const x = fixture();
+    change(x);
+    assert.throws(() => candidate(x));
+  }
+});
+
+test("only the latest canonical PR workflow run for the current SHA may authorize merge", () => {
+  const x = fixture();
+  for (const update of [
+    { conclusion: "failure" },
+    { status: "in_progress", conclusion: null },
+    { head_sha: other },
+    { event: "push" },
+    { head_branch: "other" },
+  ]) {
+    x.runs = [{ ...fixture().runs[0], ...update }];
+    assert.throws(() => candidate(x), /CI/);
+  }
+  x.runs = [{ ...fixture().runs[0], id: 3, conclusion: "failure" }, fixture().runs[0]];
+  assert.throws(() => candidate(x), /CI/);
+  x.runs = [{ ...fixture().runs[0], id: 3 }, { ...fixture().runs[0], conclusion: "failure" }];
+  assert.equal(candidate(x).head, head);
+});
+
+test("scope classification rejects credentials, UI, automation, renames and unrelated version changes", () => {
+  for (const path of ["sync/index.mjs", "engine.mjs", "page/app.js", ".github/workflows/test.yml", "scripts/maintenance-gate.mjs", "test/maintenance-gate.test.mjs"]) {
+    const x = fixture();
+    x.files[0] = file(path);
+    assert.throws(() => candidate(x), /scope/);
+  }
+  const x = fixture();
+  x.files[0] = { ...file("history.mjs", "renamed"), previous_filename: "sync/index.mjs" };
+  assert.throws(() => candidate(x), /scope/);
+  for (const change of [
+    x => { x.headPackage.scripts.test = "echo not-a-test"; },
+    x => { x.headPackage.version = "0.9.0"; },
+    x => { x.latestTag = "v0.8.29"; },
+    x => { x.files[1] = file("LESSONS.md"); },
+    x => { x.files[4] = file("LESSONS.md"); },
+    x => { x.files[0] = file("THIRD_PARTY_NOTICES.md"); },
+  ]) {
+    const y = fixture();
+    change(y);
+    assert.throws(() => candidate(y));
+  }
+});
+
+test("independent review fails closed if it blocks, is missing, or targets a different SHA", () => {
+  const target = candidate(fixture());
+  const ok = { head, base, verdict: "approve", findings: [] };
+  assert.doesNotThrow(() => verifyReview(target, ok));
+  for (const review of [undefined, {}, { ...ok, base: other }, { ...ok, head: other },
+    { ...ok, verdict: "block" }, { ...ok, findings: ["behavior changed"] }]) {
+    assert.throws(() => verifyReview(target, review));
+  }
+});

@@ -1,6 +1,6 @@
 # AGENTS.md — Magpie WorkBuddy Plus 代理工作规范
 
-仓库工作规范集中写在本文件。Claude Code 通过 `CLAUDE.md` 引入本文件。
+仓库工作规范集中写在本文件。Claude Code 通过 `CLAUDE.md` 引入本文件。改代码前同时查看 [LESSONS.md](LESSONS.md) 中与本次改动有关的已验证经验。
 
 ---
 
@@ -33,6 +33,8 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
 | `THIRD_PARTY_NOTICES.md` | 第三方 MIT 参考来源、pinned revision 与适配文件说明 | 新增或修改源自第三方上游的协议/事件适配时 |
 | `AGENTS.md` | 代理工作规范 | 模块边界、命令、安全规则或交付流程变化时 |
 | `DEFENSIVE_NOTES.txt` | 插件的防御性说明 | 免责、预防性声明或内部保护机制的说明变化时 |
+| `LESSONS.md` | 可复用的维护经验与证据 | 有可验证的返工、发布或回归经验时更新，不为例行巡检单独写提交 |
+| `docs/maintenance.md` | 无人值守维护的权限、门禁和恢复流程 | 自动化职责或验收标准变化时更新 |
 | `DESIGN.md` | UI/视觉与交互设计系统（Apple 设计原则 × Magpie 宿主风格） | 色彩令牌、字体排版、组件状态、响应断点或禁止反模式变化时 |
 | `docs/images/` & `docs/screenshots.sh` | README 演示截图（由 `docs/demo-data.mjs` 虚构数据生成） | 发版前更新受影响且已明显过时的演示图 |
 | `docs/mockups/` / `docs/redesign/` | 独立 UI 样稿与重设计探索（未合入前保留在此，不自动提交） | 用户要求做视觉方案、样稿或修改样稿时 |
@@ -65,6 +67,7 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
 ### 2.3 发布与外部操作门禁（仓库红线）
 
 - **未经用户明确同意，严禁执行 `git commit`、`git tag`、GitHub Release、插件发布，也不得回复、关闭或操作 GitHub Issue / PR**（用户明确下令或仓库已授权 CI 工作流自身触发的动作除外）。
+- **无人值守例外**：仅现有 Codex 巡检按 [无人值守维护](docs/maintenance.md) 的明确范围自动处置 Issue、开 PR、合并和发补丁版。此例外不适用于其他会话、第三方 PR 或授权规则本身，不允许自行扩大范围、关闭门禁或绕过分支保护。
 - **每项改动都是待发布更新**：用户要求发新版时，从上一个已发布标签核对当前仓库和相关工作区，把所有已完成、尚未发布的更新一并纳入新版，并逐项核对标签和发布说明。不得只发最后一项，或把已完成的改动留在本机不交代；如果有更新不能随版发布，先说明具体项目与原因。未完成的草稿和本机运行文件不算待发布更新。
 - 发布前须先让用户检查样稿与实际改动；版本发布时须核对 `package.json` `version`、中英文 `README*.md` 升级说明与全量 `npm test` 通过后再打 `vX.Y.Z` 标签。
 - 正式 GitHub Release 由 `publish-npm.yml` 在离线 Docker 全量测试通过后用 npm Trusted Publishing（OIDC）发布同一标签的包。验收时分别核对 GitHub Release 和 npm 公共 registry；不要手动重复发布或为工作流配置长期 npm token。

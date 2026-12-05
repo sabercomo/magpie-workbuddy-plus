@@ -1,0 +1,33 @@
+# 维护经验
+
+这里记录已经复现或有发布记录佐证的维护经验。每条写清下一次该做什么、为什么，以及去哪里核对。尚未证实的故障归因留在 Issue，不写成结论。正式职责、授权和验收标准以 [AGENTS.md](AGENTS.md) 为准。
+
+## 开工先对照远端，别从旧维护分支直接发版
+
+维护工作树用来隔离改动，不代表它会自动跟上 `main`。开工先更新远端引用，核对 `origin/main`、已发布标签和相关 PR，再从最新主线做最小改动。保留其他工作树的未提交改动；主线在验证后有推进，就重新核对基线并验证最终版本。
+
+2026-12-05 核对时，维护分支仍停在 v0.8.26，落后 `origin/main` 五个提交；部分改动已经随 v0.8.27–v0.8.30 发布。直接在维护分支上继续发版，会漏掉主线上的更新。见 [v0.8.26 到 v0.8.30 的差异](https://github.com/sabercomo/magpie-workbuddy-plus/compare/v0.8.26...v0.8.30)。
+
+## 排查升级，先看实际安装源，再查版本
+
+分别核对插件的安装源（以及是否固定到提交）、本机安装版本和公开发布版本。验证换源或升级时，使用隔离环境，检查原有配置和执行记录是否保留。用户说界面显示「已是最新」，不能据此确认安装已跟上正式版。
+
+[#38](https://github.com/sabercomo/magpie-workbuddy-plus/issues/38#issuecomment-7420923864) 已复现一条旧版自带更新器将安装源写成固定 Git 提交的路径，并验证了从旧源原位切换到 npm。用户机器究竟如何写入固定地址仍需日志确认。[Magpie #9032](https://github.com/yetone/magpie/issues/9032) 跟踪的是提示文案误报，修正提示本身不会解除安装源固定。
+
+## 回收旧锁必须有证据，查不到就保留
+
+Windows 上，活着的 PID 可能已被复用，不能只用 PID 存活判断锁的归属。进程创建时间能证明当前进程晚于锁标记时才按复用处理；拿不到时间或结果有歧义时保留锁，不删除配置或状态来绕过启动问题。回归测试同时覆盖可回收的旧锁、应保留的锁、配置和执行记录不变；涉及系统查询时再用目标 PowerShell 版本验证。
+
+[#36](https://github.com/sabercomo/magpie-workbuddy-plus/issues/36) 对应 v0.8.26 的 Windows PID 复用修复；[#40](https://github.com/sabercomo/magpie-workbuddy-plus/pull/40) 补上 `Get-Process` 无法提供创建时间时的 CIM 回退。[Windows CI](https://github.com/sabercomo/magpie-workbuddy-plus/actions/runs/47387604873) 和 [回归用例](test/storage-runner.test.mjs) 分别验证了目标环境和判断边界。
+
+## 看板仍报账号过期，先对照缓存和 Magpie 凭据元数据
+
+Magpie 已经续期但 Plus 还报过期时，先比较状态接口和看板读到的到期时间，再检查缓存是否失效。用虚构凭据模拟 Magpie 原子替换文件，覆盖国内版和国际版，并断言 Plus 不写认证文件、响应不带令牌；不要靠手动续期或真实账号来验证缓存修复。
+
+[#34](https://github.com/sabercomo/magpie-workbuddy-plus/pull/34) 修复了状态接口已读到新到期时间、看板仍使用旧缓存的问题，随 [v0.8.24](https://github.com/sabercomo/magpie-workbuddy-plus/releases/tag/v0.8.24) 发布。见 [看板缓存回归用例](test/storage-runner.test.mjs)。
+
+## GitHub Release 和 npm 同版本可下载，才算发完
+
+打标签前对最终版本跑隔离的 Node 22 Docker 离线全量测试，并核对标签、`package.json` 和中英文升级说明。GitHub Release 创建后，再核对该标签的发布工作流及 npm 公共仓库的同版本包。GitHub 已发、npm 待核验时继续查原标签和工作流；不升版本重发，不手动发布第二份包。
+
+[v0.8.30 正式发布](https://github.com/sabercomo/magpie-workbuddy-plus/releases/tag/v0.8.30) 触发了 [Publish to npm](https://github.com/sabercomo/magpie-workbuddy-plus/actions/runs/47388326134)，npm 上可下载 [同一版本](https://www.npmjs.com/package/magpie-workbuddy-plus/v/0.8.30)。实际发布步骤归 [发布工作流](.github/workflows/publish-npm.yml) 维护。
