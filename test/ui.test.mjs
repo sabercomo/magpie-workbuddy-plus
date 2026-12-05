@@ -714,14 +714,18 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
       head.children.splice(head.children.indexOf(script), 1);
     };
   };
-  let releaseSave, navigations = 0;
+  let releaseSave, expireSave, navigations = 0;
   const pollTimers = [];
   const history = { state: {}, replaceState(state) { this.state = state; } };
   const localStorage = { getItem() { throw new DOMException("opaque iframe", "SecurityError"); }, setItem() { throw new DOMException("opaque iframe", "SecurityError"); } };
   const location = {
     href: "http://magpie.test/plugins/fixture/index.html?existing=kept",
     get search() { return new URL(this.href).search; },
-    replace(href) { this.href = href; navigations++; },
+    get hash() { return new URL(this.href).hash; },
+    replace(href) {
+      if (href.split("#")[0] !== this.href.split("#")[0]) navigations++;
+      this.href = href;
+    },
     reload() { navigations++; }
   };
   const context = vm.createContext({
@@ -737,7 +741,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
     crypto,
     magpie: { options: { get: async () => ({}), set: async opts => { if (opts.request) requests.push(opts.request); if (opts.syncRequest) syncRequests.push(opts.syncRequest); } } },
     document: { head, body: bodyEl, getElementById: id => nodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: selector => selector === "[data-action]" ? [repoButton] : [], querySelector: () => null, addEventListener() {} },
-    setInterval() {}, setTimeout(fn, ms) { if (ms === 3000) releaseSave = fn; if (ms === 1000 || ms === 15000) pollTimers.push({ fn, ms }); }, clearTimeout() {}, console: { error() {} }
+    setInterval() {}, setTimeout(fn, ms) { if (ms === 3000) releaseSave = fn; if (ms === 30000) expireSave = fn; if (ms === 1000 || ms === 15000) pollTimers.push({ fn, ms }); }, clearTimeout() {}, console: { error() {} }
   });
   const view = context.WBPLUS, saveButton = nodes.get("save-settings");
   context.WBPLUS = { ...view, at: 0, version: undefined, settings: undefined, intlSchedules: undefined };
@@ -827,15 +831,8 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   const reopenedURL = new URL(location.href);
   assert.equal(reopenedURL.pathname, "/plugins/fixture/index.html");
   assert.equal(reopenedURL.searchParams.get("existing"), "kept");
-  assert.equal(reopenedURL.searchParams.get("wb-tab"), "tasks", "reload must carry the tab without Web Storage or history state");
+  assert.equal(reopenedURL.hash, "#wb-tab=tasks", "reload must carry the tab without Web Storage or history state");
   assert.equal(history.state.wbPending.id, requests.at(-1).id, "tab persistence must not erase the receipt marker");
-  const restored = vm.createContext({ localStorage, document: context.document });
-  vm.runInContext(readFileSync(new URL("../page/board.js", import.meta.url), "utf8"), restored);
-  restored.WBBoard.goTab(reopenedURL.searchParams.get("wb-tab"));
-  restored.WBBoard.render(new Element("div"), view, Date.now(), {});
-  assert.equal(bodyEl.dataset.wbTab, "tasks");
-  restored.WBBoard.goTab("unknown-view");
-  assert.equal(bodyEl.dataset.wbTab, "tasks", "unrecognized views must not change the selected tab");
   const count = requests.length;
   await assert.rejects(vm.runInContext('ask("all")', context), /确认/);
   assert.equal(requests.length, count);
@@ -918,6 +915,25 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   releaseSave();
   await button.onclick();
   assert.equal(requests.at(-1).config.spread, 15, "the same changes can be retried after rejection");
+  view.settings = { ...view.settings, ...requests.at(-1).config };
+  acknowledge();
+  releaseSave();
+
+  expireSave = undefined;
+  form.elements.spread.value = 17;
+  const savesBefore = requests.filter(r => r.action === "config").length;
+  await button.onclick();
+  releaseSave();
+  assert.equal(button.disabled, true, "an unconfirmed save stays locked");
+  await button.onclick();
+  assert.equal(requests.filter(r => r.action === "config").length, savesBefore + 1);
+  assert.equal(typeof expireSave, "function", "missing settings receipts must have a deadline");
+  expireSave();
+  assert.match(nodes.get("save-status").textContent, /未确认.*保存/);
+  assert.equal(Number(form.elements.spread.value), 17);
+  assert.equal(button.disabled, false);
+  await button.onclick();
+  assert.equal(requests.filter(r => r.action === "config").length, savesBefore + 2);
   view.settings = { ...view.settings, ...requests.at(-1).config };
   acknowledge();
   releaseSave();
@@ -1039,6 +1055,27 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   vm.runInContext("paint()", context);
   assert.equal(selectAll.hidden, true);
   assert.equal(nodes.get("sync-pick-summary").hidden, true);
+  // Reopen the actual app script in an opaque frame, not just its board renderer.
+  const loadAgain = () => {
+    const frame = vm.createContext({
+      ...context, location, localStorage, history: { state: {}, replaceState() {} },
+      WBPLUS: view, setTimeout() {}, setInterval() {}
+    });
+    frame.globalThis = frame;
+    for (const file of ["../page/board.js", "../page/requests.js", "../page/app.js"]) {
+      vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), frame);
+    }
+    return frame;
+  };
+  const result = loadAgain();
+  result.WBBoard.goTab("board");
+  assert.equal(location.hash, "#wb-tab=board", "switching tabs updates the reload marker");
+  result.WBBoard.goTab("does-not-exist");
+  assert.equal(location.hash, "#wb-tab=board", "invalid tabs cannot overwrite the marker");
+  result.WBBoard.goTab("tasks");
+  loadAgain();
+  assert.equal(bodyEl.dataset.wbTab, "tasks", "actual app startup restores the newest tab even without storage");
+
 });
 
 test("the page shows why it cannot reach the service, holds its controls, and recovers by itself", async () => {

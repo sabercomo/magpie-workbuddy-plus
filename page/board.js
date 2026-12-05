@@ -215,7 +215,7 @@
     if (!tabs.some(([key]) => key === next)) return;
     if (next !== "board") { boardMenu = ""; boardDateDays = false; }
     if (next !== "schedule") prizeRecord = null;
-    tab = next; savedTab.set(next); switched = true; again();
+    tab = next; savedTab.set(next); hooks.onTabChange?.(next); switched = true; again();
   };
   const setMode = next => { mode = next; savedView.set(next); if (next !== "rings") focus = null; again(); };
 

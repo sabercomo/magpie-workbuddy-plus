@@ -9,19 +9,22 @@ function receiptFor(id) {
   const view = globalThis.WBPLUS;
   return view?.request?.id === id ? view.request : view?.pageReceipts?.find(receipt => receipt.id === id);
 }
-// A real Magpie sandbox reload can discard history state as well as Web
-// Storage. Carry only the current tab on the same page URL, not the request.
-function reloadPage() {
-  const tab = document.body.dataset.wbTab;
-  if (!tab) return location.reload();
+// An opaque Magpie frame can lose both Storage and history state on a
+// reload. Remember the current tab in a same-document fragment when it
+// changes, so no stale URL marker can override a later tab choice.
+const tabMarker = "#wb-tab=";
+function rememberTab(tab) {
   const url = new URL(location.href);
-  if (url.searchParams.get("wb-tab") === tab) return location.reload();
-  url.searchParams.set("wb-tab", tab);
-  location.replace(url.href);
+  if (url.hash && !url.hash.startsWith(tabMarker)) return;
+  const hash = tabMarker + tab;
+  if (url.hash === hash) return;
+  url.hash = hash;
+  try { location.replace(url.href); }
+  catch (e) { if (e.name !== "SecurityError") throw e; }
 }
 const requests = WBRequests({
   history: globalThis.history,
-  wake: reloadPage,
+  wake: () => location.reload(),
   options: { get: () => magpie.options.get(), set: options => magpie.options.set(options) },
   receipt: receiptFor,
   changed: status => {
@@ -137,7 +140,8 @@ function paintView(view, status, canSave) {
     onConfig: config => ask("config", { config }).then(() => "已提交，等待后台保存"),
     onRetry: job => ask("retry", { job }),
     onCancel: job => ask("cancel", { job }),
-    onOpenSettings: () => settings(true)
+    onOpenSettings: () => settings(true),
+    onTabChange: rememberTab
   });
 
   const saved = configSave && receiptFor(configSave.id);
@@ -178,7 +182,7 @@ function paint() {
     console.error("[workbuddy-plus]", error);
     blocked ||= "无法显示后台数据，请刷新后重试。";
   }
-  saveButton.disabled = saving || !!blocked || !!syncPending;
+  saveButton.disabled = saving || !!blocked || !!syncPending || !!configSave;
   // Only with no service to act on. A summary cannot be disabled, so each menu is made inert as a whole.
   for (const control of document.querySelectorAll(".header-actions details, .header-actions button")) control.inert = status.hold === true;
   if (blocked) {
@@ -533,7 +537,7 @@ function readSettings(form) {
 // Magpie's iframe allows scripts but blocks native form submission.
 saveButton.onclick = async () => {
   const form = syncForm;
-  if (blocked || saving || syncPending || !initialSettings) return;
+  if (blocked || saving || syncPending || configSave || !initialSettings) return;
   if (!form.reportValidity()) return;
   const config = readSettings(form);
   const bad = [...Object.values(config.schedules), ...Object.values(config.intlSchedules)].flat().find(t => !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t));
@@ -562,11 +566,21 @@ saveButton.onclick = async () => {
       const id = syncRequestId();
       configSave = { id, config };
       await ask("config", { config: changes }, id);
-      if (configSave?.id === id) saveNote("已提交，等待后台保存…");
+      if (configSave?.id === id) {
+        saveNote("已提交，等待后台保存…");
+        setTimeout(() => {
+          if (configSave?.id !== id) return;
+          configSave = undefined;
+          if (pending === id) pending = null;
+          edited = !$("settings").hidden;
+          saveButton.disabled = saving || !!blocked || !!syncPending;
+          saveNote("未确认设置保存结果。请核对后再重试。", true);
+        }, 30_000);
+      }
     }
   }
   catch (e) { syncPending = null; configSave = undefined; saveNote(`提交失败：${e.message}`, true); }
-  finally { setTimeout(() => { saving = false; saveButton.disabled = !!blocked || !!syncPending; }, 3000); }
+  finally { setTimeout(() => { saving = false; saveButton.disabled = !!blocked || !!syncPending || !!configSave; }, 3000); }
 };
 
 function reload(allowUpgrade = true, check, complete) {
@@ -592,7 +606,7 @@ function reload(allowUpgrade = true, check, complete) {
     if (globalThis.WBPLUS === before) return script.onerror();
     finish(false);
     const nextBuild = globalThis.WBPLUS?.build;
-    if (build && nextBuild && nextBuild !== build && upgrade && requests.canUpgrade()) return reloadPage();
+    if (build && nextBuild && nextBuild !== build && upgrade && requests.canUpgrade()) return location.reload();
     build ||= nextBuild;
     paint();
     renderRequest();
@@ -627,7 +641,7 @@ $("request-records").onclick = () => {
   WBBoard.showRecords();
 };
 
-if (location.search) WBBoard.goTab(new URLSearchParams(location.search).get("wb-tab"));
+if (location.hash?.startsWith(tabMarker)) WBBoard.goTab(location.hash.slice(tabMarker.length));
 paint();
 requests.restore();
 // The first snapshot may not exist yet, or may not include account data.
