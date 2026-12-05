@@ -37,3 +37,7 @@ Magpie 已经续期但 Plus 还报过期时，先比较状态接口和看板读�
 在隔离 Magpie 中触发侧栏任务，等沙箱页面真实重载，再检查仍在原来的标签页、任务没有重复执行；设置保存后还要检查回执在另一次任务和重载后仍正确。只有 DOM 或 mock 的断言，不足以证实宿主的 options 写入与重载流程正常。
 
 [#42](https://github.com/sabercomo/magpie-workbuddy-plus/issues/42) 报告了侧栏触发任务后回到总览。对应修复见 [#43](https://github.com/sabercomo/magpie-workbuddy-plus/pull/43) 和 [v0.8.31](https://github.com/sabercomo/magpie-workbuddy-plus/releases/tag/v0.8.31)；目标宿主路径用 [隔离 Magpie 实测脚本](scripts/maintenance-sidebar.mjs) 验证，发布不代表报告者已确认。
+
+## 接力检查点不能只保证原子写文件
+
+[#47](https://github.com/sabercomo/magpie-workbuddy-plus/pull/47) 的独立临时目录测试复现了旧写入者在校验后暂停、另一个进程清理并占位、旧写入者随后覆盖或删除新任务的竞争。原子 rename 只保证文件完整，不保证读取、校验、更新的整体原子性。下一次修改接力流程时，用独立进程和明确暂停点验证 claim/save/clear 互斥、revision 防陈旧写入、同名任务重新占位、阶段单向转换及发布版本/合并 SHA 固定；同时验证整个写入型主循环排他，异常退出时保留锁，不能把顺序测试或 CI 绿灯当作并发安全的证据。见 [接力回归测试](test/maintenance-work.test.mjs)。
