@@ -716,8 +716,16 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   };
   let releaseSave, navigations = 0;
   const pollTimers = [];
+  const history = { state: {}, replaceState(state) { this.state = state; } };
+  const localStorage = { getItem() { throw new DOMException("opaque iframe", "SecurityError"); }, setItem() { throw new DOMException("opaque iframe", "SecurityError"); } };
+  const location = {
+    href: "http://magpie.test/plugins/fixture/index.html?existing=kept",
+    get search() { return new URL(this.href).search; },
+    replace(href) { this.href = href; navigations++; },
+    reload() { navigations++; }
+  };
   const context = vm.createContext({
-    location: { reload() { navigations++; } },
+    history, localStorage, location, URL, URLSearchParams,
     WBPLUS: {
       version, panel: "http://127.0.0.1:4389", build: "abc123", generated: new Date().toISOString(), at: Date.now(), enabled: true, intlEnabled: true,
       schedules: structuredClone(defaults.schedules), intlSchedules: structuredClone(defaults.intlSchedules),
@@ -816,6 +824,18 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   await findNode(nodes.get("board"), n => n.textContent === "补领奖励" && n.className === "wb-task-sweep").onclick();
   assert.equal(requests.at(-1).action, "sweep");
   assert.equal(navigations, 1, "confirmed write opens the HTML entry");
+  const reopenedURL = new URL(location.href);
+  assert.equal(reopenedURL.pathname, "/plugins/fixture/index.html");
+  assert.equal(reopenedURL.searchParams.get("existing"), "kept");
+  assert.equal(reopenedURL.searchParams.get("wb-tab"), "tasks", "reload must carry the tab without Web Storage or history state");
+  assert.equal(history.state.wbPending.id, requests.at(-1).id, "tab persistence must not erase the receipt marker");
+  const restored = vm.createContext({ localStorage, document: context.document });
+  vm.runInContext(readFileSync(new URL("../page/board.js", import.meta.url), "utf8"), restored);
+  restored.WBBoard.goTab(reopenedURL.searchParams.get("wb-tab"));
+  restored.WBBoard.render(new Element("div"), view, Date.now(), {});
+  assert.equal(bodyEl.dataset.wbTab, "tasks");
+  restored.WBBoard.goTab("unknown-view");
+  assert.equal(bodyEl.dataset.wbTab, "tasks", "unrecognized views must not change the selected tab");
   const count = requests.length;
   await assert.rejects(vm.runInContext('ask("all")', context), /确认/);
   assert.equal(requests.length, count);
@@ -848,6 +868,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   acknowledge();
 
   // The App conversation setting is saved by Magpie's page too.
+  nodes.get("open-settings").onclick();
   assert.equal(form.elements["campaign-app"].checked, false);
   form.elements["campaign-app"].checked = true;
   assert.equal(form.elements.intlProxy.value, "http://127.0.0.1:1082", "the international proxy is filled from the saved config");
@@ -857,6 +878,14 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   await button.onclick({ currentTarget: button });
   const savedPage = requests.filter(r => r.action === "config").at(-1);
   assert.deepEqual(JSON.parse(JSON.stringify(savedPage.config)), { campaignApp: true, intlProxy: "direct" }, "the Magpie form only sends settings changed since it was filled");
+  assert.equal(nodes.get("settings").hidden, false, "a successful submission must not close Settings");
+  assert.match(nodes.get("save-status").textContent, /等待后台保存/);
+  vm.runInContext("paint()", context);
+  assert.equal(form.elements.intlProxy.value, "direct", "a stale snapshot must not roll back the draft");
+  view.settings = { ...view.settings, ...savedPage.config };
+  acknowledge();
+  assert.equal(nodes.get("settings").hidden, false, "the receipt must not close Settings");
+  assert.equal(nodes.get("save-status").textContent, "已保存设置。");
   assert.equal(button.disabled, true, "the save button is disabled while saving");
 
   // A malformed international proxy is rejected locally too.
@@ -875,6 +904,23 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   assert.equal(nodes.get("save-status").classList._on, true);
   assert.equal(button.disabled, false, "a rejected save does not disable the button");
   assert.equal(requests.filter(r => r.action === "config").length, 1, "nothing is sent for an invalid time");
+
+  form.elements.daily.value = defaults.schedules.daily.join(", ");
+  form.elements.spread.value = 15;
+  await button.onclick();
+  const rejected = requests.at(-1);
+  assert.equal(rejected.config.spread, 15);
+  view.request = { id: rejected.id, action: "config", ok: false, error: "测试：未保存" };
+  vm.runInContext("paint()", context);
+  assert.equal(nodes.get("settings").hidden, false);
+  assert.match(nodes.get("save-status").textContent, /保存失败.*未保存/);
+  assert.equal(Number(form.elements.spread.value), 15, "the failed save preserves the draft");
+  releaseSave();
+  await button.onclick();
+  assert.equal(requests.at(-1).config.spread, 15, "the same changes can be retried after rejection");
+  view.settings = { ...view.settings, ...requests.at(-1).config };
+  acknowledge();
+  releaseSave();
 
   const now = Date.now(), target = "3895cb43-f6c8-4081-89ae-01cf236350aa";
   const master = { name: "设备 102A4DEC", role: "master", local: false, online: true, seen: now - 120_000 };

@@ -9,9 +9,19 @@ function receiptFor(id) {
   const view = globalThis.WBPLUS;
   return view?.request?.id === id ? view.request : view?.pageReceipts?.find(receipt => receipt.id === id);
 }
+// A real Magpie sandbox reload can discard history state as well as Web
+// Storage. Carry only the current tab on the same page URL, not the request.
+function reloadPage() {
+  const tab = document.body.dataset.wbTab;
+  if (!tab) return location.reload();
+  const url = new URL(location.href);
+  if (url.searchParams.get("wb-tab") === tab) return location.reload();
+  url.searchParams.set("wb-tab", tab);
+  location.replace(url.href);
+}
 const requests = WBRequests({
   history: globalThis.history,
-  wake: () => location.reload(),
+  wake: reloadPage,
   options: { get: () => magpie.options.get(), set: options => magpie.options.set(options) },
   receipt: receiptFor,
   changed: status => {
@@ -57,7 +67,7 @@ let syncPending, syncEdited = false, syncChoicesKey, syncClearing = false;
 let build = globalThis.WBPLUS?.build;
 const upgradeHint = "后台是旧版本，请重启电脑后重试。独立安装请重新运行新版安装脚本。";
 const saveButton = $("save-settings");
-let blocked = "", saving = false;
+let blocked = "", saving = false, configSave;
 
 function note(text, bad) { $("note").textContent = text; $("note").className = bad ? "note bad" : "note"; $("note").hidden = !text; }
 function showGithubAddress() {
@@ -130,6 +140,16 @@ function paintView(view, status, canSave) {
     onOpenSettings: () => settings(true)
   });
 
+  const saved = configSave && receiptFor(configSave.id);
+  if (saved) {
+    const open = !$("settings").hidden;
+    if (saved.ok) {
+      initialSettings = configSave.config;
+      edited = open && Object.keys(WBBoard.settingsChanges(initialSettings, readSettings(syncForm))).length > 0;
+    } else if (open) edited = true;
+    configSave = undefined;
+    saveNote(saved.ok ? "已保存设置。" : `保存失败：${saved.error}`, !saved.ok);
+  }
   if (canSave) fill(view);
   else {
     edited = false;
@@ -448,7 +468,7 @@ function fillTimes(view, form, readOnly) {
 }
 function fill(view) {
   const form = $("settings-form");
-  if (!view?.settings || edited) return;
+  if (!view?.settings || edited || configSave) return;
   fillTimes(view, form, false);
   navEditor?.load(view.settings.navOrder);
   const pick = form.elements["intl-model"], wanted = view.settings.intlWebModel || "auto", host = $("intl-model-pick");
@@ -486,10 +506,9 @@ if ($("sched-pill")) $("sched-pill").onclick = () => { settings(false); WBBoard.
 
 const sendOptions = changes => requests.send(changes);
 
-async function ask(action, extra = {}) {
+async function ask(action, extra = {}, id = syncRequestId()) {
   if (blocked && (requests.isJob(action) || ["config", "pause", "resume", "intl-on", "intl-off", "pause-tasks", "resume-tasks"].includes(action))) throw new Error(blocked);
   if (requests.locked()) throw new Error("请先确认上一次请求的状态");
-  const id = syncRequestId();
   await sendOptions({ request: { id, action, at: Date.now(), ...extra } });
   if (!requests.isJob(action)) {
     pending = id;
@@ -540,13 +559,13 @@ saveButton.onclick = async () => {
         }
       }, 120_000);
     } else {
-      await ask("config", { config: changes });
-      initialSettings = config;
-      edited = false;
-      settings(false);
+      const id = syncRequestId();
+      configSave = { id, config };
+      await ask("config", { config: changes }, id);
+      if (configSave?.id === id) saveNote("已提交，等待后台保存…");
     }
   }
-  catch (e) { syncPending = null; saveNote(`提交失败：${e.message}`, true); }
+  catch (e) { syncPending = null; configSave = undefined; saveNote(`提交失败：${e.message}`, true); }
   finally { setTimeout(() => { saving = false; saveButton.disabled = !!blocked || !!syncPending; }, 3000); }
 };
 
@@ -573,7 +592,7 @@ function reload(allowUpgrade = true, check, complete) {
     if (globalThis.WBPLUS === before) return script.onerror();
     finish(false);
     const nextBuild = globalThis.WBPLUS?.build;
-    if (build && nextBuild && nextBuild !== build && upgrade && requests.canUpgrade()) return location.reload();
+    if (build && nextBuild && nextBuild !== build && upgrade && requests.canUpgrade()) return reloadPage();
     build ||= nextBuild;
     paint();
     renderRequest();
@@ -608,6 +627,7 @@ $("request-records").onclick = () => {
   WBBoard.showRecords();
 };
 
+if (location.search) WBBoard.goTab(new URLSearchParams(location.search).get("wb-tab"));
 paint();
 requests.restore();
 // The first snapshot may not exist yet, or may not include account data.

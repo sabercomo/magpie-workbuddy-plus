@@ -5,8 +5,8 @@ globalThis.WBRequests = function ({ options, receipt, changed, history, wake }) 
   const maxAge = 10 * 60_000, receiptWait = 30_000; // The runner also rejects first deliveries at ten minutes.
   let active, sending = false, receiptTimer, expiryTimer, started = false, inspected = false;
   const locked = () => !!active && !active.expired;
-  // History state survives a same-frame refresh, even when sandbox storage is unavailable.
-  // A newly mounted iframe instead reads the durable host options. Neither path writes options.
+  // Keep a history marker when the browser preserves it across a refresh.
+  // If the sandbox discards it, read the durable host options. Neither path writes options.
   function remember(request) {
     try { history?.replaceState({ ...history.state, wbPending: request && { id: request.id, action: request.action, at: request.at, ...(request.until ? { until: request.until } : {}) } }, ""); }
     catch (e) { if (e.name !== "SecurityError") throw e; }
