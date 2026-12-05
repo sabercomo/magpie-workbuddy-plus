@@ -62,7 +62,7 @@ test("only the latest canonical PR workflow run for the current SHA may authoriz
 });
 
 test("scope classification rejects credentials, UI, automation, renames and unrelated version changes", () => {
-  for (const path of ["sync/index.mjs", "engine.mjs", "page/index.html", ".github/workflows/test.yml", "scripts/maintenance-gate.mjs", "test/maintenance-gate.test.mjs"]) {
+  for (const path of ["sync/index.mjs", "page/index.html", ".github/workflows/test.yml", "scripts/maintenance-gate.mjs", "test/maintenance-gate.test.mjs"]) {
     const x = fixture();
     x.files[0] = file(path);
     assert.throws(() => candidate(x), /scope/);
@@ -107,8 +107,8 @@ test("the sidebar exception does not authorize design assets, entry points or go
   const x = fixture();
   x.files[0] = file("page/app.js");
   x.files[1] = file("test/ui.test.mjs");
-  for (const path of ["page/style.css", "page/index.html", "page/board.css", "page/usage.js",
-    "public/app.js", "AGENTS.md", "docs/maintenance.md", "scripts/maintenance-sidebar.mjs"]) {
+  for (const path of ["page/style.css", "page/index.html", "page/board.css", "page/data.js",
+    "public/index.html", "AGENTS.md", "docs/maintenance.md", "scripts/maintenance-sidebar.mjs"]) {
     x.files.push(file(path));
     x.pr.changed_files++;
     assert.throws(() => candidate(x), /scope/);
@@ -127,5 +127,34 @@ test("sidebar merge requires a host fixture result for the same candidate", () =
   assert.doesNotThrow(() => verifyReview(t, review, host));
   for (const wrong of [undefined, { ...host, head: other }, { ...host, scenarios: [] }]) {
     assert.throws(() => verifyReview(t, review, wrong), /Magpie fixture/);
+  }
+});
+
+test("normal regression fixes are eligible in existing backend modules, not just read-only modules", () => {
+  for (const path of ["runner.mjs", "engine.mjs", "storage.mjs", "events.mjs", "network.mjs", "server.mjs"]) {
+    const x = fixture();
+    x.files[0] = file(path);
+    x.files[1] = file("test/storage-runner.test.mjs");
+    const result = candidate(x);
+    assert.equal(result.version, "0.8.31");
+    assert.equal(Boolean(result.sidebar), ["server.mjs", "network.mjs"].includes(path));
+  }
+});
+
+test("other existing panel scripts can repair existing behavior with the same gate", () => {
+  const x = fixture();
+  x.files[0] = file("public/app.js");
+  x.files[1] = file("test/ui.test.mjs");
+  assert.deepEqual(candidate(x), { head, base, version: "0.8.31", sidebar: true });
+  x.files[0] = file("page/usage.js");
+  assert.equal(candidate(x).sidebar, true);
+});
+
+test("existing product source scope is not permission to add modules or change trust policies", () => {
+  for (const changed of [file("new-module.mjs", "added"), file("page/new-view.js", "added"),
+    file("sync/index.mjs"), file(".github/upstream-watch.mjs"), file("page/board.css")]) {
+    const x = fixture();
+    x.files[0] = changed;
+    assert.throws(() => candidate(x), /scope/);
   }
 });
