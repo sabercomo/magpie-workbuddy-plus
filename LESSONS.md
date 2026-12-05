@@ -31,3 +31,9 @@ Magpie 已经续期但 Plus 还报过期时，先比较状态接口和看板读�
 打标签前对最终版本跑隔离的 Node 22 Docker 离线全量测试，并核对标签、`package.json` 和中英文升级说明。GitHub Release 创建后，再核对该标签的发布工作流及 npm 公共仓库的同版本包。GitHub 已发、npm 待核验时继续查原标签和工作流；不升版本重发，不手动发布第二份包。
 
 [v0.8.30 正式发布](https://github.com/sabercomo/magpie-workbuddy-plus/releases/tag/v0.8.30) 触发了 [Publish to npm](https://github.com/sabercomo/magpie-workbuddy-plus/actions/runs/47388326134)，npm 上可下载 [同一版本](https://www.npmjs.com/package/magpie-workbuddy-plus/v/0.8.30)。实际发布步骤归 [发布工作流](.github/workflows/publish-npm.yml) 维护。
+
+## 侧栏修复要从真实 Magpie 宿主触发并等到重载
+
+在隔离 Magpie 中触发侧栏任务，等沙箱页面真实重载，再检查仍在原来的标签页、任务没有重复执行；设置保存后还要检查回执在另一次任务和重载后仍正确。只有 DOM 或 mock 的断言，不足以证实宿主的 options 写入与重载流程正常。
+
+[#42](https://github.com/sabercomo/magpie-workbuddy-plus/issues/42) 报告了侧栏触发任务后回到总览。对应修复见 [#43](https://github.com/sabercomo/magpie-workbuddy-plus/pull/43) 和 [v0.8.31](https://github.com/sabercomo/magpie-workbuddy-plus/releases/tag/v0.8.31)；目标宿主路径用 [隔离 Magpie 实测脚本](scripts/maintenance-sidebar.mjs) 验证，发布不代表报告者已确认。

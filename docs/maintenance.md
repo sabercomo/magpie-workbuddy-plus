@@ -1,6 +1,6 @@
 # 无人值守维护
 
-沿用现有「WorkBuddy Plus 每日上游与 Issues 巡检」，时间以定时任务配置为准。北京时间 10:00 查全部 Issue、变化的 PR 和原有 9 个上游；其他轮次查全部 Issue，并继续处理维护 PR、CI 或发布，不再查上游。现有任务为唯一发布者；迁到云端前先停用本地写权限。
+沿用现有「WorkBuddy Plus 每日上游与 Issues 巡检」，时间以定时任务配置为准。北京时间 10:00 查全部 Issue、变化的 PR 和原有 9 个上游；其他轮次也检查变化的 PR、维护 CI 和待核验发布，不再查上游。现有任务为唯一发布者；迁到云端前先停用本地写权限。
 
 ## 选题和权限
 
@@ -12,11 +12,13 @@
 
 ## 合并和发布
 
-1. 在候选分支跑测试，开维护 PR（用 Refs 关联 Issue，不用合并即关闭的关键字）。准备好后转为非草稿；GitHub Actions 尚未通过时留待下轮，不关闭 Issue。
-2. 从干净、最新的主线检出运行 node scripts/maintenance-gate.mjs --check PR号 作只读检查；该工作区须已抓到候选分支的提交。正式合并只走同脚本的 --merge：验证本仓库维护分支、最新主线和同一提交对应的 canonical PR CI；用 git archive 把候选放到无网络、只读的 Node 22 Docker 容器做全量测试；侧栏或宿主相关补丁还将该候选部署到断网的 Magpie 容器，从容器外实测侧栏和本机面板；另启一次只读取差异的 Codex 复审；再核对两端 SHA，用匹配 head 的 squash 合并。分支保护要求 PR 和最新的 GitHub Actions test，不设人工审批数，不允许管理员绕过。Docker 使用已安装的镜像和隔离测试环境，不能用宿主机测试代替。
+1. 在候选分支跑测试，开维护 PR（用 Refs 关联 Issue，不用合并即关闭的关键字）。准备好后转为非草稿；GitHub Actions 未通过先在本轮等或修，外部检查仍未完成才续到下轮，不关闭 Issue。Linux 用无网络、只读的 Node 22 Docker 全量跑；改动涉及 Node 模块、包配置、Windows 脚本或测试工作流时，还在 Windows 跑 PowerShell 5.1 诊断自测和 Windows 回归。任一必跑项失败，必过的 `test` 就不会通过。
+2. 从干净、最新的主线检出运行 node scripts/maintenance-gate.mjs --check PR号 作只读检查；该工作区须已抓到候选分支的提交。正式合并只走同脚本的 --merge：验证本仓库维护分支、最新主线和同一提交对应的 canonical PR CI；用 git archive 把候选放到无网络、只读的 Node 22 Docker 容器做全量测试；侧栏或宿主相关补丁还将该候选部署到断网的 Magpie 容器，从容器外实测侧栏和本机面板；另启一次只读取差异的 Codex 复审；再核对两端 SHA，用匹配 head 的 squash 合并。分支保护要求 PR 和最新的 GitHub Actions test，不设人工审批数，不允许管理员绕过。Docker 使用已安装的镜像和隔离测试环境，不能用宿主机测试代替。明确阻止合并的复审意见记录在本机 `~/Library/Application Support/WorkBuddyPlusAutomation/reviews/`，文件名和内容绑定 PR 号、base 与 head，仅本机可读。只把意见当待核对证据；对现有维护 PR 修复并推送新提交后，从 CI 到复审全部重跑。每轮最多为同一个 PR 修正两次，仍失败则记录提交和复现情况，下一轮续跑；连续两轮被同一外部原因卡住才报告。旧报告不是审批，不能用它判断新提交。
 3. 只在该 PR 已合并、远端 main 仍指向它的合并提交、与已审候选的 Git tree 一致时继续发版。对最终合并提交再跑隔离 Node 22 Docker 全量，按 AGENTS.md 核对当前所有未发布更新、版本、标签和双语升级说明。若有未授权或未验证的改动、测试失败、主线推进、标签冲突或 GitHub/npm 状态无法核实，停止发版，不直推 main，不强推。纯文档或纯测试的维护 PR 不触发插件发布。
-4. 对确认的同一提交打正式标签并创建 GitHub Release。用现有 Publish to npm 工作流自动接力；验证 tag、Release、工作流和 npm 公共 registry 的同版本包。部分成功或命令结果不明时，先从远端恢复准确状态：只补齐原来的版本，不再升版、不挪标签、不手动 npm publish。保留最少检查点：Issue/PR 编号、相关 SHA、版本和验证状态，不留原文或凭据。重复或没有可执行变更就结束。
+4. 对确认的同一提交打正式标签并创建 GitHub Release。用现有 Publish to npm 工作流自动接力；验证 tag、Release、工作流和 npm 公共 registry 的同版本包。部分成功或命令结果不明时，先从远端恢复准确状态：只补齐原来的版本，不再升版、不挪标签、不手动 npm publish。保留最少检查点：Issue/PR 编号、相关 SHA、版本和验证状态，不留原文或凭据。只有能指出具体失误和原本可以拦下它的检查时，才在同一个修复 PR 更新 LESSONS.md；不为例行巡检单独提交。重复或没有可执行变更就结束；不发日报，仅交付已完成的发布、持续失败或需要 Owner 决策的事项。
 
 侧栏实测的本机前提：已缓存固定版本的 Magpie 镜像和 Linux ARM64 Bun，设置 WBPLUS_MAINTENANCE_BUN（校验二进制散列）、WBPLUS_MAINTENANCE_PLAYWRIGHT（现有 Playwright Core 路径）、WBPLUS_MAINTENANCE_CHROME（Chrome 可执行文件路径）。门禁不会下载依赖；缺失时阻止合并。容器不挂真实配置、不接外网，验证入口只是临时的本机回环端口。
 
 云端迁移单独验收。候选测试进程不能接触 GitHub 写凭据；发布者仅操作本仓库的明确版本。若在 GitHub Actions 中迁移，现有 release 触发链需通过仓库专用 GitHub App 等非工作流默认身份验证后再切换，不使用个人 Codex 登录文件。
+
+当前本机任务仍使用个人 GitHub CLI 登录。分支保护对该身份也生效，但这不等于技术隔离：管理员凭据仍可修改仓库设置。要完成权限隔离，需将专用低权限 GitHub App 安装限定到本仓库，并让维护任务运行在无法访问 Owner 登录凭据的环境。
