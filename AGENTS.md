@@ -69,7 +69,7 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
 - **未经用户明确同意，严禁执行 `git commit`、`git tag`、GitHub Release、插件发布，也不得回复、关闭或操作 GitHub Issue / PR**（用户明确下令或仓库已授权 CI 工作流自身触发的动作除外）。
 - **无人值守例外**：仅现有 Codex 巡检按 [无人值守维护](docs/maintenance.md) 的明确范围自动处置 Issue、开 PR、合并和发补丁版。此例外不适用于其他会话、第三方 PR 或授权规则本身，不允许自行扩大范围、关闭门禁或绕过分支保护。
 - **每项改动都是待发布更新**：用户要求发新版时，从上一个已发布标签核对当前仓库和相关工作区，把所有已完成、尚未发布的更新一并纳入新版，并逐项核对标签和发布说明。不得只发最后一项，或把已完成的改动留在本机不交代；如果有更新不能随版发布，先说明具体项目与原因。未完成的草稿和本机运行文件不算待发布更新。
-- 发布前须先让用户检查实际改动；需要样稿的变更还须先确认样稿。版本发布时须核对 `package.json` `version`、中英文 `README*.md` 升级说明与全量 `npm test` 通过后再打 `vX.Y.Z` 标签。
+- 人工发布前须先让用户检查实际改动；改变设计时另须确认样稿。无人值守发布仅按本节例外。版本发布时须核对 `package.json` `version`、中英文 `README*.md` 升级说明与全量 `npm test` 通过后再打 `vX.Y.Z` 标签。
 - 正式 GitHub Release 由 `publish-npm.yml` 在离线 Docker 全量测试通过后用 npm Trusted Publishing（OIDC）发布同一标签的包。验收时分别核对 GitHub Release 和 npm 公共 registry；不要手动重复发布或为工作流配置长期 npm token。
 
 ---
@@ -97,8 +97,9 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
   - `server.mjs` 对 `public/` 启用严格 CSP（`default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`），禁止内联脚本/样式与外链资源；`page/` 运行于无网络沙箱，同样禁止任何外链资源。
   - DOM 构建统一用 `document.createElement` / `textContent` / 辅助构造器；严禁把来自上游响应、配置、账号名或日志的文本塞入 `innerHTML`（`board.js` 仅允许对内置静态 SVG path 字符串使用）。
 - 免责、预防性声明和仅用于解释内部保护机制的文案统一写入 [DEFENSIVE_NOTES.txt](DEFENSIVE_NOTES.txt)。插件界面（包括页脚、折叠说明和悬浮提示）只呈现当前状态、必要的操作说明和操作后果，如扣积分或消耗成长能量。
-- 界面、视觉、布局或交互**设计**改动先读 [DESIGN.md](DESIGN.md)，在 `docs/mockups/` 或 `docs/redesign/` 提供独立样稿，用户明确同意后再改生产文件。静态小改给局部效果图，交互设计给可操作样稿，涉及整页或双端布局时再扩大预览范围。用虚构数据，优先复用现有样稿与共享渲染器。
-- **只修异常行为、不改设计的 bug 不用出样稿**。例如修复保存或执行后意外跳页，保留现有布局、样式、控件与操作入口，直接补回归、做最小修复和验收。是否修改了前端文件不是判断标准；是否引入新的设计才是。免样稿不等于免测试，也不改变无人值守合并或发布门禁。
+- 界面、视觉、布局或交互**设计**改动先读 [DESIGN.md](DESIGN.md)，在 `docs/mockups/` 或 `docs/redesign/` 提供独立样稿，用户明确同意后再改生产文件。静态小改给局部效果图，交互改动给可操作样稿，涉及整页或双端布局时再扩大预览范围。用虚构数据，优先复用现有样稿与共享渲染器。
+
+- **只修异常行为、不改设计的 bug 不用出样稿**。例如修复保存或任务提交后意外跳页，保留现有布局、样式、控件和入口。只有同时满足 [无人值守维护](docs/maintenance.md) 中的范围和实测门禁才可自动合并、发版；其余前端改动仍按设计和发布规则处理。
 
 ### 3.3 上游接口、任务与熔断契约
 
