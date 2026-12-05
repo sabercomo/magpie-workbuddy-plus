@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { candidate, verifyReview } from "../scripts/maintenance-gate.mjs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { candidate, completeReview, saveReviewBlock, verifyReview } from "../scripts/maintenance-gate.mjs";
 
 const base = "a".repeat(40), head = "b".repeat(40), other = "c".repeat(40);
 const repo = "sabercomo/magpie-workbuddy-plus";
@@ -156,5 +159,45 @@ test("existing product source scope is not permission to add modules or change t
     const x = fixture();
     x.files[0] = changed;
     assert.throws(() => candidate(x), /scope/);
+  }
+});
+
+test("a blocked review leaves a private, SHA-bound handoff and the revised head must pass CI and a new review", t => {
+  const dir = mkdtempSync(join(tmpdir(), "wbplus-review-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const first = fixture(), number = first.pr.number;
+  let current = first;
+  const merges = [];
+  const io = {
+    getCurrent: () => candidate(current),
+    saveBlock: (n, result) => saveReviewBlock(dir, n, result),
+    merge: (n, h) => merges.push([n, h]),
+  };
+  const before = candidate(first);
+  const blocked = { base, head, verdict: "block", findings: ["history.mjs: add coverage for an empty response"] };
+  const file = completeReview(number, before, blocked, undefined, io);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { pr: number, ...blocked });
+  if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(merges, []);
+
+  current = fixture();
+  current.pr.head.sha = other;
+  assert.throws(() => candidate(current), /CI/);
+  current.runs.unshift({ ...current.runs[0], id: 3, head_sha: other });
+  const after = candidate(current);
+  assert.throws(() => completeReview(number, after, blocked, undefined, io), /exact commits/);
+  const approve = { ...blocked, verdict: "approve", findings: [] };
+  assert.throws(() => completeReview(number, before, approve, undefined, io), /moved/);
+  assert.deepEqual(merges, []);
+  assert.equal(completeReview(number, after, { ...approve, head: other }, undefined, io), null);
+  assert.deepEqual(merges, [[number, other]]);
+});
+
+test("an empty or malformed blocker does not merge or create a handoff", () => {
+  const target = candidate(fixture());
+  const fail = () => assert.fail("unexpected write");
+  const io = { getCurrent: () => target, saveBlock: fail, merge: fail };
+  for (const findings of [[], [42], ["   "], ["line one\nline two"], ["a".repeat(1001)]]) {
+    assert.throws(() => completeReview(42, target, { head, base, verdict: "block", findings }, undefined, io), /valid verdict/);
   }
 });

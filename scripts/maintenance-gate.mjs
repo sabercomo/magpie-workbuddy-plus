@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -52,11 +52,43 @@ export function candidate({ pr, login, base, forkPoint, runs, files, basePackage
   return { head, base, version: null };
 }
 
-export function verifyReview({ head, base, sidebar }, review, host) {
+function reviewVerdict({ head, base, sidebar }, review, host) {
   if (sidebar) need(host?.head === head && isDeepStrictEqual(host.scenarios, sidebarScenarios),
     "isolated Magpie fixture is missing or targets a different commit");
-  need(review?.head === head && review.base === base && review.verdict === "approve"
-    && Array.isArray(review.findings) && !review.findings.length, "independent review did not approve these exact commits");
+  need(review?.head === head && review.base === base && Array.isArray(review.findings)
+    && ((review.verdict === "approve" && !review.findings.length)
+      || (review.verdict === "block" && review.findings.length > 0 && review.findings.length <= 12
+        && review.findings.every(f => typeof f === "string" && f.trim() && f.length <= 1000 && !/[\p{Cc}\p{Cf}]/u.test(f)))),
+  "independent review did not return a valid verdict for these exact commits");
+  return review.verdict;
+}
+
+export function verifyReview(target, review, host) {
+  need(reviewVerdict(target, review, host) === "approve", "independent review blocked these exact commits");
+}
+
+export function saveReviewBlock(dir, number, { base, head, findings }) {
+  need(/^[1-9]\d*$/.test(String(number)) && sha.test(base) && sha.test(head), "invalid review report identity");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = mkdtempSync(join(dir, ".review-"));
+  const dest = join(dir, "pr-" + number + "-" + base + "-" + head + ".json");
+  try {
+    const file = join(tmp, "review.json");
+    writeFileSync(file, JSON.stringify({ pr: Number(number), base, head, verdict: "block", findings }) + "\n",
+      { mode: 0o600, flag: "wx" });
+    renameSync(file, dest);
+    return dest;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+export function completeReview(number, target, result, host, { getCurrent, merge, saveBlock }) {
+  const verdict = reviewVerdict(target, result, host);
+  need(isDeepStrictEqual(getCurrent(number), target), "main or PR moved after testing");
+  if (verdict === "block") return saveBlock(number, result);
+  merge(number, target.head);
+  return null;
 }
 
 function command(bin, args, options = {}) {
@@ -127,7 +159,7 @@ function review(target, dir) {
     ...(target.sidebar ? [
       "The trusted isolated Magpie fixture covers sidebar setting save, task receipt and real sandbox reload without storage or duplicates, and standalone tab restoration. Use that as a smoke test, not as proof for unrelated user paths. Require a focused regression for the actual behavior; block new host contracts or changes that cannot be verified by the supplied tests.",
     ] : []),
-    "Approve only when there are no blockers. Return findings without secrets, account IDs, or conversation text.",
+    "Approve only when there are no blockers. For each blocker, give one short single-line finding (at most twelve, each under 1000 characters) with the file or behavior, why it fails, and what verification is missing. Never copy secrets, account IDs, configuration values, raw diff hunks or conversation text into findings.",
     "Base " + target.base + "; head " + target.head + ".",
     JSON.stringify({ diff }),
   ].join("\n");
@@ -155,9 +187,13 @@ function main([mode, n, ...extra]) {
     const fixture = fileURLToPath(new URL("./maintenance-sidebar.mjs", import.meta.url));
     const host = target.sidebar ? { head: target.head,
       scenarios: JSON.parse(command(process.execPath, [fixture, source, dir], { timeout: 300_000 })) } : undefined;
-    verifyReview(target, review(target, dir), host);
-    need(isDeepStrictEqual(snapshot(n), target), "main or PR moved after testing");
-    command("gh", ["pr", "merge", n, "--repo", repo, "--squash", "--match-head-commit", target.head]);
+    const blocked = completeReview(n, target, review(target, dir), host, {
+      getCurrent: snapshot,
+      saveBlock: (number, result) => saveReviewBlock(join(homedir(), "Library", "Application Support",
+        "WorkBuddyPlusAutomation", "reviews"), number, result),
+      merge: (number, head) => command("gh", ["pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head]),
+    });
+    need(!blocked, "independent review blocked; findings for this exact PR/base/head: " + blocked);
     console.log(JSON.stringify(target));
   } finally {
     rmSync(dir, { recursive: true, force: true });
