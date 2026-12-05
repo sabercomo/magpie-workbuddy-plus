@@ -1,13 +1,13 @@
 // The sidebar cannot call the service. Host options survive an iframe reload;
 // only read them on recovery. Never replay a request to discover its result.
-globalThis.WBRequests = function ({ options, receipt, changed, history, wake, restoreConfig }) {
+globalThis.WBRequests = function ({ options, receipt, changed, history, wake, restoreConfig, settingsSnapshotAt }) {
   const jobs = new Set(["all", "activity", "tasks", "sweep", "task", "travel", "buddy", "bonus", "compensation", "night", "web", "inspect", "retry"]);
   const maxAge = 10 * 60_000, receiptWait = 30_000; // The runner also rejects first deliveries at ten minutes.
   let active, sending = false, receiptTimer, expiryTimer, started = false, inspected = false;
   const locked = () => !!active && !active.expired;
   function configMarker(request) {
     const at = Number(request?.at), age = Date.now() - at;
-    if (typeof request?.id === "string" && request.id && age >= 0 && age < maxAge) return { id: request.id, at };
+    if (typeof request?.id === "string" && request.id && Number.isFinite(at) && age >= 0) return { id: request.id, at };
   }
   function recentConfig(snapshot) {
     const request = snapshot?.request;
@@ -146,11 +146,10 @@ globalThis.WBRequests = function ({ options, receipt, changed, history, wake, re
         inspected = true;
         const config = recentConfig(saved);
         if (request?.action === "config" && config) {
-          const ack = receipt(config.id);
-          if (ack?.id !== config.id || typeof ack.ok !== "boolean") {
-            const reason = "请先确认上一次设置保存的结果";
-            if (job) finish("not-submitted", reason);
-            throw new Error(reason);
+          const ack = receipt(config.id), expiry = config.at + maxAge;
+          if ((ack?.id !== config.id || typeof ack.ok !== "boolean") &&
+            (Date.now() < expiry || (settingsSnapshotAt && !(settingsSnapshotAt() >= expiry)))) {
+            throw new Error("请先确认上一次设置保存的结果");
           }
         }
         if (unresolved(saved?.request) && Date.now() - saved.request.at < maxAge) {

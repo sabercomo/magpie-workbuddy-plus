@@ -16,10 +16,10 @@ function page(t) {
     get: async () => host.saved,
     set: async next => { writes.push(next); host.saved = next; }
   };
-  const open = (h = history, restoreConfig) => {
+  const open = (h = history, restoreConfig, settingsSnapshotAt) => {
     const context = vm.createContext({ setTimeout, clearTimeout, Date });
     script.runInContext(context);
-    return context.WBRequests({ options: host, receipt: id => host.receipts.get(id) ?? host.ack, changed: s => states.push(s), wake: () => wakes.push(structuredClone(host.saved.request)), history: h, restoreConfig });
+    return context.WBRequests({ options: host, receipt: id => host.receipts.get(id) ?? host.ack, changed: s => states.push(s), wake: () => wakes.push(structuredClone(host.saved.request)), history: h, restoreConfig, settingsSnapshotAt });
   };
   return { host, history, open, wakes, ui: open(), writes, phase: () => states.at(-1)?.phase };
 }
@@ -280,4 +280,18 @@ test("a config paired with a sync write is not an unresolved ordinary save", asy
   await ui.send(job("following-job"));
   assert.equal(writes.length, 1);
   assert.equal(writes[0].request.id, "following-job");
+});
+
+test("an expired config still cannot be retried against a snapshot generated before expiry", async t => {
+  const { open, host, writes } = page(t);
+  const at = Date.now(), request = { id: "new", action: "config", at: at + 600_000, config: { spread: 16 } };
+  host.saved = { wbConfigReceipt: { id: "last", at } };
+  t.mock.timers.tick(600_000);
+  let snapshot = at;
+  const ui = open(null, undefined, () => snapshot);
+  await assert.rejects(ui.send({ request }), /确认/);
+  assert.equal(writes.length, 0);
+  snapshot = Date.now();
+  await ui.send({ request });
+  assert.equal(writes.length, 1);
 });

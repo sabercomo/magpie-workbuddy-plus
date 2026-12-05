@@ -27,8 +27,11 @@ const requests = WBRequests({
   wake: () => location.reload(),
   options: { get: () => magpie.options.get(), set: options => magpie.options.set(options) },
   receipt: receiptFor,
+  settingsSnapshotAt: () => new Date(globalThis.WBPLUS?.generated).getTime(),
   restoreConfig: (id, at) => {
     if (configSave) return;
+    const expiry = requests.expiresAt(at);
+    if (Date.now() >= expiry && new Date(globalThis.WBPLUS?.generated).getTime() >= expiry) return;
     configSave = { id, at };
     watchConfigReceipt(id);
     paint();
@@ -76,19 +79,20 @@ let syncPending, syncEdited = false, syncChoicesKey, syncClearing = false;
 let build = globalThis.WBPLUS?.build;
 const upgradeHint = "后台是旧版本，请重启电脑后重试。独立安装请重新运行新版安装脚本。";
 const saveButton = $("save-settings");
-let blocked = "", saving = false, configSave;
-const waitingConfig = () => !!configSave;
+let blocked = "", saving = false, settingsRestored = false, configSave;
+const waitingConfig = () => !!configSave && !configSave.expired;
+const saveDisabled = () => !settingsRestored || saving || !!blocked || !!syncPending || waitingConfig();
 function watchConfigReceipt(id, uncertain = false) {
   if (configSave?.id !== id) return;
   const unknown = "未确认设置保存结果。请等待回执，或在旧请求过期后刷新侧栏核对。";
   saveNote(uncertain ? unknown : "已提交，等待后台保存…", uncertain);
   if (!uncertain) setTimeout(() => {
-    if (configSave?.id === id) saveNote(unknown, true);
+    if (configSave?.id === id && !configSave.expired) saveNote(unknown, true);
   }, 30_000);
   // Only a fresh snapshot after expiry establishes the baseline for another
   // save. Never guess which fields an earlier, unresolved write applied.
   setTimeout(() => {
-    if (configSave?.id === id) saveNote("旧请求已过期。请刷新侧栏核对设置后再保存。", true);
+    if (configSave?.id === id && !configSave.expired) saveNote("旧请求已过期。等待后台最新设置后可以重试。", true);
   }, Math.max(0, requests.expiresAt(configSave.at) - Date.now()));
 }
 
@@ -167,12 +171,22 @@ function paintView(view, status, canSave) {
   const saved = configSave && receiptFor(configSave.id);
   if (saved) {
     const open = !$("settings").hidden;
-    if (saved.ok && configSave.config) {
-      initialSettings = configSave.config;
-      edited = open && Object.keys(WBBoard.settingsChanges(initialSettings, readSettings(syncForm))).length > 0;
+    if (saved.ok && canSave) {
+      const baseline = (!configSave.expired && configSave.config) || initialSettings;
+      reconcileSettings(view, baseline);
     } else if (!saved.ok && open && configSave.config) edited = true;
     configSave = undefined;
     saveNote(saved.ok ? "已保存设置。" : `保存失败：${saved.error}`, !saved.ok);
+  }
+  if (!saved && waitingConfig() && canSave) {
+    const expiry = requests.expiresAt(configSave.at);
+    if (Date.now() >= expiry && new Date(view.generated).getTime() >= expiry) {
+      // An old unconfirmed write can no longer be applied. Keep the draft,
+      // but use actual settings from a post-expiry snapshot for any retries.
+      configSave.expired = true;
+      reconcileSettings(view, initialSettings);
+      saveNote("尚未确认旧保存结果；已核对后台当前设置，可以重试。", true);
+    }
   }
   if (canSave) fill(view);
   else {
@@ -202,7 +216,7 @@ function paint() {
     console.error("[workbuddy-plus]", error);
     blocked ||= "无法显示后台数据，请刷新后重试。";
   }
-  saveButton.disabled = saving || !!blocked || !!syncPending || waitingConfig();
+  saveButton.disabled = saveDisabled();
   // Only with no service to act on. A summary cannot be disabled, so each menu is made inert as a whole.
   for (const control of document.querySelectorAll(".header-actions details, .header-actions button")) control.inert = status.hold === true;
   if (blocked) {
@@ -267,7 +281,7 @@ function paintSyncActions(sync) {
   hint.textContent = cleared ? "共享账号已清空。重新勾选账号并保存可恢复共享。" : "请先保存账号勾选，再清除共享。";
   $("sync-clear-confirm-panel").hidden = !syncClearing;
   $("sync-actions").hidden = off || (now.hidden && $("sync-switch-master").hidden);
-  saveButton.disabled = saving || !!blocked || pending;
+  saveButton.disabled = saveDisabled() || pending;
 }
 
 function syncWhen(ms) {
@@ -490,25 +504,48 @@ function fillTimes(view, form, readOnly) {
   for (const k of kinds) fillTime(k, view?.schedules?.[k]);
   for (const k of intlKinds) fillTime(`intl-${k}`, view?.intlSchedules?.[k]);
 }
-function fill(view) {
-  const form = $("settings-form");
-  if (!view?.settings || edited || configSave?.config) return;
-  fillTimes(view, form, false);
-  navEditor?.load(view.settings.navOrder);
-  const pick = form.elements["intl-model"], wanted = view.settings.intlWebModel || "auto", host = $("intl-model-pick");
-  if (!host.firstChild?.open) {
+function snapshotSettings(view) {
+  const s = view.settings;
+  const times = (keys, plan) => Object.fromEntries(keys.map(k => [k, WBBoard.scheduleTimes((plan?.[k] || []).join(", "))]));
+  return {
+    schedules: times(kinds, view.schedules), intlSchedules: times(intlKinds, view.intlSchedules),
+    ...(navEditor ? { navOrder: WBBoard.navOrder(s.navOrder) } : {}),
+    intlWebModel: s.intlWebModel || "auto", intlWeb: s.intlWeb !== false,
+    campaignApp: s.campaignApp === true, skillShare: s.skillShare !== false, buddyAuto: s.buddyAuto === true,
+    spread: Number(s.spread || 0), timezone: (s.timezone || "").trim(), proxy: (s.proxy || "").trim(),
+    ...(syncForm.elements.intlProxy ? { intlProxy: (s.intlProxy || "").trim() } : {})
+  };
+}
+
+function reconcileSettings(view, baseline) {
+  const open = !$("settings").hidden;
+  const draft = open && edited && baseline ? WBBoard.settingsChanges(baseline, readSettings(syncForm)) : {};
+  fill(view, draft);
+  edited = open && Object.keys(draft).length > 0;
+}
+
+function fill(view, draft) {
+  if (!view?.settings || (!draft && (edited || (waitingConfig() && configSave.config)))) return;
+  const form = syncForm, saved = snapshotSettings(view), settings = { ...saved, ...draft };
+  fillTimes(settings, form, false);
+  navEditor?.load(settings.navOrder);
+  const pick = form.elements["intl-model"], wanted = settings.intlWebModel, host = $("intl-model-pick");
+  const wasOpen = host.firstChild?.open === true;
+  if (!wasOpen || pick.value !== wanted) {
     pick.value = wanted;
-    host.replaceChildren(WBBoard.picker(pick, WBBoard.modelChoices(view.models?.intl?.models, wanted), () => { edited = true; }));
+    const picker = WBBoard.picker(pick, WBBoard.modelChoices(view.models?.intl?.models, wanted), () => { edited = true; });
+    if (wasOpen) picker.open = true;
+    host.replaceChildren(picker);
   }
-  form.elements["intl-web-on"].checked = view.settings.intlWeb !== false;
-  form.elements["campaign-app"].checked = view.settings.campaignApp === true;
-  form.elements["skill-share"].checked = view.settings.skillShare !== false;
-  form.elements["buddy-auto"].checked = view.settings.buddyAuto === true;
-  form.elements.spread.value = view.settings.spread;
-  form.elements.timezone.value = view.settings.timezone || "";
-  form.elements.proxy.value = view.settings.proxy || "";
-  if (form.elements.intlProxy) form.elements.intlProxy.value = view.settings.intlProxy || "";
-  initialSettings = readSettings(form);
+  form.elements["intl-web-on"].checked = settings.intlWeb;
+  form.elements["campaign-app"].checked = settings.campaignApp;
+  form.elements["skill-share"].checked = settings.skillShare;
+  form.elements["buddy-auto"].checked = settings.buddyAuto;
+  form.elements.spread.value = settings.spread;
+  form.elements.timezone.value = settings.timezone;
+  form.elements.proxy.value = settings.proxy;
+  if (form.elements.intlProxy) form.elements.intlProxy.value = settings.intlProxy;
+  initialSettings = saved;
 }
 $("settings-form").oninput = $("settings-form").onchange = () => { edited = true; };
 
@@ -557,7 +594,7 @@ function readSettings(form) {
 // Magpie's iframe allows scripts but blocks native form submission.
 saveButton.onclick = async () => {
   const form = syncForm;
-  if (blocked || saving || syncPending || waitingConfig() || !initialSettings) return;
+  if (saveDisabled() || !initialSettings) return;
   if (!form.reportValidity()) return;
   const config = readSettings(form);
   const bad = [...Object.values(config.schedules), ...Object.values(config.intlSchedules)].flat().find(t => !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t));
@@ -600,7 +637,7 @@ saveButton.onclick = async () => {
       saveNote(`提交失败：${e.message}`, true);
     }
   }
-  finally { setTimeout(() => { saving = false; saveButton.disabled = !!blocked || !!syncPending || waitingConfig(); }, 3000); }
+  finally { setTimeout(() => { saving = false; saveButton.disabled = saveDisabled(); }, 3000); }
 };
 
 function reload(allowUpgrade = true, check, complete) {
@@ -663,7 +700,7 @@ $("request-records").onclick = () => {
 
 WBBoard.goTab(location.hash?.match(tabMarker)?.[1]);
 paint();
-requests.restore();
+requests.restore().finally(() => { settingsRestored = true; saveButton.disabled = saveDisabled(); });
 // The first snapshot may not exist yet, or may not include account data.
 // Check this local file sooner during startup; never ask the backend to refresh.
 const firstPaintDeadline = Date.now() + 20_000;

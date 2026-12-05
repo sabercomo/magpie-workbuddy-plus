@@ -681,6 +681,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
     querySelectorAll() { return []; }
     remove() {}
     focus() {}
+    get firstChild() { return this.children[0]; }
     get lastChild() { return this.children.at(-1); }
   }
   const nodes = new Map(), requests = [], syncRequests = [];
@@ -937,13 +938,17 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   nodes.get("settings-form").oninput();
   await button.onclick();
   assert.equal(requests.filter(r => r.action === "config").length, savesBefore + 1);
-  view.settings = { ...view.settings, ...delayed.config };
+  nodes.get("intl-model-pick").firstChild.open = true;
+  view.settings = { ...view.settings, ...delayed.config, skillShare: false, intlWebModel: "fixture-concurrent-model" };
   acknowledge();
   assert.equal(nodes.get("save-status").textContent, "已保存设置。", "a late receipt still settles an unconfirmed save");
   assert.equal(Number(form.elements.spread.value), 18, "a late receipt does not overwrite newer edits");
+  assert.equal(form.elements["skill-share"].checked, false, "a different writer's change appears on untouched controls");
+  assert.equal(form.elements["intl-model"].value, "fixture-concurrent-model", "an open picker uses the actual saved baseline");
+  assert.equal(nodes.get("intl-model-pick").firstChild.open, true, "refresh does not close the picker");
   await button.onclick();
   assert.equal(requests.filter(r => r.action === "config").length, savesBefore + 2);
-  assert.equal(requests.at(-1).config.spread, 18);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests.at(-1).config)), { spread: 18 });
   view.settings = { ...view.settings, ...requests.at(-1).config };
   acknowledge();
   releaseSave();
@@ -1078,10 +1083,10 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   assert.equal(selectAll.hidden, true);
   assert.equal(nodes.get("sync-pick-summary").hidden, true);
   // Reopen the actual app script in an opaque frame, not just its board renderer.
-  const loadAgain = () => {
+  const loadAgain = (overrides = {}) => {
     const frame = vm.createContext({
       ...context, location, localStorage, history: { state: {}, replaceState() {} },
-      WBPLUS: view, setTimeout() {}, setInterval() {}
+      WBPLUS: view, setTimeout() {}, setInterval() {}, ...overrides
     });
     frame.globalThis = frame;
     for (const file of ["../page/board.js", "../page/requests.js", "../page/app.js"]) {
@@ -1105,16 +1110,47 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   const pendingFrame = loadAgain();
   await setImmediate();
   assert.equal(button.disabled, true, "a new frame discovers the pending save without replay");
+  nodes.get("open-settings").onclick();
+  const beforeSave = Number(form.elements.spread.value);
+  form.elements.spread.value = beforeSave + 2;
+  nodes.get("settings-form").oninput();
+  view.settings = { ...view.settings, spread: beforeSave + 1 };
   view.request = { id: restoredOptions.wbConfigReceipt.id, ok: true, action: "config" };
   vm.runInContext("paint()", pendingFrame);
   assert.equal(button.disabled, false);
   assert.equal(nodes.get("save-status").textContent, "已保存设置。");
+  assert.equal(Number(form.elements.spread.value), beforeSave + 2, "the recovered ACK does not erase newer edits");
   assert.equal(requests.length, previousWrites);
-  restoredOptions = { request: { id: "fixture-settings-expired", action: "config", at: Date.now() - 600_001 } };
+  form.elements.spread.value = beforeSave;
+  await button.onclick();
+  assert.equal(requests.at(-1).config.spread, beforeSave, "a deliberate reversal compares with the confirmed snapshot");
+
+  let clock = Date.now();
+  class FrameDate extends Date { static now() { return clock; } }
+  restoredOptions = { wbConfigReceipt: { id: "fixture-settings-expired", at: clock } };
   view.request = undefined;
-  loadAgain();
+  view.generated = new Date(clock).toISOString();
+  const expiryFrame = loadAgain({ Date: FrameDate });
   await setImmediate();
-  assert.equal(button.disabled, false, "a fresh sidebar can save after the old request really expires");
+  assert.equal(button.disabled, true);
+  clock += 600_001;
+  vm.runInContext("paint()", expiryFrame);
+  assert.equal(button.disabled, true, "a pre-expiry snapshot does not unlock a retry");
+  const optionsRead = Promise.withResolvers();
+  const reopenWrites = requests.length;
+  const reopenedExpiry = loadAgain({ Date: FrameDate, magpie: { ...context.magpie,
+    options: { ...context.magpie.options, get: () => optionsRead.promise }
+  } });
+  assert.equal(button.disabled, true, "Save is not available before the host restore");
+  await button.onclick();
+  assert.equal(requests.length, reopenWrites, "an early click does not submit");
+  optionsRead.resolve(restoredOptions);
+  await setImmediate();
+  assert.equal(button.disabled, true, "a new frame also cannot save against a pre-expiry snapshot");
+  view.generated = new Date(clock).toISOString();
+  vm.runInContext("paint()", reopenedExpiry);
+  assert.equal(button.disabled, false, "the same frame can retry once a fresh snapshot follows expiry");
+  assert.match(nodes.get("save-status").textContent, /可以重试/);
 
 });
 
@@ -1197,6 +1233,7 @@ test("the page shows why it cannot reach the service, holds its controls, and re
   // The service answers again and its next board replaces the fault: nothing for the user to dismiss.
   context.WBPLUS = healthy;
   vm.runInContext("paint()", context);
+  await setImmediate(); // The options bridge must finish initial recovery before Save is available.
   assert.match(nodes.get("state").textContent, /^余额更新于 /);
   assert.deepEqual(controls.map(c => c.inert), [false, false, false]);
   assert.equal(nodes.get("save-settings").disabled, false);
