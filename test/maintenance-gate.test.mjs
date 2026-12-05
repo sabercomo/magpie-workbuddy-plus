@@ -62,7 +62,7 @@ test("only the latest canonical PR workflow run for the current SHA may authoriz
 });
 
 test("scope classification rejects credentials, UI, automation, renames and unrelated version changes", () => {
-  for (const path of ["sync/index.mjs", "engine.mjs", "page/app.js", ".github/workflows/test.yml", "scripts/maintenance-gate.mjs", "test/maintenance-gate.test.mjs"]) {
+  for (const path of ["sync/index.mjs", "engine.mjs", "page/index.html", ".github/workflows/test.yml", "scripts/maintenance-gate.mjs", "test/maintenance-gate.test.mjs"]) {
     const x = fixture();
     x.files[0] = file(path);
     assert.throws(() => candidate(x), /scope/);
@@ -91,5 +91,41 @@ test("independent review fails closed if it blocks, is missing, or targets a dif
   for (const review of [undefined, {}, { ...ok, base: other }, { ...ok, head: other },
     { ...ok, verdict: "block" }, { ...ok, findings: ["behavior changed"] }]) {
     assert.throws(() => verifyReview(target, review));
+  }
+});
+
+test("a behavior-only sidebar patch must include an interface regression and version notes", () => {
+  const x = fixture();
+  x.files[0] = file("page/app.js");
+  x.files[1] = file("test/ui.test.mjs");
+  assert.deepEqual(candidate(x), { head, base, version: "0.8.31", sidebar: true });
+  x.files[1] = file("test/history.test.mjs");
+  assert.throws(() => candidate(x), /sidebar regression/);
+});
+
+test("the sidebar exception does not authorize design assets, entry points or governance", () => {
+  const x = fixture();
+  x.files[0] = file("page/app.js");
+  x.files[1] = file("test/ui.test.mjs");
+  for (const path of ["page/style.css", "page/index.html", "page/board.css", "page/usage.js",
+    "public/app.js", "AGENTS.md", "docs/maintenance.md", "scripts/maintenance-sidebar.mjs"]) {
+    x.files.push(file(path));
+    x.pr.changed_files++;
+    assert.throws(() => candidate(x), /scope/);
+    x.files.pop();
+    x.pr.changed_files--;
+  }
+});
+
+test("sidebar merge requires a host fixture result for the same candidate", () => {
+  const x = fixture();
+  x.files[0] = file("page/requests.js");
+  x.files[1] = file("test/ui.test.mjs");
+  const t = candidate(x);
+  const review = { base, head, verdict: "approve", findings: [] };
+  const host = { head, scenarios: ["save-in-settings", "task-reload", "standalone-tab"] };
+  assert.doesNotThrow(() => verifyReview(t, review, host));
+  for (const wrong of [undefined, { ...host, head: other }, { ...host, scenarios: [] }]) {
+    assert.throws(() => verifyReview(t, review, wrong), /Magpie fixture/);
   }
 });
