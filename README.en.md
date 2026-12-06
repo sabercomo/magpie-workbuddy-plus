@@ -561,6 +561,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.32 changes**
+
+- Fixed a Magpie sidebar delivery failure: if registering the receipt destination briefly times out, Plus retries registration once and forwards the original request only after registration succeeds. Expiry and duplicate protection remain unchanged; requests with unknown outcomes are not resent ([#22](https://github.com/sabercomo/magpie-workbuddy-plus/issues/22)).
+
 **v0.8.31 changes**
 
 - Fixed the Magpie sidebar returning to the dashboard after saving settings or submitting a task. Settings stays open after saving, and task submissions keep the current tab ([#42](https://github.com/sabercomo/magpie-workbuddy-plus/issues/42)).
