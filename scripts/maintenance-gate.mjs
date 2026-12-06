@@ -6,11 +6,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 import { assertAppCredentials, maintenanceRepo as repo } from "./maintenance-auth.mjs";
-import { activeWork } from "./maintenance-work.mjs";
+import { activeWork, requireSession } from "./maintenance-work.mjs";
 import { readJSON, writeJSON } from "../storage.mjs";
-import { guardedRelease, hasUnreleasedRuntime, matchesTagPolicy, resolveTagCommit } from "./maintenance-release.mjs";
+import { releaseActiveWork, hasUnreleasedRuntime, matchesTagPolicy, resolveTagCommit } from "./maintenance-release.mjs";
 
 const localState = join(homedir(), "Library", "Application Support", "WorkBuddyPlusAutomation");
+const workFile = join(localState, "active-work.json");
 const backEnd = /^[a-z][a-z0-9-]*\.mjs$/;
 const panelScript = /^(?:page|public)\/(?!data\.js$)[a-z][a-z0-9-]*\.js$/;
 const hostBoundary = new Set(["index.mjs", "server.mjs", "install.mjs", "client.mjs", "network.mjs"]);
@@ -175,9 +176,9 @@ function snapshot(number, login) {
   const target = candidate({ pr, base, login, files, runs, forkPoint: comparison.merge_base_commit?.sha,
     basePackage: loadPackage(base), headPackage: loadPackage(head), latestTag: json(root + "/releases/latest").tag_name });
   need(Number.isSafeInteger(candidateRun.id) && Number.isSafeInteger(candidateRun.run_attempt), "invalid CI run identity");
-  const job = activeWork(join(localState, "active-work.json"), "read");
+  const job = activeWork(workFile, "read");
   const tracked = job?.branch === pr.head.ref ? job.issue : undefined;
-  return { ...target, issue: linkedIssue(pr.body, tracked), ci: { id: candidateRun.id, attempt: candidateRun.run_attempt } };
+  return { ...target, branch: pr.head.ref, issue: linkedIssue(pr.body, tracked), ci: { id: candidateRun.id, attempt: candidateRun.run_attempt } };
 }
 
 function verifyProtection() {
@@ -232,6 +233,10 @@ function review(target, dir, issue, tests) {
 }
 
 function saveApproved(number, target, actor) {
+  const job = activeWork(workFile, "read");
+  need(job?.phase === "ci" && job.branch === target.branch && job.pr === Number(number) && job.head === target.head
+    && (job.version === undefined || job.version === target.version), "merge does not match the active maintenance candidate");
+  if (target.version && !job.version) activeWork(workFile, "save", { ...job, version: target.version }, true);
   // Persist before attempting the ambiguous GitHub write; publication still
   // requires the remote squash, exact content, app actor and fresh tests.
   if (target.version) writeJSON(join(localState, "approved", number + ".json"),
@@ -300,7 +305,7 @@ async function publishApproved(n, actor) {
       }
     }
     return { pr: { number: pr.number, merged: pr.merged, user: { login: pr.user.login },
-      merged_by: { login: pr.merged_by?.login }, head: { sha: pr.head.sha }, base: { ref: pr.base.ref }, merge_commit_sha: commit },
+      merged_by: { login: pr.merged_by?.login }, head: { sha: pr.head.sha, ref: pr.head.ref }, base: { ref: pr.base.ref }, merge_commit_sha: commit },
       commit, main, tag: ref?.object.type === "commit" ? ref.object.sha : ref ? "not a lightweight commit tag" : null,
       tagLocked, release, parent: git("rev-parse", commit + "^"),
       sameTree: git("rev-parse", commit + "^{tree}") === reviewedCommit.tree.sha,
@@ -348,7 +353,7 @@ async function publishApproved(n, actor) {
     need("sha512-" + hash.digest("base64") === data.dist.integrity, "npm tarball integrity mismatch");
     return "verified";
   }
-  const result = await guardedRelease(receipt, actor, {
+  const result = await releaseActiveWork(workFile, receipt, actor, {
     snapshot,
     assertMain(commit) {
       need(json(root + "/git/ref/heads/main").object.sha === commit, "main moved before writing the release");
@@ -380,6 +385,7 @@ async function publishApproved(n, actor) {
 async function main([mode, n, ...extra]) {
   need(["--check", "--merge", "--release"].includes(mode) && /^[1-9]\d*$/.test(n ?? "") && !extra.length,
     "usage: node scripts/maintenance-gate.mjs --check|--merge|--release PR_NUMBER");
+  if (mode !== "--check") requireSession(workFile);
   // Never fall back to gh's macOS keychain or user login for unattended operations.
   const login = assertAppCredentials(process.env, () => json("installation/repositories?per_page=2"));
   if (mode === "--release") {
@@ -415,8 +421,11 @@ async function main([mode, n, ...extra]) {
         need(merged.merged === true && sha.test(merged.sha), "merge not confirmed; check GitHub before retrying");
       },
     });
-    need(!blocked, "independent review blocked; findings for this exact PR/base/head: " + blocked);
-    console.log(JSON.stringify(target));
+    if (blocked) {
+      console.log(JSON.stringify({ status: "review_blocked", findings: blocked, head: target.head }));
+      return;
+    }
+    console.log(JSON.stringify({ ...target, status: "merged" }));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

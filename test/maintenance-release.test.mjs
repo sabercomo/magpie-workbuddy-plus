@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { guardedRelease, hasUnreleasedRuntime, matchesTagPolicy, resolveTagCommit } from "../scripts/maintenance-release.mjs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { activeWork } from "../scripts/maintenance-work.mjs";
+import { guardedRelease, releaseActiveWork, hasUnreleasedRuntime, matchesTagPolicy, resolveTagCommit } from "../scripts/maintenance-release.mjs";
 
 const base = "a".repeat(40), head = "b".repeat(40), merge = "c".repeat(40);
 const actor = "wbplus-test[bot]", tag = "v0.8.32";
@@ -135,4 +139,88 @@ test("resolve the remote baseline without requiring a local tag checkout", async
   assert.equal(await resolveTagCommit({ type: "tag", sha: head }, async sha => ({ sha, object: { type: "commit", sha: base } })), base);
   await assert.rejects(resolveTagCommit({ type: "tag", sha: head }, async () => ({ sha: merge })), /different/);
   await assert.rejects(resolveTagCommit({ type: "tag", sha: head }, async sha => ({ sha, object: { type: "tag", sha } })), /does not resolve/);
+});
+
+test("release interruption after squash, tag, or Release preserves one candidate through npm verification", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "wbplus-release-recovery-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "active-work.json");
+  const token = "test-session";
+  const previous = process.env.WBPLUS_MAINTENANCE_SESSION;
+  t.after(() => {
+    if (previous === undefined) delete process.env.WBPLUS_MAINTENANCE_SESSION;
+    else process.env.WBPLUS_MAINTENANCE_SESSION = previous;
+  });
+  const branch = "codex/maintenance-issue-1";
+  activeWork(file, "claim", { branch, phase: "repair" });
+  const initial = activeWork(file, "save", { ...activeWork(file, "read"), phase: "ci", pr: receipt.pr, head });
+  const { row, io, calls } = fixture();
+  row.pr.head.ref = branch;
+  const verified = { branch, pr: receipt.pr, head, version: receipt.version, releaseSha: merge };
+  const check = (phase) => {
+    const current = activeWork(file, "read");
+    assert.deepEqual({ ...current, revision: undefined }, { ...verified, phase, revision: undefined });
+  };
+  delete process.env.WBPLUS_MAINTENANCE_SESSION;
+  await assert.rejects(releaseActiveWork(file, receipt, actor, io), /writing heartbeat/);
+  assert.deepEqual(activeWork(file, "read"), initial);
+  assert.deepEqual(calls, []);
+  function nextSession(session) {
+    rmSync(file + ".session-lock", { recursive: true, force: true });
+    mkdirSync(file + ".session-lock");
+    writeFileSync(join(file + ".session-lock", "owner.json"), JSON.stringify({ session }));
+    process.env.WBPLUS_MAINTENANCE_SESSION = session;
+  }
+  nextSession(token);
+  const writeTag = io.createTag;
+  io.createTag = (...args) => { check("release"); writeTag(...args); throw new Error("lost tag response"); };
+  await assert.rejects(releaseActiveWork(file, receipt, actor, io), /lost tag response/);
+  check("release");
+
+  nextSession("after-tag");
+  const writeRelease = io.publish;
+  io.publish = (...args) => { check("release"); writeRelease(...args); throw new Error("lost release response"); };
+  await assert.rejects(releaseActiveWork(file, receipt, actor, io), /lost release response/);
+  check("release");
+  assert.equal(calls.filter(c => c[0] === "tag").length, 1);
+  assert.equal(calls.filter(c => c[0] === "publish").length, 1);
+
+  nextSession("publishing");
+  row.main = base;
+  assert.equal((await releaseActiveWork(file, receipt, actor, io)).npm, "pending");
+  check("release");
+  io.verifyNpm = (v, commit) => { calls.push(["npm", v, commit]); return "verified"; };
+  nextSession("verified");
+  assert.equal((await releaseActiveWork(file, receipt, actor, io)).npm, "verified");
+  check("reply");
+  assert.deepEqual(calls.map(c => c[0]), ["test", "tag", "test", "publish", "npm", "npm"]);
+  assert.ok(calls.every(call => call[1] === tag || call[1] === merge));
+  const { revision } = activeWork(file, "read");
+  activeWork(file, "clear", { branch, revision }, true);
+  assert.equal(activeWork(file, "claim", { branch, phase: "repair" }, true).phase, "repair");
+});
+
+test("release refuses a different checkout, head or planned version before any remote writes", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "wbplus-release-identity-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "active-work.json"), lock = file + ".session-lock";
+  mkdirSync(lock);
+  writeFileSync(join(lock, "owner.json"), JSON.stringify({ session: "test" }));
+  const previous = process.env.WBPLUS_MAINTENANCE_SESSION;
+  process.env.WBPLUS_MAINTENANCE_SESSION = "test";
+  t.after(() => {
+    if (previous === undefined) delete process.env.WBPLUS_MAINTENANCE_SESSION;
+    else process.env.WBPLUS_MAINTENANCE_SESSION = previous;
+  });
+  const branch = "codex/maintenance-issue-1";
+  const initial = { branch, phase: "ci", pr: receipt.pr, head, version: receipt.version };
+  for (const changed of [{ branch: "codex/maintenance-issue-2" }, { head: merge }, { version: "0.8.33" }]) {
+    const { row, calls, io } = fixture();
+    row.pr.head.ref = branch;
+    writeFileSync(file, JSON.stringify({ ...initial, ...changed }));
+    const current = activeWork(file, "read");
+    await assert.rejects(releaseActiveWork(file, receipt, actor, io), /active maintenance|release candidate/);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(activeWork(file, "read"), current);
+  }
 });

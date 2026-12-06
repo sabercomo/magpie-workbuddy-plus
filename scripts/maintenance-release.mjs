@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { activeWork, requireSession } from "./maintenance-work.mjs";
 
 const sha = /^[a-f0-9]{40}$/;
 const patch = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -74,6 +75,7 @@ export async function guardedRelease(receipt, actor, io) {
     "existing release is not the expected final bot release");
   }
   check(initial);
+  await io.recordMerge?.(initial, commit);
   if (initial.release == null) {
     need(initial.main === commit && initial.pendingRuntime === false && initial.priorReleaseKnown === true,
       "main moved or earlier unpublished runtime changes need review");
@@ -105,4 +107,29 @@ export async function guardedRelease(receipt, actor, io) {
   need(initial.release != null || published.main === commit, "main advanced after the release request; reconcile the same fixed tag");
   const npm = await io.verifyNpm(tag, commit);
   return { tag, commit, release: published.release.html_url, npm };
+}
+
+// Persist the app-approved squash before the first publication attempt. On
+// restart, only the original PR, tree and version can advance this checkpoint.
+export async function releaseActiveWork(file, receipt, actor, io) {
+  requireSession(file);
+  let job = activeWork(file, "read");
+  need(job?.pr === receipt.pr && job.head === receipt.head
+    && (job.version === receipt.version || (job.phase === "ci" && job.version === undefined))
+    && ["ci", "release", "reply"].includes(job.phase), "release does not match the active maintenance candidate");
+  const save = fields => { job = activeWork(file, "save", { ...job, ...fields }, true); };
+  const result = await guardedRelease(receipt, actor, {
+    ...io,
+    recordMerge(row, commit) {
+      need(row.pr.head?.ref === job.branch && (!job.releaseSha || job.releaseSha === commit),
+        "the squash does not match the active maintenance branch or commit");
+      need(job.phase !== "reply" || row.release != null, "a completed release candidate cannot be published again");
+      if (job.phase === "ci") {
+        if (!job.version) save({ version: receipt.version });
+        save({ phase: "release", releaseSha: commit });
+      } else if (!job.releaseSha) save({ releaseSha: commit });
+    },
+  });
+  if (job.phase === "release" && result.npm === "verified") save({ phase: "reply" });
+  return result;
 }
