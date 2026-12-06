@@ -132,7 +132,9 @@ test("strict phase transitions; only unversioned CI can skip release", t => {
   const planned = activeWork(file, "save", { ...current, version: "0.8.32" });
   assert.throws(() => activeWork(file, "save", { ...planned, phase: "reply" }), /merge commit SHA|finish release/);
   assert.throws(() => activeWork(file, "save", { ...planned, phase: "release", version: "0.8.33", releaseSha }), /planned version/);
-  activeWork(file, "clear", clearInput(planned));
+  assert.throws(() => activeWork(file, "clear", clearInput(planned)), /reconcile/);
+  const recovered = release(file, planned);
+  activeWork(file, "clear", clearInput(activeWork(file, "save", { ...recovered, phase: "reply" })));
   current = ci(file);
   assert.equal(activeWork(file, "save", { ...current, phase: "reply" }).phase, "reply");
 });
@@ -267,4 +269,54 @@ test("an unsuccessful heartbeat retains the session lock; old session tokens can
   const blocked = await child([script, "run", process.execPath, "-e", "process.exit(0)"], env).done;
   assert.notEqual(blocked.code, 0);
   assert.match(blocked.err, /lock busy/);
+});
+
+test("scheduled command contract is discoverable and carries revisions across submit and defer", async t => {
+  const { dir } = files(t), env = { ...process.env, HOME: dir, USERPROFILE: dir };
+  delete env.WBPLUS_MAINTENANCE_SESSION;
+  assert.equal((await child([script, "protocol"], env).done).out.trim(), "2");
+  assert.match((await child([script, "session-check"], env).done).err, /writing heartbeat/);
+  const program = String.raw`const { spawnSync } = require("node:child_process");
+const [script, operation, raw] = process.argv.slice(1);
+const call = (action, input) => {
+  const result = spawnSync(process.execPath, [script, action], { input: JSON.stringify(input), encoding: "utf8" });
+  if (result.status !== 0) throw Error(result.stderr);
+  return JSON.parse(result.stdout);
+};
+const verified = spawnSync(process.execPath, [script, "session-check"], { encoding: "utf8" });
+if (verified.status !== 0) throw Error(verified.stderr);
+const job = call("read");
+if (operation === "repair") call("claim", JSON.parse(raw));
+if (operation === "submit") call("save", { ...job, ...JSON.parse(raw) });
+if (operation === "defer") {
+  if (job.phase !== "repair" || job.pr != null) throw Error("cannot defer public candidate");
+  call("clear", { branch: job.branch, revision: job.revision });
+}`;
+  const dispatch = (mode, input = {}) => child([script, "run", process.execPath, "-e", program, script, mode, JSON.stringify(input)], env).done;
+  const read = async () => JSON.parse((await child([script, "read"], env).done).out);
+  assert.equal((await dispatch("repair", job)).code, 0);
+  const before = await read();
+  assert.match(before.revision, /^[a-f0-9-]{36}$/);
+  assert.equal((await dispatch("defer")).code, 0);
+  assert.equal(await read(), null);
+  assert.equal((await dispatch("repair", job)).code, 0);
+  assert.equal((await dispatch("submit", { phase: "ci", pr: 43, head })).code, 0);
+  const candidate = await read();
+  assert.equal(candidate.branch, job.branch);
+  assert.equal(candidate.issue, job.issue);
+  assert.equal(candidate.head, head);
+  assert.equal(candidate.pr, 43);
+  assert.notEqual(candidate.revision, before.revision);
+});
+
+test("trusted gate rejects merge and release before App or network access outside a session", async t => {
+  const { dir } = files(t);
+  const env = { ...process.env, HOME: dir, USERPROFILE: dir };
+  delete env.WBPLUS_MAINTENANCE_SESSION;
+  const gate = fileURLToPath(new URL("../scripts/maintenance-gate.mjs", import.meta.url));
+  for (const action of ["--merge", "--release"]) {
+    const result = await child([gate, action, "49"], env).done;
+    assert.notEqual(result.code, 0);
+    assert.match(result.err, /start the writing heartbeat/);
+  }
 });

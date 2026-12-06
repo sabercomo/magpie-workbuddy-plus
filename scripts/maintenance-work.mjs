@@ -111,7 +111,8 @@ function mutate(file, action, input) {
   need(action === "clear" && Object.keys(input).every(k => ["branch", "revision"].includes(k)), "clear requires branch and revision only");
   need(!(["release", "reply"].includes(prior.phase) && prior.version) || prior.releaseSha,
     "reconcile legacy release SHA before clearing");
-  need(prior.phase !== "release", "complete or explicitly reconcile the release before clearing");
+  need(prior.phase !== "release" && !(prior.phase === "ci" && prior.version),
+    "complete or explicitly reconcile the release before clearing");
   rmSync(file);
   return null;
 }
@@ -154,7 +155,7 @@ export function runMaintenanceSession(file, command, args) {
   });
 }
 
-function requireSession(file) {
+export function requireSession(file) {
   const token = process.env.WBPLUS_MAINTENANCE_SESSION;
   need(token, "start the writing heartbeat with maintenance-work.mjs run");
   const owner = readJSON(join(`${file}.session-lock`, "owner.json"));
@@ -165,11 +166,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const [action, ...args] = process.argv.slice(2);
     const file = join(homedir(), "Library", "Application Support", "WorkBuddyPlusAutomation", "active-work.json");
-    if (action === "run") {
+    if (action === "protocol" && !args.length) {
+      console.log(2);
+    } else if (action === "session-check" && !args.length) {
+      requireSession(file);
+    } else if (action === "run") {
       process.exitCode = runMaintenanceSession(file, args[0], args.slice(1));
     } else {
       need(!args.length && ["read", "claim", "save", "clear"].includes(action),
-        "usage: maintenance-work.mjs read | claim/save/clear < job.json | run COMMAND [ARGS...]");
+        "usage: maintenance-work.mjs protocol | session-check | read | claim/save/clear < job.json | run COMMAND [ARGS...]");
       const input = action === "read" ? undefined : JSON.parse(readFileSync(0, "utf8"));
       console.log(JSON.stringify(activeWork(file, action, input, true)));
     }
