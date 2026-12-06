@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { assertAppCredentials, maintenanceRepo as repo } from "./maintenance-auth.mjs";
 import { activeWork } from "./maintenance-work.mjs";
 import { readJSON, writeJSON } from "../storage.mjs";
-import { guardedRelease, hasUnreleasedRuntime, matchesTagPolicy } from "./maintenance-release.mjs";
+import { guardedRelease, hasUnreleasedRuntime, matchesTagPolicy, resolveTagCommit } from "./maintenance-release.mjs";
 
 const localState = join(homedir(), "Library", "Application Support", "WorkBuddyPlusAutomation");
 const backEnd = /^[a-z][a-z0-9-]*\.mjs$/;
@@ -285,15 +285,14 @@ async function publishApproved(n, actor) {
     const main = json(root + "/git/ref/heads/main").object.sha;
     const from = JSON.parse(git("show", receipt.base + ":package.json")).version;
     need(versionPattern.test(from ?? ""), "invalid previous release version");
-    const previousRef = "refs/tags/v" + from;
     const [ref, release, prior, priorRef, tagLocked, reviewedCommit] = await Promise.all([
       get(root + "/git/ref/tags/" + tag, true), findRelease(tag), get(root + "/releases/tags/v" + from, true),
       get(root + "/git/ref/tags/v" + from, true), tagProtected(), get(root + "/git/commits/" + receipt.head),
     ]);
     need(reviewedCommit.sha === receipt.head && sha.test(reviewedCommit.tree?.sha ?? ""), "cannot verify the reviewed commit tree");
     let paths = null, publishedBaseline = false;
-    if (priorRef && sha.test(priorRef.object?.sha) && git("rev-parse", previousRef) === priorRef.object.sha) {
-      const priorCommit = git("rev-parse", previousRef + "^{commit}");
+    if (priorRef) {
+      const priorCommit = await resolveTagCommit(priorRef.object, tagSha => get(root + "/git/tags/" + tagSha));
       if (git("merge-base", priorCommit, receipt.base) === priorCommit) {
         paths = git("diff", "--no-renames", "--name-only", "-z", priorCommit, receipt.base, "--").split("\0");
         publishedBaseline = prior?.draft === false && prior?.prerelease === false

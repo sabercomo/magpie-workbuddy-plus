@@ -22,6 +22,17 @@ export function matchesTagPolicy(rule, approval) {
     && ["update", "deletion"].every(wanted => rule.rules?.some(r => r.type === wanted));
 }
 
+export async function resolveTagCommit(object, resolveAnnotated) {
+  for (let depth = 0; depth <= 4 && sha.test(object?.sha ?? ""); depth++) {
+    if (object.type === "commit") return object.sha;
+    if (object.type !== "tag" || depth === 4) break;
+    const tag = await resolveAnnotated(object.sha);
+    need(tag?.sha === object.sha, "GitHub returned a different annotated release tag");
+    object = tag.object;
+  }
+  throw new Error("release tag does not resolve to a commit");
+}
+
 export function releaseNotes(tag, zh, en) {
   const section = (text, heading) => {
     const lines = text.split(/\r?\n/);

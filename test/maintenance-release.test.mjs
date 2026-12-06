@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { guardedRelease, hasUnreleasedRuntime, matchesTagPolicy } from "../scripts/maintenance-release.mjs";
+import { guardedRelease, hasUnreleasedRuntime, matchesTagPolicy, resolveTagCommit } from "../scripts/maintenance-release.mjs";
 
 const base = "a".repeat(40), head = "b".repeat(40), merge = "c".repeat(40);
 const actor = "wbplus-test[bot]", tag = "v0.8.32";
@@ -128,4 +128,11 @@ test("a missing prior release at the final write check cannot create the Release
   io.createTag = (...args) => { tagWrite(...args); row.priorReleaseKnown = false; };
   await assert.rejects(guardedRelease(receipt, actor, io), /changed/);
   assert.deepEqual(calls.map(c => c[0]), ["test", "tag"]);
+});
+
+test("resolve the remote baseline without requiring a local tag checkout", async () => {
+  assert.equal(await resolveTagCommit({ type: "commit", sha: base }, () => assert.fail("unexpected lookup")), base);
+  assert.equal(await resolveTagCommit({ type: "tag", sha: head }, async sha => ({ sha, object: { type: "commit", sha: base } })), base);
+  await assert.rejects(resolveTagCommit({ type: "tag", sha: head }, async () => ({ sha: merge })), /different/);
+  await assert.rejects(resolveTagCommit({ type: "tag", sha: head }, async sha => ({ sha, object: { type: "tag", sha } })), /does not resolve/);
 });
