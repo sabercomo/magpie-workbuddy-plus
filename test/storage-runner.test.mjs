@@ -1593,6 +1593,45 @@ test("host delivers only after its own snapshot is writable; repeated options re
   assert.deepEqual(runner.state.pageRequest, stored); assert.equal(runs, 1); assert.equal(runner.state.jobs.length, 1);
 });
 
+test("a timed-out sidebar target is retried before sending the original task once", { timeout: 15_000 }, async t => {
+  const { dir, magpieDir } = fixture(t), copy = join(dir, "install"), page = join(copy, "page");
+  mkdirSync(page, { recursive: true });
+  const root = new URL("../", import.meta.url);
+  for (const name of readdirSync(root).filter(n => n.endsWith(".mjs") || ["package.json", "sync"].includes(n))) {
+    cpSync(new URL(name, root), join(copy, name), { recursive: true });
+  }
+  for (const name of ["index.html", "board.js"]) writeFileSync(join(page, name), "");
+  const runner = new Runner(dir);
+  let runs = 0, targets = 0, deliveries = 0, timedOut = false;
+  runner.run = async () => { runs++; };
+  const { handler } = createService({ runner });
+  const server = createServer((req, res) => {
+    if (req.url === "/api/page-target" && ++targets === 1) {
+      req.resume();
+      res.once("close", () => { timedOut = true; });
+      return; // The first request never gets a response; only the caller's deadline ends it.
+    }
+    if (req.url === "/api/page") deliveries++;
+    return handler(req, res);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const request = { id: "fixture-target-timeout", action: "all", at: Date.now() };
+  const child = spawn(process.execPath, ["--input-type=module", "-e",
+    `import { WorkBuddyPlusPlugin } from "./index.mjs"; await WorkBuddyPlusPlugin({}, ${JSON.stringify({ port: server.address().port, request })});`],
+  { cwd: copy, env: { ...process.env, WORKBUDDY_PLUS_DIR: dir, WORKBUDDY_PLUS_MAGPIE_DIR: magpieDir }, stdio: "ignore" });
+  t.after(() => child.kill());
+  assert.equal(await new Promise(resolve => child.once("close", resolve)), 0);
+  assert.equal(timedOut, true, "the original target must really reach the client deadline");
+  assert.equal(targets, 2, "a new page target is registered before dispatch");
+  assert.equal(deliveries, 1);
+  assert.equal(runs, 1);
+  assert.equal(runner.state.jobs.length, 1);
+  const ack = runner.state.pageRequest;
+  assert.deepEqual([ack.id, ack.ok, ack.job], [request.id, true, runner.state.jobs[0].id]);
+  assert.match(readFileSync(join(page, "data.js"), "utf8"), /"request":\{"id":"fixture-target-timeout","action":"all"/);
+});
+
 test("missing receipt after dispatch is not a rejected job; restart republishes the last saved receipt", t => {
   const { dir } = fixture(t);
   const runner = new Runner(dir), pageFile = join(dir, "page", "data.js");

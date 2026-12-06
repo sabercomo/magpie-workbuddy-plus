@@ -134,10 +134,17 @@ function notePageFault(error) {
   } catch { return false; }
 }
 
-async function targetPage(result) {
+async function targetPage(result, retryTimeout = false) {
   if (result === "old") console.warn("[workbuddy-plus] 未能自动交接旧后台，请按页面提示处理。");
-  try { await rpc("/api/page-target", { file: pageFile }); }
-  catch (error) {
+  const register = () => rpc("/api/page-target", { file: pageFile });
+  try {
+    await register().catch(error => {
+      // Registering the same snapshot path twice is safe. An action has not
+      // been sent yet, so retry the target only, never an uncertain dispatch.
+      if (!retryTimeout || result === "old" || !timedOut(error?.cause)) throw error;
+      return register();
+    });
+  } catch (error) {
     if (result !== "old") throw error;
     // Some old services cannot publish to this install's page at all.
     try { writePage(pageFile, { generated: new Date().toISOString(), handoff: "old" }); }
@@ -206,14 +213,15 @@ export const WorkBuddyPlusPlugin = async (input, options) => {
   port = portOf(options);
   // Magpie passes its active settings directory, including for portable installs.
   hostConfig = input?.magpie && isAbsolute(input.directory || "") ? input.directory : undefined;
-  const ready = handoff().then(targetPage);
+  const request = options?.request;
+  const ready = handoff().then(result => targetPage(result, Boolean(request?.id)));
   // Reaching the service at all failed: show why where the page reads, not only in the log.
   ready.catch(notePageFault).catch(() => {});
   ready.then(result => {
-    if (!options?.request) return;
-    const settingsWrite = ["config", "pause", "resume", "intl-on", "intl-off", "pause-tasks", "resume-tasks"].includes(options.request.action);
+    if (!request) return;
+    const settingsWrite = ["config", "pause", "resume", "intl-on", "intl-off", "pause-tasks", "resume-tasks"].includes(request.action);
     if (settingsWrite && !["none", "current", "stopped"].includes(result)) return;
-    return rpc("/api/page", options.request);
+    return rpc("/api/page", request);
   }).catch(e => console.error("[workbuddy-plus]", e.message));
   const directory = hostConfig;
   const publishSync = async () => {
