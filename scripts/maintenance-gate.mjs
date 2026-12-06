@@ -7,6 +7,8 @@ import { isDeepStrictEqual } from "node:util";
 
 import { assertAppCredentials, maintenanceRepo as repo } from "./maintenance-auth.mjs";
 import { activeWork } from "./maintenance-work.mjs";
+import { readJSON, writeJSON } from "../storage.mjs";
+import { guardedRelease, hasUnreleasedRuntime, matchesTagPolicy, resolveTagCommit } from "./maintenance-release.mjs";
 
 const localState = join(homedir(), "Library", "Application Support", "WorkBuddyPlusAutomation");
 const backEnd = /^[a-z][a-z0-9-]*\.mjs$/;
@@ -229,11 +231,161 @@ function review(target, dir, issue, tests) {
   return { ...JSON.parse(readFileSync(file, "utf8")), head: target.head, base: target.base };
 }
 
-function main([mode, n, ...extra]) {
-  need(["--check", "--merge"].includes(mode) && /^[1-9]\d*$/.test(n ?? "") && !extra.length,
-    "usage: node scripts/maintenance-gate.mjs --check|--merge PR_NUMBER");
+function saveApproved(number, target, actor) {
+  // Persist before attempting the ambiguous GitHub write; publication still
+  // requires the remote squash, exact content, app actor and fresh tests.
+  if (target.version) writeJSON(join(localState, "approved", number + ".json"),
+    { pr: Number(number), head: target.head, base: target.base, version: target.version, actor });
+}
+
+async function publishApproved(n, actor) {
+  const receipt = readJSON(join(localState, "approved", n + ".json"));
+  need(receipt.pr === Number(n) && sha.test(receipt.head ?? "") && sha.test(receipt.base ?? "")
+    && versionPattern.test(receipt.version ?? ""), "invalid release approval receipt");
+  const root = "repos/" + repo;
+  const git = (...args) => command("git", args);
+  const post = (path, data) => JSON.parse(command("gh", ["api", path, "--method", "POST", "--input", "-"],
+    { input: JSON.stringify(data), stdio: ["pipe", "pipe", "pipe"] }));
+  async function get(path, missing = false) {
+    const response = await fetch("https://api.github.com/" + path, { redirect: "error", signal: AbortSignal.timeout(15_000),
+      headers: { Authorization: "Bearer " + process.env.GH_TOKEN, Accept: "application/vnd.github+json" } });
+    if (missing && response.status === 404) return null;
+    need(response.ok, "GitHub release evidence could not be verified (HTTP " + response.status + ")");
+    return response.json();
+  }
+  async function findRelease(tag) {
+    // This endpoint includes draft releases for the verified Contents-write
+    // installation. Never treat the public release-by-tag response alone as absence.
+    let match = null;
+    for (let page = 1; page <= 10; page++) {
+      const rows = await get(root + "/releases?per_page=100&page=" + page);
+      need(Array.isArray(rows), "unexpected GitHub release list");
+      for (const release of rows.filter(row => row.tag_name === tag)) {
+        need(!match, "multiple GitHub Releases use this tag");
+        match = release;
+      }
+      if (rows.length < 100) return match;
+    }
+    throw new Error("GitHub release list is incomplete");
+  }
+  async function tagProtected() {
+    let approval;
+    try { approval = readJSON(join(localState, "release-tag-ruleset.json")); }
+    catch (e) { if (e.code === "ENOENT") return false; throw e; }
+    need(Number.isSafeInteger(approval.id) && approval.id > 0, "invalid tag ruleset approval");
+    // GitHub hides bypass actors from read-only callers. The private record is
+    // produced only after an admin verifies the empty bypass list, and changes
+    // to that ruleset invalidate its recorded timestamp.
+    return matchesTagPolicy(await get(root + "/rulesets/" + approval.id), approval);
+  }
+  async function snapshot(prNumber, tag) {
+    const pr = json(root + "/pulls/" + prNumber);
+    const commit = pr.merge_commit_sha;
+    need(pr.merged && sha.test(commit ?? ""), "release must refer to a merged PR");
+    const main = json(root + "/git/ref/heads/main").object.sha;
+    const from = JSON.parse(git("show", receipt.base + ":package.json")).version;
+    need(versionPattern.test(from ?? ""), "invalid previous release version");
+    const [ref, release, prior, priorRef, tagLocked, reviewedCommit] = await Promise.all([
+      get(root + "/git/ref/tags/" + tag, true), findRelease(tag), get(root + "/releases/tags/v" + from, true),
+      get(root + "/git/ref/tags/v" + from, true), tagProtected(), get(root + "/git/commits/" + receipt.head),
+    ]);
+    need(reviewedCommit.sha === receipt.head && sha.test(reviewedCommit.tree?.sha ?? ""), "cannot verify the reviewed commit tree");
+    let paths = null, publishedBaseline = false;
+    if (priorRef) {
+      const priorCommit = await resolveTagCommit(priorRef.object, tagSha => get(root + "/git/tags/" + tagSha));
+      if (git("merge-base", priorCommit, receipt.base) === priorCommit) {
+        paths = git("diff", "--no-renames", "--name-only", "-z", priorCommit, receipt.base, "--").split("\0");
+        publishedBaseline = prior?.draft === false && prior?.prerelease === false
+          && await npmArtifact("v" + from, priorCommit) === "verified";
+      }
+    }
+    return { pr: { number: pr.number, merged: pr.merged, user: { login: pr.user.login },
+      merged_by: { login: pr.merged_by?.login }, head: { sha: pr.head.sha }, base: { ref: pr.base.ref }, merge_commit_sha: commit },
+      commit, main, tag: ref?.object.type === "commit" ? ref.object.sha : ref ? "not a lightweight commit tag" : null,
+      tagLocked, release, parent: git("rev-parse", commit + "^"),
+      sameTree: git("rev-parse", commit + "^{tree}") === reviewedCommit.tree.sha,
+      package: JSON.parse(git("show", commit + ":package.json")),
+      zh: git("show", commit + ":README.md"), en: git("show", commit + ":README.en.md"),
+      priorReleaseKnown: publishedBaseline,
+      pendingRuntime: hasUnreleasedRuntime(paths),
+    };
+  }
+  const integrityCache = new Map();
+  function expectedIntegrity(commit) {
+    if (integrityCache.has(commit)) return integrityCache.get(commit);
+    const dir = mkdtempSync(join(homedir(), ".wbplus-pack-"));
+    try {
+      const source = join(dir, "source"), archive = join(dir, "tree.tar");
+      mkdirSync(source);
+      git("archive", "--output=" + archive, commit);
+      command("tar", ["-xf", archive, "-C", source]);
+      const integrity = JSON.parse(command("npm", ["pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", dir],
+        { cwd: source, timeout: 60_000 }))[0]?.integrity;
+      integrityCache.set(commit, integrity);
+      return integrity;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const registry = "https://registry.npmjs.org/magpie-workbuddy-plus";
+  const manifestFor = tag => fetch(registry + "/" + tag.slice(1), { redirect: "error", signal: AbortSignal.timeout(15_000) });
+  async function npmArtifact(tag, commit) {
+    const version = tag.slice(1);
+    const manifest = await manifestFor(tag);
+    if (manifest.status === 404) return "pending";
+    need(manifest.ok, "npm registry could not be verified");
+    const data = await manifest.json();
+    const url = registry + "/-/magpie-workbuddy-plus-" + version + ".tgz";
+    need(data.name === "magpie-workbuddy-plus" && data.version === version && data.dist?.tarball === url
+      && typeof data.dist.integrity === "string" && /^sha512-[a-z0-9+/=]+$/i.test(data.dist.integrity),
+    "npm reported an unexpected package");
+    need(data.dist.integrity === expectedIntegrity(commit), "npm package differs from the final reviewed tree");
+    const pkg = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15_000) });
+    need(pkg.ok && pkg.body, "same-release npm package is not downloadable");
+    const { createHash } = await import("node:crypto");
+    const hash = createHash("sha512");
+    for await (const part of pkg.body) hash.update(part);
+    need("sha512-" + hash.digest("base64") === data.dist.integrity, "npm tarball integrity mismatch");
+    return "verified";
+  }
+  const result = await guardedRelease(receipt, actor, {
+    snapshot,
+    assertMain(commit) {
+      need(json(root + "/git/ref/heads/main").object.sha === commit, "main moved before writing the release");
+    },
+    async requireUnpublishedNpm(tag) {
+      const response = await manifestFor(tag);
+      await response.body?.cancel();
+      need(response.status === 404, "npm version already exists or absence could not be verified");
+    },
+    offlineTest(commit) {
+      const dir = mkdtempSync(join(homedir(), ".wbplus-release-"));
+      try { offlineTest(commit, dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+    },
+    createTag: (tag, commit) => post(root + "/git/refs", { ref: "refs/tags/" + tag, sha: commit }),
+    publish: (tag, commit, body) => post(root + "/releases",
+      { tag_name: tag, target_commitish: commit, name: tag, body, draft: false, prerelease: false }),
+    async verifyNpm(tag, commit) {
+      const runs = json(root + "/actions/workflows/publish-npm.yml/runs?event=release&head_sha=" + commit + "&per_page=100").workflow_runs;
+      const run = runs.filter(r => r.event === "release" && r.head_sha === commit && r.head_branch === tag)
+        .reduce((latest, r) => !latest || r.id > latest.id ? r : latest, null);
+      if (run?.status !== "completed") return "pending";
+      need(run.conclusion === "success", "npm workflow failed for the same tag; do not republish");
+      return npmArtifact(tag, commit);
+    },
+  });
+  console.log(JSON.stringify(result));
+}
+
+async function main([mode, n, ...extra]) {
+  need(["--check", "--merge", "--release"].includes(mode) && /^[1-9]\d*$/.test(n ?? "") && !extra.length,
+    "usage: node scripts/maintenance-gate.mjs --check|--merge|--release PR_NUMBER");
   // Never fall back to gh's macOS keychain or user login for unattended operations.
   const login = assertAppCredentials(process.env, () => json("installation/repositories?per_page=2"));
+  if (mode === "--release") {
+    verifyProtection();
+    return publishApproved(n, login);
+  }
   const getCurrent = number => snapshot(number, login);
   const target = getCurrent(n);
   if (mode === "--check") {
@@ -257,6 +409,7 @@ function main([mode, n, ...extra]) {
       getCurrent,
       saveBlock: (number, result) => saveReviewBlock(join(localState, "reviews"), number, result),
       merge: (number, head) => {
+        saveApproved(number, target, login);
         const merged = json(root + "/pulls/" + number + "/merge", ["--method", "PUT",
           "--raw-field", "sha=" + head, "--raw-field", "merge_method=squash"]);
         need(merged.merged === true && sha.test(merged.sha), "merge not confirmed; check GitHub before retrying");
@@ -270,6 +423,6 @@ function main([mode, n, ...extra]) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try { main(process.argv.slice(2)); }
+  try { await main(process.argv.slice(2)); }
   catch (e) { console.error(e.status != null || e.code ? "maintenance command failed; no retry for a write until GitHub state is checked" : e.message); process.exitCode = 1; }
 }

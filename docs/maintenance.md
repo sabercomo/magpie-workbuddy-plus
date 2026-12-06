@@ -26,10 +26,12 @@
 
 侧栏实测的本机前提：已缓存固定版本的 Magpie 镜像和 Linux ARM64 Bun，设置 WBPLUS_MAINTENANCE_BUN（校验二进制散列）、WBPLUS_MAINTENANCE_PLAYWRIGHT（现有 Playwright Core 路径）、WBPLUS_MAINTENANCE_CHROME（Chrome 可执行文件路径）。门禁不会下载依赖；缺失时阻止合并。容器不挂真实配置、不接外网，验证入口只是临时的本机回环端口。
 
-云端迁移单独验收。候选测试进程不能接触 GitHub 写凭据；发布者仅操作本仓库的明确版本。若在 GitHub Actions 中迁移，现有 release 触发链需通过仓库专用 GitHub App 等非工作流默认身份验证后再切换，不使用个人 Codex 登录文件。
+本项目维护运行在 Mac 本机的隔离环境中，不迁到云端执行。候选测试进程不能接触 GitHub 写凭据；发布者仅操作本仓库的明确版本。若在 GitHub Actions 中迁移，现有 release 触发链需通过仓库专用 GitHub App 等非工作流默认身份验证后再切换，不使用个人 Codex 登录文件。
 
 ## 独立身份
 
 无人值守的写操作不再允许回退到个人 `gh` 登录。开发子 Agent、候选代码和测试进程不得接触写令牌或签发私钥；通过独立的无凭据工作环境隔开，不靠在同一环境里清掉几个变量。独立执行环境不得挂宿主的 Home、GitHub CLI 配置、钥匙串或可访问宿主文件系统的 Docker 套接字。只在该环境以仓库专用 GitHub App 写入。App 仅安装在本仓库；权限为 Actions、Administration 只读，Contents、Issues、Pull requests 读写，外加 GitHub 默认的 Metadata 只读；不给 Workflows、Secrets 或处置其他仓库的权限。Administration 只读用来确认主线保护不变，不能修改保护。正式启用前验证开发和发布进程无法读取 Owner 凭据，并核对 GitHub 上的作者和 Release 发布者是安装机器人。
 
 `scripts/maintenance-auth.mjs` 使用环境中的 `WBPLUS_GITHUB_APP_ID`、`WBPLUS_GITHUB_APP_KEY_FILE`，为一条命令签发仅本仓库、最小权限的安装令牌。私钥只在隔离执行环境保存，不进仓库、日志、PR 或 ChatGPT 对话。从最新主线执行 `node scripts/maintenance-auth.mjs node scripts/maintenance-gate.mjs --check PR号`，实际合并换为 `--merge`。门禁校验安装范围、机器人作者和候选 SHA，再以可精确匹配 SHA 的 GitHub API 合并。短时令牌失效则重新签发后先查远端状态；不给个人登录兜底。未配置并验收独立环境前，现有本机巡检只读，不做 GitHub 写操作。
+
+合并门禁在提交合并请求前，保存已通过独立复审的 PR、base、head 和补丁版本，供同一任务重启后续跑。提交合并后，从可信主线的程序执行 `maintenance-gate.mjs --release PR号`，仍用 `maintenance-auth.mjs` 包裹。程序核对该 App 创建并合并的 PR、合并树和当前主线，重新离线全测，核对双语当前版本说明和前一正式版的 GitHub 与 npm 产物，以及此后是否另有未发布的产品改动。通过后创建同一提交的标签和 GitHub Release，检查现有 npm 工作流与同版本 tarball。正式启用前需要仓库有无例外的正式标签规则：覆盖 `refs/tags/v*`，允许新建但禁止移动和删除；维护 App 只能读这些设定。仓库管理员核对无例外后，只把规则编号和 `updated_at` 存在隔离发布者的本机状态文件 `release-tag-ruleset.json`；规则变更或记录缺失即停止自动发布。GitHub 的主线检查和 Release 创建是不同请求；程序在创建前后核对主线，已创建的 Release 仍绑定已测、不可移动的提交，发生并行主线推进时只核对原固定标签，不重复发布。遇到网络结果不明，下一轮先查同一标签和同一 Release，不再次创建或覆盖。
