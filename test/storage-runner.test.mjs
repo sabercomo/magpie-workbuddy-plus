@@ -1698,3 +1698,60 @@ test("saved navigation order is shared by both panels, without masking legacy or
     ["usage", ...navigationTabs.filter(k => k !== "usage")]);
   assert.deepEqual(r.updateConfig({ navOrder: navigationTabs }).navOrder, navigationTabs);
 });
+
+test("calendar caches Intl.DateTimeFormat per timezone without caching invalid zones", () => {
+  const sample = new Date("2026-11-14T16:30:00Z");
+  assert.deepEqual(calendar(sample, "Asia/Shanghai"), { day: "2026-11-15", time: "00:30", hour: 0 });
+  assert.deepEqual(calendar(sample, "Asia/Shanghai"), { day: "2026-11-15", time: "00:30", hour: 0 });
+  assert.deepEqual(calendar(sample, "UTC"), { day: "2026-11-14", time: "16:30", hour: 16 });
+  assert.throws(() => calendar(sample, "Invalid/Timezone"), RangeError);
+});
+
+test("boardView reads config and computes today once across multiple accounts", t => {
+  const p = fixture(t);
+  writeJSON(join(p.config().magpieDir, "plugin-auth.json"), Object.fromEntries(
+    [1, 2, 3].map(i => [`workbuddy#u${i}`, { type: "oauth", uid: `u${i}`, accountId: `User ${i}`, access: `tok-${i}`, expires: Date.now() + 3600_000 }])
+  ));
+  const r = new Runner(p.dir);
+  r.board.accounts = [1, 2, 3].map(i => ({ id: `cn:u${i}`, name: `User ${i}`, realm: "cn", enterprise: false, key: `workbuddy#u${i}`, expires: Date.now() + 3600_000, errors: {} }));
+  let configCalls = 0, todayCalls = 0;
+  const origConfig = r.config.bind(r), origToday = r.today.bind(r);
+  r.config = () => { configCalls++; return origConfig(); };
+  r.today = (...args) => { todayCalls++; return origToday(...args); };
+  const view = r.boardView();
+  assert.equal(view.accounts.length, 3);
+  assert.equal(configCalls, 1);
+  assert.equal(todayCalls, 1);
+});
+
+test("runAccount merges same-tick save and publish calls on success and terminal errors", async t => {
+  const p = fixture(t);
+  const runCase = async (mode) => {
+    const r = new Runner(p.dir, { gap: 0, fetcher: async () => {
+      if (mode === "restricted") return Response.json({ code: "11-128", msg: "unapproved channel" }, { status: 403 });
+      return Response.json({ code: 0, data: { tasks: [], streak: { days: 1 }, balance: 0 } });
+    } });
+    if (mode === "ok") {
+      r.state.restricted = { "cn:u1": { day: calendar(new Date(), "Asia/Shanghai").day, at: new Date().toISOString(), message: "old" } };
+    }
+    let saves = 0, publishes = 0;
+    const origSave = r.save.bind(r), origPublish = r.publish.bind(r);
+    r.save = () => { saves++; return origSave(); };
+    r.publish = () => { publishes++; return origPublish(); };
+    const job = r.submit(["inspect"], ["cn:u1"]);
+    for (let i = 0; i < 200 && ["queued", "running"].includes(job.status); i++) await delay(5);
+    return { job, saves, publishes, restricted: r.state.restricted };
+  };
+  const okRun = await runCase("ok");
+  assert.equal(okRun.job.status, "succeeded");
+  assert.equal(okRun.restricted["cn:u1"], undefined);
+  assert.deepEqual([okRun.saves, okRun.publishes], [4, 3]);
+  assert.ok(okRun.job.logs.some(l => l.message === "账号限制标记已清除"));
+  assert.ok(okRun.job.logs.some(l => l.message === "状态查询已完成"));
+
+  const restrictedRun = await runCase("restricted");
+  assert.equal(restrictedRun.job.status, "failed");
+  assert.ok(restrictedRun.restricted["cn:u1"]);
+  assert.deepEqual([restrictedRun.saves, restrictedRun.publishes], [4, 3]);
+  assert.ok(restrictedRun.job.logs.some(l => l.message.includes("被上游限制")));
+});

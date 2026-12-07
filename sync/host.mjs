@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { writeJSON } from "../storage.mjs";
 import { accountSnapshotVersion, clearImported, collectWorkBuddy, mergeForFollower, readAuthFile, validAccounts, validClearedAccounts, writeAuthFile } from "./auth-store.mjs";
@@ -14,6 +14,15 @@ const leaseMs = 10 * 60_000, renewMs = 3 * 60_000, pollMs = 30_000;
 const requestMs = 10 * 60_000;
 const stores = { github: GitHubContents, webdav: WebDAVContents, s3: S3Contents };
 const storeFor = (config, signal) => new stores[config.kind]({ ...config, signal });
+const snapshotCache = new Map();
+const cacheSecret = randomBytes(32);
+const dataDigest = data => createHash("sha256").update(data).digest("hex");
+const passDigest = passphrase => createHmac("sha256", cacheSecret).update(passphrase).digest("hex");
+
+function rememberSnapshot(remoteKey, entry) {
+  if (snapshotCache.size >= 8 && !snapshotCache.has(remoteKey)) snapshotCache.clear();
+  snapshotCache.set(remoteKey, { ...entry, snapshot: structuredClone(entry.snapshot) });
+}
 
 function validSnapshot(data) {
   const lease = data?.lease;
@@ -26,7 +35,7 @@ function validSnapshot(data) {
   return [1, 2].includes(data.version) && validAccounts(data.accounts, data.version);
 }
 
-export async function syncOnce(dir, config, { now = Date.now, storeFactory = storeFor, state } = {}) {
+export async function syncOnce(dir, config, { now = Date.now, storeFactory = storeFor, state, open = openData } = {}) {
   if (config.role !== "master" && config.role !== "follower") return { code: "off" };
   const remote = transport(dir);
   if (!remote) return { code: "unconfigured" };
@@ -41,10 +50,28 @@ export async function syncOnce(dir, config, { now = Date.now, storeFactory = sto
   const store = await storeFactory(remote, signal);
   await store.checkPrivate(remote.path);
   const latest = await store.read(remote.path);
-  const prior = latest ? await openData(latest.data, remote.passphrase) : null;
-  if (latest && !validSnapshot(prior)) throw new Error("Invalid synchronized accounts snapshot");
-  const time = now();
   const remoteKey = remoteIdentity(remote);
+  const passHash = passDigest(remote.passphrase);
+  let prior = null;
+  if (latest) {
+    const dataHash = dataDigest(latest.data);
+    const cached = latest.sha ? snapshotCache.get(remoteKey) : null;
+    if (cached && cached.sha === latest.sha && cached.dataHash === dataHash && cached.passHash === passHash) {
+      prior = structuredClone(cached.snapshot);
+    } else {
+      try {
+        prior = await open(latest.data, remote.passphrase);
+        if (!validSnapshot(prior)) throw new Error("Invalid synchronized accounts snapshot");
+      } catch (e) {
+        snapshotCache.delete(remoteKey);
+        throw e;
+      }
+      if (latest.sha) rememberSnapshot(remoteKey, { sha: latest.sha, dataHash, passHash, snapshot: prior });
+    }
+  } else {
+    snapshotCache.delete(remoteKey);
+  }
+  const time = now();
   const remembered = state?.remoteKey === remoteKey ? state : null;
   const observe = async (result, snapshot = prior) => {
     const applied = result.generation ?? remembered?.generation;
@@ -92,7 +119,9 @@ export async function syncOnce(dir, config, { now = Date.now, storeFactory = sto
     ? { version: 3, cleared: true, generation: (prior?.generation || 0) + 1, lease, accounts: {} }
     : { version: accountSnapshotVersion(own), generation: (prior?.generation || 0) + 1, lease, accounts: own };
   const sealed = await sealData(snapshot, remote.passphrase);
-  await store.writeIf(remote.path, sealed, "workbuddy-plus: publish account snapshot", latest?.sha || null);
+  const written = await store.writeIf(remote.path, sealed, "workbuddy-plus: publish account snapshot", latest?.sha || null);
+  if (written?.sha) rememberSnapshot(remoteKey, { sha: written.sha, dataHash: dataDigest(sealed), passHash, snapshot });
+  else snapshotCache.delete(remoteKey);
   return observe({ code: cleared ? "cleared" : "published", count: cleared ? 0 : Object.keys(own).length, leaseUntil: lease.until }, snapshot);
 }
 

@@ -2,7 +2,7 @@ import { billingTimezone } from "./usage-history.mjs";
 import { limits } from "./limits.mjs";
 import { dropped } from "./network.mjs";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { calendar } from "./storage.mjs";
 import { specs, specFor, growthTasks, miniProgram, unreachable } from "./events.mjs";
@@ -387,10 +387,22 @@ export async function collect(account, client, config, memory, pause = ms => new
 // An open page keeps the scripts it loaded and only re-reads data.js, so the
 // snapshot carries a fingerprint of the page's files: when an update changes
 // them, the page reloads itself.
-export function pageBuild(dir, skip) {
+const pageBuilds = new Map();
+export function pageBuild(dir, skip, read = readFileSync) {
+  const names = readdirSync(dir, { withFileTypes: true }).filter(f => f.isFile() && f.name !== skip && !f.name.endsWith(".tmp")).map(f => f.name).sort();
+  const key = `${dir}\0${skip ?? ""}`;
+  const signature = names.map(name => {
+    const info = statSync(join(dir, name), { bigint: true });
+    return `${name}\0${info.ino}\0${info.size}\0${info.mtimeNs}\0${info.ctimeNs}`;
+  }).join("\n");
+  const cached = pageBuilds.get(key);
+  if (cached?.signature === signature) return cached.digest;
   const hash = createHash("sha1");
-  for (const name of readdirSync(dir, { withFileTypes: true }).filter(f => f.isFile() && f.name !== skip && !f.name.endsWith(".tmp")).map(f => f.name).sort()) hash.update(name).update(readFileSync(join(dir, name)));
-  return hash.digest("hex").slice(0, 12);
+  for (const name of names) hash.update(name).update(read(join(dir, name)));
+  const digest = hash.digest("hex").slice(0, 12);
+  if (pageBuilds.size >= 16) pageBuilds.clear();
+  pageBuilds.set(key, { signature, digest });
+  return digest;
 }
 
 export function writePage(file, view) {

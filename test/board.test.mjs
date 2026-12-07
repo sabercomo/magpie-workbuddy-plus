@@ -658,3 +658,32 @@ test("package capacity uses the current cycle, preserves explicit zero and does 
   result = get({ CycleCapacitySize: null, CapacityRemain: null, CapacityUsedPrecise: "25.25" });
   assert.equal(result.balance, 74.75);
 });
+
+test("pageBuild caches digest until page file metadata changes and isolates skip", t => {
+  const dir = mkdtempSync(join(tmpdir(), "wb-page-build-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "index.html"), "<h1>a</h1>");
+  writeFileSync(join(dir, "board.js"), "console.log(1);");
+  writeFileSync(join(dir, "data.js"), "globalThis.WBPLUS = {};");
+  const reads = [];
+  const read = file => { reads.push(file); return readFileSync(file); };
+  const first = pageBuild(dir, "data.js", read);
+  assert.equal(reads.length, 2);
+  assert.equal(pageBuild(dir, "data.js", read), first);
+  assert.equal(reads.length, 2);
+  writeFileSync(join(dir, "data.js"), "globalThis.WBPLUS = { changed: true };");
+  assert.equal(pageBuild(dir, "data.js", read), first);
+  assert.equal(reads.length, 2);
+  const withData = pageBuild(dir, "other.js", read);
+  assert.notEqual(withData, first);
+  assert.equal(reads.length, 5);
+  writeFileSync(join(dir, "board.js"), "console.log(12345);");
+  const updated = pageBuild(dir, "data.js", read);
+  assert.notEqual(updated, first);
+  assert.equal(reads.length, 7);
+  writeFileSync(join(dir, "extra.css"), "body{}");
+  const added = pageBuild(dir, "data.js", read);
+  assert.notEqual(added, updated);
+  rmSync(join(dir, "extra.css"));
+  assert.equal(pageBuild(dir, "data.js", read), updated);
+});

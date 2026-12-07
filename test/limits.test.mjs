@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,4 +99,38 @@ test("routing limits are read per account from today's and yesterday's traces", 
     "cn:d": { "kimi-k3-1": { checked: Date.parse("2026-11-14T00:57:41.819008+08:00"), resets: Date.parse("2026-11-14T05:07:04+08:00") } }
   });
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("routingLimits caches unchanged trace files and refreshes on edit or removal", t => {
+  const dir = mkdtempSync(join(tmpdir(), "wb-routing-cache-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const routing = join(dir, "routing");
+  mkdirSync(routing);
+  const now = Date.parse("2026-11-14T01:00:00+08:00");
+  const list = [{ id: "cn:m", name: "Mercury", realm: "cn" }];
+  const make = (model, time) => JSON.stringify({
+    time, provider: "workbuddy", order: [{ id: "workbuddy", who: "Mercury" }],
+    tries: [{ id: "workbuddy", model, status: 429, start: time, rest: { why: "quota", until: "2026-11-14T05:00:00+08:00", key: `workbuddy@mercury/${model}` } }]
+  });
+  const todayFile = join(routing, "2026-11-14.jsonl");
+  const prevFile = join(routing, "2026-11-13.jsonl.gz");
+  writeFileSync(todayFile, `${make("kimi-k3-1", "2026-11-14T00:30:00+08:00")}\n`);
+  writeFileSync(prevFile, gzipSync(`${make("glm-5.3", "2026-11-13T23:30:00+08:00")}\n`));
+  const reads = [];
+  const read = file => { reads.push(file); return readFileSync(file); };
+  const cfg = { magpieDir: dir, timezone: "Asia/Shanghai" };
+  const first = routingLimits(cfg, list, now, read);
+  assert.deepEqual(Object.keys(first["cn:m"]).sort(), ["glm-5.3", "kimi-k3-1"]);
+  assert.equal(reads.length, 2);
+  const second = routingLimits(cfg, list, now, read);
+  assert.deepEqual(second, first);
+  assert.equal(reads.length, 2);
+  writeFileSync(todayFile, `${make("kimi-k3-1", "2026-11-14T00:30:00+08:00")}\n${make("qwen-3", "2026-11-14T00:45:00+08:00")}\n`);
+  const third = routingLimits(cfg, list, now, read);
+  assert.deepEqual(Object.keys(third["cn:m"]).sort(), ["glm-5.3", "kimi-k3-1", "qwen-3"]);
+  assert.deepEqual(reads.slice(2), [todayFile]);
+  rmSync(prevFile);
+  const fourth = routingLimits(cfg, list, now, read);
+  assert.deepEqual(Object.keys(fourth["cn:m"]).sort(), ["kimi-k3-1", "qwen-3"]);
+  assert.equal(reads.length, 3);
 });

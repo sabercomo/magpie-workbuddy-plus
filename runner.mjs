@@ -82,27 +82,49 @@ export function magpieBin(env = process.env, platform = process.platform, query 
 // Magpie's routing trace records the official plugin's quota refusals. Read
 // today's and yesterday's traces so a model it was refused for shows here too;
 // a later success from the same account clears that model.
-export function routingLimits(config, list, now = Date.now()) {
+const routingTraceCache = new Map();
+
+export function routingLimits(config, list, now = Date.now(), read = readFileSync) {
   const byWho = new Map(list.map(a => [`${a.realm === "intl" ? "workbuddy-ai" : "workbuddy"}@${a.name.toLowerCase()}`, a.id]));
   const dir = join(config.magpieDir, "routing");
   let names;
   try { names = readdirSync(dir); } catch { return {}; }
   const days = [calendar(new Date(now - 86400_000), config.timezone).day, calendar(new Date(now), config.timezone).day];
-  const events = [];
+  const events = [], active = new Set();
   for (const name of names) {
     if (!days.some(d => name.startsWith(d) && /^(?:\.\d+)?\.jsonl(?:\.gz)?$/.test(name.slice(d.length)))) continue;
+    const file = join(dir, name);
+    active.add(file);
     try {
-      const body = readFileSync(join(dir, name));
-      const text = name.endsWith(".gz") ? gunzipSync(body).toString("utf8") : body.toString("utf8");
-      for (const line of text.split("\n")) {
-        if (!line.includes('"tries"')) continue;
-        try { const event = JSON.parse(line); if (Array.isArray(event?.tries)) events.push(event); } catch {}
+      const info = statSync(file, { bigint: true });
+      const signature = `${info.ino}\0${info.size}\0${info.mtimeNs}\0${info.ctimeNs}`;
+      let parsed = routingTraceCache.get(file);
+      if (parsed?.signature !== signature) {
+        const body = read(file);
+        const text = name.endsWith(".gz") ? gunzipSync(body).toString("utf8") : body.toString("utf8");
+        const refusals = [];
+        for (const line of text.split("\n")) {
+          if (!line.includes('"tries"')) continue;
+          try {
+            const event = JSON.parse(line);
+            if (!Array.isArray(event?.tries)) continue;
+            const found = routingRefusals(event);
+            if (found.length) refusals.push({ time: Date.parse(event.time) || 0, found });
+          } catch {}
+        }
+        parsed = { signature, refusals };
+        if (routingTraceCache.size >= 64) routingTraceCache.clear();
+        routingTraceCache.set(file, parsed);
       }
-    } catch {}
+      events.push(...parsed.refusals);
+    } catch { routingTraceCache.delete(file); }
   }
-  events.sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
+  for (const file of routingTraceCache.keys()) {
+    if (dirname(file) === dir && !active.has(file)) routingTraceCache.delete(file);
+  }
+  events.sort((a, b) => a.time - b.time);
   const found = {};
-  for (const event of events) for (const r of routingRefusals(event)) {
+  for (const event of events) for (const r of event.found) {
     const id = byWho.get(`${r.provider}@${r.account.toLowerCase()}`);
     if (!id) continue;
     const mine = found[id] ||= {};
@@ -205,10 +227,10 @@ export class Runner {
   // The install's own seed for its slot moments, kept with its state.
   salt() { if (!this.state.salt) { this.state.salt = randomUUID(); this.save(); } return this.state.salt; }
   save() { writeJSON(join(this.dir, "state.json"), this.state); }
-  list() { return accounts(this.config(), this.dir); }
+  list(config = this.config()) { return accounts(config, this.dir); }
   status() {
     const config = this.config();
-    return { version, config: publicConfig(config), syncPaused: syncView(config.magpieDir)?.paused === true, intlSchedules: intlSchedules(config), intlModels: (this.board.models?.intl?.models || []).map(({ id, name, rate, promo, tier }) => ({ id, name, rate, promo, tier })), accounts: this.list().map(publicAccount), jobs: this.state.jobs.filter(visibleJob), daily: this.state.daily, slots: this.state.slots };
+    return { version, config: publicConfig(config), syncPaused: syncView(config.magpieDir)?.paused === true, intlSchedules: intlSchedules(config), intlModels: (this.board.models?.intl?.models || []).map(({ id, name, rate, promo, tier }) => ({ id, name, rate, promo, tier })), accounts: this.list(config).map(publicAccount), jobs: this.state.jobs.filter(visibleJob), daily: this.state.daily, slots: this.state.slots };
   }
   // A job queued or running: the service must not be swapped out under it.
   working() { return !!this.usageBackfill || this.controllers.size > 0 || this.state.jobs.some(j => ["running", "queued"].includes(j.status)); }
@@ -246,12 +268,12 @@ export class Runner {
   // The check-in is read on every publish: Magpie claims it at midnight,
   // between board refreshes.
   boardView() {
-    const config = this.config(), found = checkins(config), { day } = calendar(new Date(), config.timezone);
-    const now = Date.now();
+    const config = this.config(), found = checkins(config), at = new Date(), now = +at, { day } = calendar(at, config.timezone);
     let usageHistory = {};
-    try { usageHistory = this.usageHistory.public(config, this.list()); } catch {}
-    const sync = syncView(config.magpieDir), syncPaused = sync?.paused === true;
+    try { usageHistory = this.usageHistory.public(config, this.list(config)); } catch {}
+    const sync = syncView(config.magpieDir, now), syncPaused = sync?.paused === true;
     const schedulePaused = syncPaused || this.recoveryDay(day, config.timezone);
+    const today = this.today(config, at, syncPaused);
     if (sync?.target) {
       try { sync.choices = syncChoices(readJSON(join(config.magpieDir, "plugin-auth.json")), sync.target); } catch { sync.choices = []; }
     }
@@ -260,7 +282,7 @@ export class Runner {
     const personal = new Set(this.board.accounts.filter(a => !a.enterprise).map(a => a.id));
     for (const job of this.state.jobs) {
       if (!visibleJob(job)) continue;
-      const today = onDay(job.created) || onDay(job.started) || onDay(job.finished);
+      const isToday = onDay(job.created) || onDay(job.started) || onDay(job.finished);
       const prior = prizeReminders.length;
       for (const entry of job.logs) {
         if ((entry.action !== "bonus" && entry.action !== "all") || !personal.has(entry.account)) continue;
@@ -268,17 +290,17 @@ export class Runner {
         const win = entry.message.match(/^成长抽奖 \d+\/\d+：(.+)（实物奖，请到成长中心填写收件信息）$/s);
         if (win) prizeReminders.push({ job: job.id, account: entry.account, at: entry.at, prize: win[1] });
       }
-      if (!today && prior === prizeReminders.length) continue;
+      if (!isToday && prior === prizeReminders.length) continue;
       const outcome = job.results?.length ? jobOutcome(job.results, job.status === "cancelled") : { status: job.status, counts: job.counts };
-      (today ? jobs : pastPrizeJobs).push({ id: job.id, actions: job.actions, ...(job.task ? { task: job.task } : {}), status: ["queued", "running", "interrupted"].includes(job.status) ? job.status : outcome.status, accounts: job.accounts, queue: job.queue, retries: job.retries, retryOf: job.retryOf, attempt: job.attempt, counts: outcome.counts, trigger: job.trigger, created: job.created, started: job.started, finished: job.finished, logs: job.logs });
+      (isToday ? jobs : pastPrizeJobs).push({ id: job.id, actions: job.actions, ...(job.task ? { task: job.task } : {}), status: ["queued", "running", "interrupted"].includes(job.status) ? job.status : outcome.status, accounts: job.accounts, queue: job.queue, retries: job.retries, retryOf: job.retryOf, attempt: job.attempt, counts: outcome.counts, trigger: job.trigger, created: job.created, started: job.started, finished: job.finished, logs: job.logs });
     }
     return {
-      version, generated: new Date().toISOString(), panel: this.panel, at: this.board.at, refreshing: !!this.boarding, enabled: config.enabled && !schedulePaused, intlEnabled: config.intlEnabled && !schedulePaused, schedules: config.schedules, intlSchedules: intlSchedules(config), sync,
+      version, generated: at.toISOString(), panel: this.panel, at: this.board.at, refreshing: !!this.boarding, enabled: config.enabled && !schedulePaused, intlEnabled: config.intlEnabled && !schedulePaused, schedules: config.schedules, intlSchedules: intlSchedules(config), sync,
       // What Magpie's page shows in its settings, for installs whose local panel can't be reached (Docker).
       settings: { navOrder: config.navOrder, timezone: config.timezone, spread: this.spread(config), proxy: maskProxy(config.proxy), intlProxy: maskProxy(config.intlProxy || ""), intlWebModel: config.intlWebModel || "auto", intlWeb: config.intlWeb !== false, campaignApp: config.campaignApp === true, skillShare: config.skillShare, buddyAuto: config.buddyAuto === true, concurrency: config.concurrency, tasksCacheTtl: config.tasksCacheTtl, progressCacheHours: config.progressCacheHours },
       usageHistory, usageBackfill: this.usageBackfillState ?? (this.usageHistory.readOnly ? { storage: true } : null),
       accounts: this.board.accounts.map(({ key, ...a }) => {
-        const row = this.withLedger(a, key, found, day);
+        const row = this.withLedger(a, key, found, day, config.timezone, now);
         // A successful portal read can still list tasks whose writes were refused as closed.
         const closed = this.campaignClosures.get(a.id);
         const restricted = this.state.restricted?.[a.id], webPaused = this.state.webPaused?.[a.id];
@@ -286,29 +308,29 @@ export class Runner {
           ...row,
           ...(closed && row.campaigns ? { campaigns: row.campaigns.filter(c => !(closed.get(c.code) > now)) } : {}),
           enabled: !config.disabledAccounts.includes(a.id),
-          health: this.accountHealth(a, config, day),
+          health: this.accountHealth(a, config, day, today, now),
           paused: (config.pausedAccounts || []).includes(a.id),
           ...(restricted?.day === day ? { restricted: { at: restricted.at, message: restricted.message } } : {}),
           ...(webPaused?.day === day ? { webPaused: { at: webPaused.at, message: webPaused.message } } : {})
         };
       }), models: this.board.models || null,
-      intl: { enabled: config.intlEnabled && !schedulePaused, web: config.intlWeb !== false, accounts: this.board.accounts.filter(a => a.realm === "intl").length }, request: this.state.pageRequest || null, pageReceipts: this.state.pageReceipts, today: this.today(config, new Date(), syncPaused), signin: this.signin,
+      intl: { enabled: config.intlEnabled && !schedulePaused, web: config.intlWeb !== false, accounts: this.board.accounts.filter(a => a.realm === "intl").length }, request: this.state.pageRequest || null, pageReceipts: this.state.pageReceipts, today, signin: this.signin,
       networkPaused: this.networkNotice(config, now),
       jobs, prizeReminders, pastPrizeJobs
     };
   }
-  accountHealth(account, config, day) {
+  accountHealth(account, config, day, today = this.today(config), now = Date.now()) {
     const rounds = this.state.jobs.filter(job => job.results?.some(r => r.account === account.id)).map(job => ({ job, results: job.results.filter(r => r.account === account.id) }));
     const successful = rounds.find(r => r.results.some(result => result.ok));
     let failures = 0;
     for (const round of rounds) { if (round.results.every(r => r.ok)) break; failures++; }
     const latest = rounds[0], limited = latest?.results.some(r => r.limited), limits = this.state.limits?.[account.id] || {};
-    const expires = account.expires, now = Date.now();
+    const expires = account.expires;
     const state = config.disabledAccounts.includes(account.id) ? "disabled" : config.pausedAccounts.includes(account.id) ? "paused"
       : expires && expires <= now ? "expired" : this.state.restricted?.[account.id]?.day === day ? "restricted"
       : limited ? "limited" : Object.values(limits).some(l => l.resets > now) ? "quota" : failures >= 3 ? "failed" : failures ? "attention" : "normal";
     const active = this.state.jobs.flatMap(j => j.queue || []).find(r => r.account === account.id && r.status === "running");
-    const next = this.today(config).slots.find(s => s.kind.startsWith("intl-") === (account.realm === "intl") && s.status === "upcoming" && !s.paused);
+    const next = today.slots.find(s => s.kind.startsWith("intl-") === (account.realm === "intl") && s.status === "upcoming" && !s.paused);
     const pause = this.networkPause(config, account.realm, now);
     return { state, failures, lastSuccess: successful?.results.find(r => r.ok)?.at || successful?.job.finished || successful?.job.started || null, cooldownUntil: Math.max(active?.retryAt || 0, pause?.pausedUntil || 0), next: !account.enterprise && !["disabled", "paused", "restricted"].includes(state) && next ? next.runAt : null };
   }
@@ -427,7 +449,7 @@ export class Runner {
     this.boardStale = false;
     const config = this.config();
     this.boarding = (async () => {
-      const list = this.list(), scopes = new Map(list.map(a => [a.id, usageScope(config, a)]));
+      const list = this.list(config), scopes = new Map(list.map(a => [a.id, usageScope(config, a)]));
       const samples = new Map([...this.usageSamples].filter(([id, sample]) => scopes.get(id) === sample.scope));
       const rows = ids?.length ? this.board.accounts.filter(row => !ids.includes(row.id) && samples.has(row.id)) : [];
       for (const [id, activities] of this.campaignClosures) {
@@ -581,13 +603,13 @@ export class Runner {
   }
   // An account as the board shows it: its check-in (Magpie's for China, its
   // own for WorkBuddy AI) and its credit history. The raw grants stay here.
-  withLedger({ balance, checkinUpstream, streak, ...a }, key, found, day) {
+  withLedger({ balance, checkinUpstream, streak, ...a }, key, found, day, timezone = this.config().timezone, now = Date.now()) {
     const signed = found.records[`workbuddy|${key}`];
     const checkinGrant = signed?.outcome === "claimed" ? { at: Date.parse(signed.claimed || signed.at), credit: Number(signed.credit) } : null;
     const logs = this.state.jobs.flatMap(job => job.accounts.includes(a.id) ? job.logs.filter(l => l.account === a.id) : []);
     const shown = balance ? (({ grants, ...rest }) => rest)(balance) : balance;
     const { tierCredits, ...streakView } = streak || {};
-    return { ...a, balance: shown, ...(streak ? { streak: streakView } : {}), checkin: a.realm === "intl" ? a.checkin : checkin(found, key, day, checkinUpstream, this.config().timezone), ...(!a.enterprise && balance?.grants ? { ledger: ledger(balance, a.usage, logs, checkinGrant, Date.now(), 7, a.realm, tierCredits) } : {}) };
+    return { ...a, balance: shown, ...(streak ? { streak: streakView } : {}), checkin: a.realm === "intl" ? a.checkin : checkin(found, key, day, checkinUpstream, timezone), ...(!a.enterprise && balance?.grants ? { ledger: ledger(balance, a.usage, logs, checkinGrant, now, 7, a.realm, tierCredits) } : {}) };
   }
   rememberPageReceipt(note) {
     const cutoff = Date.parse(note.at) - PAGE_REQUEST_MAX_AGE;
@@ -772,14 +794,13 @@ export class Runner {
       if (stoppedRoutes.has(route)) { row.status = "interrupted"; return; }
       const scheduled = job.trigger.startsWith("schedule:");
       if (scheduled && syncView(config.magpieDir)?.paused) { row.status = "interrupted"; return; }
-      const account = this.list().find(a => a.id === snapshot.id);
+      const account = this.list(config).find(a => a.id === snapshot.id);
       if (!account || !account.enabled || account.paused) { row.status = account?.paused ? "paused" : "skipped"; return; }
       if (this.state.taskSnapshots) delete this.state.taskSnapshots[account.id];
       row.status = "running";
       row.started = new Date().toISOString();
       job.status = "running";
       job.started ||= row.started;
-      this.save(); this.publish();
       // Real refusals during this run are remembered for the board.
       const remembered = (this.state.limits ||= {})[account.id] ||= {};
       const client = new WorkBuddyClient(account, config, { ...this.clientOptions, signal: controller.signal, limits: remembered, taskCache: this.taskCache, onRetry: event => {
@@ -788,19 +809,22 @@ export class Runner {
         row.retryAt = event.waitMs ? Date.parse(event.at) + event.waitMs : 0;
         this.save(); this.publish();
       } });
-      const log = (message, level = "info") => {
+      const appendLog = (message, level = "info") => {
         row.message = message;
         job.logs.push({ at: new Date().toISOString(), account: account.id, message, channel: logChannel(row.action), level, action: row.action });
         job.logs = job.logs.slice(-500);
+      };
+      const log = (message, level = "info") => {
+        appendLog(message, level);
         this.save(); this.publish();
       };
       // WorkBuddy AI's model list picks the web conversation's model.
       const context = { account, config, state: this.state, trigger: job.trigger, task: job.task, log, checkpoint: () => this.save(), signal: controller.signal, ...(account.realm === "intl" ? { models: this.board.models?.intl } : {}) };
       context.observeCampaign = (code, closed) => this.observeCampaign(account.id, code, closed);
-      for (const action of row.actions) {
+      for (const [index, action] of row.actions.entries()) {
         if (controller.signal.aborted) break;
-        if (scheduled && syncView(config.magpieDir)?.paused) { row.status = "paused"; log("账号同步已暂停定时，跳过后续操作"); break; }
-        if (this.list().find(a => a.id === account.id)?.paused) { row.status = "paused"; log("任务已暂停，跳过后续操作"); break; }
+        if (scheduled && syncView(config.magpieDir)?.paused) { row.status = "paused"; appendLog("账号同步已暂停定时，跳过后续操作"); break; }
+        if (this.list().find(a => a.id === account.id)?.paused) { row.status = "paused"; appendLog("任务已暂停，跳过后续操作"); break; }
         row.action = action; row.retryAt = 0;
         log(`开始${actionNames[action]}`);
         const result = { account: account.id, action, ok: false };
@@ -811,13 +835,12 @@ export class Runner {
           result.ok = true;
           if (job.trigger === "manual" && this.state.restricted?.[account.id]) {
             delete this.state.restricted[account.id];
-            this.save();
-            log("账号限制标记已清除");
+            appendLog("账号限制标记已清除");
           }
           const network = this.state.networkByRoute?.[route];
           if (network && client.networkResponses > responses) {
             delete this.state.networkByRoute[route];
-            if (network.pausedUntil) log("网络/代理已恢复，自动任务暂停已解除");
+            if (network.pausedUntil) appendLog("网络/代理已恢复，自动任务暂停已解除");
           }
         } catch (e) {
           if (controller.signal.aborted) break;
@@ -833,28 +856,26 @@ export class Runner {
             if (network.failures >= NETWORK_FAILURES) {
               network.pausedUntil = Date.now() + NETWORK_PAUSE_MS;
               network.failures = 0;
-              log(`网络/代理连续失败 ${NETWORK_FAILURES} 次，自动任务暂停到 ${calendar(new Date(network.pausedUntil), config.timezone).time}；手动执行仍可`, "error");
+              appendLog(`网络/代理连续失败 ${NETWORK_FAILURES} 次，自动任务暂停到 ${calendar(new Date(network.pausedUntil), config.timezone).time}；手动执行仍可`, "error");
             } else {
-              log(`${actionNames[action]}网络/代理失败（${network.failures}/${NETWORK_FAILURES}）：${e.message}${e.diagnostic ? `（${e.diagnostic}）` : ""}`, "error");
+              appendLog(`${actionNames[action]}网络/代理失败（${network.failures}/${NETWORK_FAILURES}）：${e.message}${e.diagnostic ? `（${e.diagnostic}）` : ""}`, "error");
             }
-            this.save();
             stop = true;
             stoppedRoutes.add(route);
           } else if (e.restricted) {
             result.restricted = true;
             this.state.restricted ||= {};
             this.state.restricted[account.id] = { day: job.day || calendar(new Date(job.started), config.timezone).day, at: new Date().toISOString(), message: e.message.slice(0, 240) };
-            this.save();
-            log(`${actionNames[action]}被上游限制：${e.message}；今天暂停这个账号的自动任务`, "error");
+            appendLog(`${actionNames[action]}被上游限制：${e.message}；今天暂停这个账号的自动任务`, "error");
             stop = true;
-          } else log(`${action} ${e.partial ? "部分失败" : e.limited ? "被限流" : "失败"}：${e.message}`, "error");
+          } else appendLog(`${action} ${e.partial ? "部分失败" : e.limited ? "被限流" : "失败"}：${e.message}`, "error");
         }
         result.at = new Date().toISOString();
         job.results.push(result);
         row.completed++;
-        if (result.ok) log(`${actionNames[action]}已完成`);
-        this.save(); this.publish();
+        if (result.ok) appendLog(`${actionNames[action]}已完成`);
         if (stop) break;
+        if (index + 1 < row.actions.length && !controller.signal.aborted) { this.save(); this.publish(); }
       }
       if (row.status !== "paused") row.status = controller.signal.aborted ? "cancelled" : row.completed < row.total ? "interrupted" : jobOutcome(job.results.filter(r => r.account === account.id)).status;
       row.finished = new Date().toISOString();
