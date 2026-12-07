@@ -687,3 +687,60 @@ test("pageBuild caches digest until page file metadata changes and isolates skip
   rmSync(join(dir, "extra.css"));
   assert.equal(pageBuild(dir, "data.js", read), updated);
 });
+
+test("refreshBoard respects config.concurrency across accounts while keeping account order", async t => {
+  const runWith = async concurrency => {
+    const dir = mkdtempSync(join(tmpdir(), "wb-board-conc-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    initialize(dir);
+    const magpie = join(dir, "magpie");
+    mkdirSync(magpie);
+    writeJSON(join(magpie, "plugin-auth.json"), Object.fromEntries(
+      [1, 2, 3, 4].map(i => [`workbuddy#u${i}`, { type: "oauth", uid: `u${i}`, accountId: `User ${i}`, access: `tok-${i}`, expires: Date.now() + 3600_000 }])
+    ));
+    writeJSON(join(dir, "config.json"), { ...defaults, magpieDir: magpie, concurrency });
+    let inFlight = 0, peak = 0;
+    const gates = new Map();
+    const runner = new Runner(dir, {
+      gap: 0,
+      fetcher: async (url, init) => {
+        const path = new URL(url).pathname;
+        if (path === "/billing/meter/get-user-resource") {
+          const uid = init.headers["X-User-Id"];
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          await new Promise(resolve => gates.set(uid, resolve));
+          inFlight--;
+          return ok({ Accounts: [] });
+        }
+        if (path === "/billing/meter/get-user-request-usage") return ok({ data: [] });
+        if (path === "/activity/growth/buddy/info") return ok({ buddy: {} });
+        if (path === "/activity/growth/streak") return ok({ streak: { days: 1 } });
+        if (path === "/v2/activity/growth/tasks") return ok({ tasks: [] });
+        return ok({});
+      }
+    });
+    let finished = false;
+    const pending = runner.refreshBoard().finally(() => { finished = true; });
+    for (let i = 0; i < 200 && gates.size < concurrency; i++) await new Promise(r => setTimeout(r, 1));
+    assert.equal(gates.size, concurrency);
+    // Flush out of order so completion order differs from login order.
+    while (!finished) {
+      if (gates.size) {
+        const entries = [...gates.entries()].reverse();
+        gates.clear();
+        for (const [, release] of entries) release();
+      }
+      await new Promise(r => setTimeout(r, 1));
+    }
+    const board = await pending;
+    return { peak, ids: board.accounts.map(a => a.id) };
+  };
+  const serial = await runWith(1);
+  assert.equal(serial.peak, 1);
+  assert.deepEqual(serial.ids, ["cn:u1", "cn:u2", "cn:u3", "cn:u4"]);
+
+  const parallel = await runWith(2);
+  assert.equal(parallel.peak, 2);
+  assert.deepEqual(parallel.ids, ["cn:u1", "cn:u2", "cn:u3", "cn:u4"]);
+});

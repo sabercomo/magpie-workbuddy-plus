@@ -1247,3 +1247,131 @@ test("neither Plus settings panel owns the Magpie automatic update switch", () =
     assert.doesNotMatch(script, /autoUpdate/);
   }
 });
+
+test("both panels skip redundant DOM rebuilds when snapshot data is unchanged and rerender on real or deadline changes", async () => {
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.value = ""; this.dataset = {}; this.style = {}; this.classList = { toggle() {} }; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    setAttribute(k, v) { (this.attributes ||= {})[k] = v; }
+    getAttribute(k) { return this.attributes?.[k] ?? null; }
+    removeAttribute() {}
+    querySelectorAll() { return []; }
+    querySelector() { return null; }
+    addEventListener() {}
+    remove() {}
+    focus() {}
+    get lastChild() { return this.children.at(-1); }
+  }
+  const baseNow = Date.parse("2026-12-07T07:00:00Z");
+  let clock = baseNow;
+  class FakeDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [clock])); }
+    static now() { return clock; }
+  }
+  const makeView = (overrides = {}) => ({
+    version, panel: "http://127.0.0.1:4389", build: "b1", generated: new Date(clock).toISOString(), at: baseNow,
+    enabled: true, intlEnabled: false,
+    schedules: structuredClone(defaults.schedules), intlSchedules: structuredClone(defaults.intlSchedules),
+    settings: { timezone: "Asia/Shanghai", spread: 10, proxy: "", intlProxy: "", intlWebModel: "auto", intlWeb: true, campaignApp: false, skillShare: true, buddyAuto: false },
+    sync: { role: "master", paused: false, target: "00000000-0000-0000-0000-000000000001", picks: [], devices: [{ name: "设备 A", role: "follower", online: true, seen: baseNow }] },
+    intl: { accounts: 0 }, today: { timezone: "Asia/Shanghai", next: null, slots: [] },
+    accounts: [{ id: "cn:u1", name: "User 1", realm: "cn", enterprise: false, enabled: true, paused: false, expires: baseNow + 60_000, balance: { balance: 10, size: 10, packages: [] }, travel: { state: "traveling", location: "Park", departAt: baseNow - 60_000, arriveAt: baseNow + 120_000 }, errors: {}, health: { state: "normal", failures: 0, cooldownUntil: 0, next: null } }],
+    jobs: [], ...overrides
+  });
+
+  // 1. Magpie sandbox page (page/app.js)
+  const pageNodes = new Map();
+  for (const [, id] of readFileSync(new URL("../page/index.html", import.meta.url), "utf8").matchAll(/\bid="([A-Za-z0-9-]+)"/g)) {
+    pageNodes.set(id, new Element(id === "settings-form" ? "form" : "div"));
+  }
+  for (const id of ["settings", "request-status", "note", "github-fallback"]) pageNodes.get(id).hidden = true;
+  pageNodes.get("settings-form").elements = new Proxy({}, { get: () => ({ value: "", checked: false, readOnly: false }) });
+  pageNodes.get("settings-form").reportValidity = () => true;
+  const pageCtx = vm.createContext({
+    Date: FakeDate, URL, location: { href: "http://localhost/page/index.html", hash: "", protocol: "http:", hostname: "localhost", reload() {}, replace() {} },
+    WBPLUS: makeView(), crypto,
+    magpie: { options: { get: async () => ({}), set: async () => {} } },
+    document: { head: new Element("head"), body: new Element("body"), getElementById: id => pageNodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
+    setInterval() {}, setTimeout() {}, clearTimeout() {}, console
+  });
+  pageCtx.globalThis = pageCtx;
+  vm.runInContext(readFileSync(new URL("../page/board.js", import.meta.url), "utf8"), pageCtx);
+  let pageRenders = 0;
+  const origPageRender = pageCtx.WBBoard.render;
+  pageCtx.WBBoard.render = (...args) => { pageRenders++; return origPageRender(...args); };
+  for (const file of ["../page/requests.js", "../page/app.js"]) vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), pageCtx);
+  assert.equal(pageRenders, 1);
+
+  // Changing generated, build, pageReceipts, or follower heartbeat timestamp does not rebuild the board.
+  clock += 15_000;
+  pageCtx.WBPLUS = makeView({
+    build: "b2", pageReceipts: [{ id: "r1", ok: true }],
+    sync: { role: "master", paused: false, target: "00000000-0000-0000-0000-000000000001", picks: [], devices: [{ name: "设备 A", role: "follower", online: true, seen: clock }] }
+  });
+  vm.runInContext("paint()", pageCtx);
+  assert.equal(pageRenders, 1);
+
+  // Sync paused state, usage-history receipt, deadline crossing, and balance change all trigger rerenders.
+  pageCtx.WBPLUS = makeView({ sync: { role: "master", paused: true, target: "00000000-0000-0000-0000-000000000001", picks: [], devices: [] } });
+  vm.runInContext("paint()", pageCtx);
+  assert.equal(pageRenders, 2);
+
+  pageCtx.WBPLUS = makeView({ sync: { role: "master", paused: true, target: "00000000-0000-0000-0000-000000000001", picks: [], devices: [] }, request: { id: "u1", action: "usage-history", ok: false, error: "bad" } });
+  vm.runInContext("paint()", pageCtx);
+  assert.equal(pageRenders, 3);
+
+  clock = baseNow + 60_000; // account expires deadline reached
+  vm.runInContext("paint()", pageCtx);
+  assert.equal(pageRenders, 4);
+
+  pageCtx.WBPLUS.accounts[0].balance.balance = 25;
+  vm.runInContext("paint()", pageCtx);
+  assert.equal(pageRenders, 5);
+
+  // 2. Local panel (public/app.js)
+  clock = baseNow;
+  const pubNodes = new Map();
+  for (const [, id] of readFileSync(new URL("../public/index.html", import.meta.url), "utf8").matchAll(/\bid="([A-Za-z0-9-]+)"/g)) {
+    pubNodes.set(id, new Element(id === "config-form" ? "form" : "div"));
+  }
+  const submitBtn = new Element("button");
+  pubNodes.get("config-form").querySelector = () => submitBtn;
+  pubNodes.get("config-form").elements = new Proxy({}, { get: () => ({ value: "", checked: false, readOnly: false }) });
+  let accountRebuilds = 0;
+  const accountsHost = pubNodes.get("accounts");
+  const origReplace = accountsHost.replaceChildren.bind(accountsHost);
+  accountsHost.replaceChildren = (...args) => { accountRebuilds++; return origReplace(...args); };
+  let pubStatus = { version, config: { ...defaults, proxy: "", intlProxy: "" }, syncPaused: false, intlSchedules: structuredClone(defaults.intlSchedules), intlModels: [], accounts: [{ id: "cn:u1", name: "User 1", realm: "cn", enterprise: false, enabled: true }], jobs: [] };
+  let pubBoard = makeView();
+  const polls = new Map();
+  const pubCtx = vm.createContext({
+    Date: FakeDate,
+    document: { body: new Element("body"), getElementById: id => pubNodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
+    fetch: async path => ({ ok: true, json: async () => structuredClone(path === "/api/status" ? pubStatus : { ...pubBoard, generated: new Date(clock).toISOString() }) }),
+    setInterval(fn, ms) { polls.set(ms, fn); }, console
+  });
+  pubCtx.globalThis = pubCtx;
+  vm.runInContext(readFileSync(new URL("../page/board.js", import.meta.url), "utf8"), pubCtx);
+  let pubRenders = 0;
+  const origPubRender = pubCtx.WBBoard.render;
+  pubCtx.WBBoard.render = (...args) => { pubRenders++; return origPubRender(...args); };
+  vm.runInContext(readFileSync(new URL("../public/app.js", import.meta.url), "utf8"), pubCtx);
+  await setImmediate();
+  assert.equal(pubRenders, 1);
+  assert.equal(accountRebuilds, 1);
+
+  clock += 15_000;
+  await polls.get(4000)();
+  await polls.get(15000)();
+  assert.equal(accountRebuilds, 1, "unchanged /api/status skips rebuilding the #accounts list");
+  assert.equal(pubRenders, 1, "unchanged /api/board with only a newer generated stamp skips WBBoard.render");
+
+  pubStatus.accounts[0].enabled = false;
+  await polls.get(4000)();
+  assert.equal(accountRebuilds, 2);
+
+  pubBoard.accounts[0].balance.balance = 42;
+  await polls.get(15000)();
+  assert.equal(pubRenders, 2);
+});

@@ -5,9 +5,9 @@ const upgradeHint = "后台是旧版本，请重启电脑后重试。独立安�
 const saveButton = $("config-form").querySelector('button[type="submit"]');
 saveButton.disabled = true;
 
-let current, initialSettings, modelField = null, compatibility = "";
+let current, initialSettings, modelField = null, compatibility = "", lastAccountsKey, lastBoardKey;
 const navEditor = WBBoard.navigationOrderEditor?.($("nav-order-settings"));
-const selected = new Set();
+const selected = new Set(), accountChecks = new Map();
 function element(tag, text, className) { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; }
 async function api(path, body) {
   const response = await fetch(path, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json", "X-WorkBuddy-Plus": "1" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -85,25 +85,33 @@ async function refresh() {
     compatibility = "";
     saveStatus("");
   }
-  $("accounts").replaceChildren();
   const rank = a => (a.realm === "intl" ? 2 : 0) + (a.enterprise ? 1 : 0), accounts = [...rows].sort((a, b) => rank(a) - rank(b));
-  for (const account of accounts) {
-    const row = element("div", undefined, account.realm === "intl" ? "account intl" : "account"), checkbox = element("input");
-    checkbox.type = "checkbox"; checkbox.checked = selected.has(account.id); checkbox.disabled = !account.enabled;
-    checkbox.setAttribute("aria-label", `选择 ${account.name}`);
-    checkbox.onchange = () => { checkbox.checked ? selected.add(account.id) : selected.delete(account.id); updateScopeNote(); };
-    const info = element("div", undefined, "account-info"), title = element("div", account.name, "account-name"), meta = element("div");
-    meta.append(element("span", account.realm === "intl" ? "国际版" : account.enterprise ? "企业" : "个人", "tag"), element("span", account.enterprise ? "无个人成长奖励" : "复用 Magpie 登录", "muted"));
-    info.append(title, meta);
-    const toggle = element("button", account.enabled ? "停用" : "启用");
-    toggle.type = "button"; toggle.disabled = blocked;
-    toggle.onclick = async () => {
-      try {
-        const config = { disabledAccounts: account.enabled ? [...current.config.disabledAccounts, account.id] : current.config.disabledAccounts.filter(id => id !== account.id) };
-        selected.delete(account.id); updateScopeNote(); await save(config);
-      } catch (e) { failure(e); }
-    };
-    row.append(checkbox, info, toggle); $("accounts").append(row);
+  const accountsKey = JSON.stringify([blocked, accounts.map(a => [a.id, a.name, a.realm, a.enterprise, a.enabled])]);
+  if (accountsKey !== lastAccountsKey) {
+    lastAccountsKey = accountsKey;
+    accountChecks.clear();
+    $("accounts").replaceChildren();
+    for (const account of accounts) {
+      const row = element("div", undefined, account.realm === "intl" ? "account intl" : "account"), checkbox = element("input");
+      checkbox.type = "checkbox"; checkbox.checked = selected.has(account.id); checkbox.disabled = !account.enabled;
+      checkbox.setAttribute("aria-label", `选择 ${account.name}`);
+      checkbox.onchange = () => { checkbox.checked ? selected.add(account.id) : selected.delete(account.id); updateScopeNote(); };
+      accountChecks.set(account.id, checkbox);
+      const info = element("div", undefined, "account-info"), title = element("div", account.name, "account-name"), meta = element("div");
+      meta.append(element("span", account.realm === "intl" ? "国际版" : account.enterprise ? "企业" : "个人", "tag"), element("span", account.enterprise ? "无个人成长奖励" : "复用 Magpie 登录", "muted"));
+      info.append(title, meta);
+      const toggle = element("button", account.enabled ? "停用" : "启用");
+      toggle.type = "button"; toggle.disabled = blocked;
+      toggle.onclick = async () => {
+        try {
+          const config = { disabledAccounts: account.enabled ? [...current.config.disabledAccounts, account.id] : current.config.disabledAccounts.filter(id => id !== account.id) };
+          selected.delete(account.id); updateScopeNote(); await save(config);
+        } catch (e) { failure(e); }
+      };
+      row.append(checkbox, info, toggle); $("accounts").append(row);
+    }
+  } else {
+    for (const [id, checkbox] of accountChecks) checkbox.checked = selected.has(id);
   }
   updateScopeNote();
 
@@ -138,27 +146,31 @@ async function board(view) {
   const jobs = view.jobs || [], currentIds = new Set(jobs.map(job => job.id));
   view = { ...view, jobs: [...jobs, ...(current?.jobs || []).filter(job => !currentIds.has(job.id))] };
   updateSchedPill(view);
-  WBBoard.render($("board"), view, Date.now(), {
-    onSchedule: (intl, on) => save({ [intl ? "intlEnabled" : "enabled"]: on }).then(() => board()).catch(failure),
-    onTask: (account, task) => api("/api/run", { actions: ["task"], accounts: [account], task }).then(() => refresh()).catch(e => { failure(e); throw e; }),
-    onQueue: accounts => api("/api/run", { actions: ["tasks"], accounts }).then(() => refresh()).catch(e => { failure(e); throw e; }),
-    onRunAction: (action, accounts) => action === "refresh" ? api("/api/board", { accounts: accounts || [...selected] }).then(() => refresh()) : api("/api/run", { action, accounts: accounts || [...selected] }).then(() => refresh()).catch(e => { failure(e); throw e; }),
-    onRefresh: () => api("/api/board", {}).then(() => board()),
-    onUsageHistory: range => api("/api/usage-history", range).then(() => board()),
-    onPauseAccount: (account, paused) => {
-      const list = current?.config?.pausedAccounts || [];
-      const config = { pausedAccounts: paused ? [...list, account] : list.filter(id => id !== account) };
-      return save(config).then(() => refresh()).catch(e => { failure(e); throw e; });
-    },
-    onPauseAccounts: (accounts, paused) => {
-      const list = current?.config?.pausedAccounts || [];
-      return save({ pausedAccounts: paused ? [...new Set([...list, ...accounts])] : list.filter(id => !accounts.includes(id)) });
-    },
-    onConfig: save,
-    onRetry: id => api("/api/retry", { id }).then(refresh),
-    onCancel: id => api("/api/cancel", { id }).then(refresh),
-    onOpenSettings: () => toggleSettings(true)
-  });
+  const now = Date.now(), boardKey = WBBoard.renderKey(view, now);
+  if (!boardKey || boardKey !== lastBoardKey) {
+    WBBoard.render($("board"), view, now, {
+      onSchedule: (intl, on) => save({ [intl ? "intlEnabled" : "enabled"]: on }).then(() => board()).catch(failure),
+      onTask: (account, task) => api("/api/run", { actions: ["task"], accounts: [account], task }).then(() => refresh()).catch(e => { failure(e); throw e; }),
+      onQueue: accounts => api("/api/run", { actions: ["tasks"], accounts }).then(() => refresh()).catch(e => { failure(e); throw e; }),
+      onRunAction: (action, accounts) => action === "refresh" ? api("/api/board", { accounts: accounts || [...selected] }).then(() => refresh()) : api("/api/run", { action, accounts: accounts || [...selected] }).then(() => refresh()).catch(e => { failure(e); throw e; }),
+      onRefresh: () => api("/api/board", {}).then(() => board()),
+      onUsageHistory: range => api("/api/usage-history", range).then(() => board()),
+      onPauseAccount: (account, paused) => {
+        const list = current?.config?.pausedAccounts || [];
+        const config = { pausedAccounts: paused ? [...list, account] : list.filter(id => id !== account) };
+        return save(config).then(() => refresh()).catch(e => { failure(e); throw e; });
+      },
+      onPauseAccounts: (accounts, paused) => {
+        const list = current?.config?.pausedAccounts || [];
+        return save({ pausedAccounts: paused ? [...new Set([...list, ...accounts])] : list.filter(id => !accounts.includes(id)) });
+      },
+      onConfig: save,
+      onRetry: id => api("/api/retry", { id }).then(refresh),
+      onCancel: id => api("/api/cancel", { id }).then(refresh),
+      onOpenSettings: () => toggleSettings(true)
+    });
+    lastBoardKey = boardKey;
+  }
   $("board-state").textContent = view.refreshing ? "正在读取…" : view.at ? `余额更新于 ${WBBoard.when(view.at)}` : "";
 }
 

@@ -468,21 +468,27 @@ export class Runner {
           } else if (!mine[model] || entry.checked >= (mine[model].checked || 0)) mine[model] = entry;
         }
       }
-      const collected = [];
-      for (const account of list.filter(a => !ids?.length || ids.includes(a.id))) {
-        const at = Date.now(), day = calendar(new Date(at), config.timezone).day;
-        const saved = samples.get(account.id), history = saved?.day !== day || at - saved.at >= HISTORY_MAX_AGE;
-        const row = await collect(account, new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions, taskCache: this.taskCache }), config, memory[account.id] ||= {}, undefined, { history, usageIds: true });
-        // The long cache is display-only, used on a failed read. Execution never
-        // trusts it for accepting or claiming tasks.
-        const snapshots = this.state.taskSnapshots ||= {};
-        if (row.tasks) snapshots[account.id] = { at: Date.now(), tasks: row.tasks };
-        else if (row.errors.tasks && snapshots[account.id] && Date.now() - snapshots[account.id].at < config.progressCacheHours * 3600_000) {
-          row.tasks = { ...snapshots[account.id].tasks, cachedAt: snapshots[account.id].at };
+      const targets = list.filter(a => !ids?.length || ids.includes(a.id));
+      const collected = new Array(targets.length);
+      const limit = Math.max(1, Math.min(3, Number(config.concurrency) || 1, targets.length || 1));
+      let cursor = 0;
+      await Promise.all(Array.from({ length: limit }, async () => {
+        while (cursor < targets.length) {
+          const index = cursor++, account = targets[index];
+          const at = Date.now(), day = calendar(new Date(at), config.timezone).day;
+          const saved = samples.get(account.id), history = saved?.day !== day || at - saved.at >= HISTORY_MAX_AGE;
+          const row = await collect(account, new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions, taskCache: this.taskCache }), config, memory[account.id] ||= {}, undefined, { history, usageIds: true });
+          // The long cache is display-only, used on a failed read. Execution never
+          // trusts it for accepting or claiming tasks.
+          const snapshots = this.state.taskSnapshots ||= {};
+          if (row.tasks) snapshots[account.id] = { at: Date.now(), tasks: row.tasks };
+          else if (row.errors.tasks && snapshots[account.id] && Date.now() - snapshots[account.id].at < config.progressCacheHours * 3600_000) {
+            row.tasks = { ...snapshots[account.id].tasks, cachedAt: snapshots[account.id].at };
+          }
+          this.usageHistory.observe(config, account, { days: row.usage?.archiveDays, grants: row.balance?.grants, stamp: at });
+          collected[index] = { row, key: account.key, saved, history, at, day };
         }
-        this.usageHistory.observe(config, account, { days: row.usage?.archiveDays, grants: row.balance?.grants, stamp: at });
-        collected.push({ row, key: account.key, saved, history, at, day });
-      }
+      }));
       this.flushUsageHistory();
       for (const id of Object.keys(this.state.taskSnapshots || {})) if (!list.some(a => a.id === id)) delete this.state.taskSnapshots[id];
       this.save();
