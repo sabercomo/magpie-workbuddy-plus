@@ -561,6 +561,14 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.33 changes**
+
+- Dashboard refreshes use the configured concurrency limit and preserve account order. A limit of 1 still refreshes accounts one at a time.
+- The Magpie sidebar and local dashboard skip redundant renders when dashboard data has not materially changed.
+- Cache unchanged routing-log results and sidebar file fingerprints, reuse timezone and dashboard computations, and reduce redundant task-progress writes.
+- When a follower polls account sync, it reuses the validated decrypted snapshot if the snapshot and passphrase are unchanged.
+- Remove obsolete UI mockups from the repository without changing the current layout.
+
 **v0.8.32 changes**
 
 - Fixed a Magpie sidebar delivery failure: if registering the receipt destination briefly times out, Plus retries registration once and forwards the original request only after registration succeeds. Expiry and duplicate protection remain unchanged; requests with unknown outcomes are not resent ([#22](https://github.com/sabercomo/magpie-workbuddy-plus/issues/22)).
