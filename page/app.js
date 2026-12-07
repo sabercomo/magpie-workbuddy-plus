@@ -79,7 +79,7 @@ let syncPending, syncEdited = false, syncChoicesKey, syncClearing = false;
 let build = globalThis.WBPLUS?.build;
 const upgradeHint = "后台是旧版本，请重启电脑后重试。独立安装请重新运行新版安装脚本。";
 const saveButton = $("save-settings");
-let blocked = "", saving = false, settingsRestored = false, configSave;
+let blocked = "", saving = false, settingsRestored = false, configSave, lastBoardKey;
 const waitingConfig = () => !!configSave && !configSave.expired;
 const saveDisabled = () => !settingsRestored || saving || !!blocked || !!syncPending || waitingConfig();
 function watchConfigReceipt(id, uncertain = false) {
@@ -151,22 +151,26 @@ function paintView(view, status, canSave) {
   $("cn-state").textContent = view ? `· 定时${view.enabled ? "已开启" : "已暂停"}` : "";
   $("intl-state").textContent = view ? `· 定时${view.intlEnabled ? "已开启" : "已暂停"}` : "";
 
-  WBBoard.render($("board"), view, Date.now(), {
-    requestLocked: requests.locked,
-    onSchedule: (intl, on) => ask(intl ? (on ? "intl-on" : "intl-off") : (on ? "resume" : "pause")).catch(e => note(`提交失败：${e.message}`, true)),
-    onTask: (account, task) => ask("task", { task, accounts: [account] }),
-    onQueue: accounts => ask("tasks", { accounts }),
-    onRunAction: (action, accounts) => ask(action, accounts ? { accounts } : {}),
-    onRefresh: () => ask("refresh"),
-    onUsageHistory: range => ask("usage-history", range),
-    onPauseAccount: (account, paused) => ask(paused ? "pause-tasks" : "resume-tasks", { accounts: [account] }),
-    onPauseAccounts: (accounts, paused) => ask(paused ? "pause-tasks" : "resume-tasks", { accounts }),
-    onConfig: config => ask("config", { config }).then(() => "已提交，等待后台保存"),
-    onRetry: job => ask("retry", { job }),
-    onCancel: job => ask("cancel", { job }),
-    onOpenSettings: () => settings(true),
-    onTabChange: rememberTab
-  });
+  const now = Date.now(), boardKey = WBBoard.renderKey(view, now, requests.locked());
+  if (!boardKey || boardKey !== lastBoardKey) {
+    WBBoard.render($("board"), view, now, {
+      requestLocked: requests.locked,
+      onSchedule: (intl, on) => ask(intl ? (on ? "intl-on" : "intl-off") : (on ? "resume" : "pause")).catch(e => note(`提交失败：${e.message}`, true)),
+      onTask: (account, task) => ask("task", { task, accounts: [account] }),
+      onQueue: accounts => ask("tasks", { accounts }),
+      onRunAction: (action, accounts) => ask(action, accounts ? { accounts } : {}),
+      onRefresh: () => ask("refresh"),
+      onUsageHistory: range => ask("usage-history", range),
+      onPauseAccount: (account, paused) => ask(paused ? "pause-tasks" : "resume-tasks", { accounts: [account] }),
+      onPauseAccounts: (accounts, paused) => ask(paused ? "pause-tasks" : "resume-tasks", { accounts }),
+      onConfig: config => ask("config", { config }).then(() => "已提交，等待后台保存"),
+      onRetry: job => ask("retry", { job }),
+      onCancel: job => ask("cancel", { job }),
+      onOpenSettings: () => settings(true),
+      onTabChange: rememberTab
+    });
+    lastBoardKey = boardKey;
+  }
 
   const saved = configSave && receiptFor(configSave.id);
   if (saved) {

@@ -180,10 +180,19 @@ export function publicAccount(a) {
   return { id: a.id, name: a.name, realm: a.realm, source: a.source, enabled: a.enabled, paused: !!a.paused, ...(a.intlOff ? { intlOff: true } : {}), enterprise: a.enterprise, expires: a.auth.expires };
 }
 
+const calendars = new Map();
 export function calendar(now, timezone) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
-  }).formatToParts(now).map(p => [p.type, p.value]));
+  let format = typeof timezone === "string" ? calendars.get(timezone) : null;
+  if (!format) {
+    format = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+    });
+    if (typeof timezone === "string") {
+      if (calendars.size >= 32) calendars.clear();
+      calendars.set(timezone, format);
+    }
+  }
+  const parts = Object.fromEntries(format.formatToParts(now).map(p => [p.type, p.value]));
   return { day: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}`, hour: Number(parts.hour) };
 }
 

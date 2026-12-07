@@ -9,7 +9,7 @@ import { accounts, defaults, readJSON, writeJSON } from "../storage.mjs";
 import { openData, sealData } from "../sync/crypto.mjs";
 import { acquireEngineLock } from "../sync/engine-lock.mjs";
 import { GitHubContents } from "../sync/github.mjs";
-import { hostTick } from "../sync/host.mjs";
+import { hostTick, syncOnce } from "../sync/host.mjs";
 import { configPath, marker, syncChoices, syncConfig, syncView } from "../sync/view.mjs";
 
 const password = "fake_github_token_for_test", passphrase = "fixture passphrase";
@@ -549,4 +549,59 @@ test("an empty snapshot without the clear marker is rejected", async t => {
   clock += 30_000;
   assert.equal(await hostTick(b, null, services), "failed");
   assert.equal(readFileSync(authFile(b), "utf8"), before);
+});
+
+test("syncOnce caches decrypted snapshots per remote sha, ciphertext, and passphrase", async t => {
+  const a = setup(t, { workbuddy: auth("primary") }), b = setup(t);
+  const url = `github://example/private-sync/cache-${randomUUID().slice(0, 8)}`;
+  const prefix = new URL(url).pathname.slice(1).split("/").slice(1).join("/");
+  const snapshotPath = `/repos/example/private-sync/contents/${prefix}/workbuddy-plus/accounts-v1.magpie-data`;
+  const followersPath = `/repos/example/private-sync/contents/${prefix}/workbuddy-plus/followers`;
+  for (const dir of [a, b]) writeJSON(join(dir, "sync.json"), { url, branch: "test", password, passphrase });
+  const files = new Map();
+  const storeFactory = (config, signal) => new GitHubContents({
+    ...config, signal,
+    fetcher: async (input, options) => {
+      const p = new URL(input).pathname;
+      if (p === "/repos/example/private-sync") return Response.json({ private: true });
+      if (p === followersPath) return Response.json([]);
+      const file = files.get(p);
+      if (options.method === "GET") return file ? Response.json({ type: "file", encoding: "base64", sha: file.sha, content: file.data.toString("base64") }) : new Response(null, { status: 404 });
+      const data = Buffer.from(JSON.parse(options.body).content, "base64");
+      const sha = createHash("sha1").update(data).digest("hex");
+      files.set(p, { data, sha });
+      return Response.json({ content: { sha } });
+    }
+  });
+  let opens = 0;
+  const open = (buf, pass) => { opens++; return openData(buf, pass); };
+  const clock = Date.now();
+  const masterCfg = { machine: randomUUID(), role: "master", picks: ["cn:primary"] };
+  const followerCfg = { machine: randomUUID(), role: "follower", picks: [] };
+
+  // Master publish returns sha and primes the in-memory cache for subsequent reads.
+  assert.equal((await syncOnce(a, masterCfg, { now: () => clock, storeFactory, open })).code, "published");
+  assert.equal(opens, 0);
+  assert.equal((await syncOnce(a, masterCfg, { now: () => clock + 30_000, storeFactory, open })).code, "published");
+  assert.equal(opens, 0);
+  assert.equal((await syncOnce(b, followerCfg, { now: () => clock + 30_000, storeFactory, open })).code, "received");
+  assert.equal(opens, 0);
+
+  // Same sha with altered ciphertext must not reuse the cached plaintext.
+  const current = files.get(snapshotPath);
+  const forged = await sealData({ version: 1, generation: 2, lease: { owner: masterCfg.machine, until: clock + 600_000 }, accounts: { workbuddy: { type: "oauth", uid: "primary", access: "updated-access" } } }, passphrase);
+  files.set(snapshotPath, { sha: current.sha, data: forged });
+  assert.equal((await syncOnce(b, followerCfg, { now: () => clock + 60_000, storeFactory, open })).code, "received");
+  assert.equal(opens, 1);
+  assert.equal(readJSON(authFile(b)).workbuddy.access, "updated-access");
+  assert.equal((await syncOnce(b, followerCfg, { now: () => clock + 90_000, storeFactory, open })).code, "received");
+  assert.equal(opens, 1);
+
+  // Wrong passphrase bypasses and evicts cache; restoring passphrase decrypts fresh.
+  writeJSON(join(b, "sync.json"), { url, branch: "test", password, passphrase: "wrong passphrase" });
+  await assert.rejects(() => syncOnce(b, followerCfg, { now: () => clock + 120_000, storeFactory, open }), /wrong sync passphrase/);
+  assert.equal(opens, 2);
+  writeJSON(join(b, "sync.json"), { url, branch: "test", password, passphrase });
+  assert.equal((await syncOnce(b, followerCfg, { now: () => clock + 150_000, storeFactory, open })).code, "received");
+  assert.equal(opens, 3);
 });

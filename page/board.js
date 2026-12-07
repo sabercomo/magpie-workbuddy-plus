@@ -2558,7 +2558,32 @@
     .every(([plan, keys]) => keys.every(key => Array.isArray(plan?.[key]) && plan[key].every(t => typeof t === "string")));
   const settingsChanges = (before, after) => Object.fromEntries(Object.entries(after).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(before?.[key])));
 
+  function renderKey(view, now = Date.now(), locked = false) {
+    if (!view || typeof view !== "object") return `${String(view)}|${locked ? 1 : 0}`;
+    const { generated: _g, build: _b, pageReceipts: _p, sync, ...rest } = view;
+    const d = new Date(now);
+    const day = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+    const deadlines = [];
+    if (view.networkPaused?.until) deadlines.push(view.networkPaused.until <= now ? 1 : 0);
+    for (const a of view.accounts || []) {
+      if (a.expires) deadlines.push(a.expires <= now ? 1 : 0);
+      if (a.travel?.state === "traveling" && a.travel.arriveAt) deadlines.push(a.travel.arriveAt <= now ? 1 : 0);
+      if (a.health?.cooldownUntil) deadlines.push(a.health.cooldownUntil <= now ? 1 : 0);
+      for (const l of a.limits || []) {
+        if (l.resets) deadlines.push(l.resets <= now ? 1 : 0);
+        if (l.queued?.until) deadlines.push(l.queued.until <= now ? 1 : 0);
+      }
+      for (const t of a.tasks?.open || []) {
+        if (t.unlockAt) deadlines.push(t.unlockAt <= now ? 1 : 0);
+        if (t.ends) deadlines.push(t.ends <= now ? 1 : 0);
+      }
+    }
+    try {
+      return JSON.stringify([locked ? 1 : 0, day, deadlines, sync ? [sync.paused === true, sync.role || ""] : null, rest]);
+    } catch { return ""; }
+  }
+
   function showRecords() { prizeRecord = null; workTab = "runs"; recordChannel = "all"; recordsFailed = false; goTab("schedule"); }
 
-  globalThis.WBBoard = { showRecords, render, when, showVersion, serviceStatus, boardPlaceholder, keepHeaderMenusInBounds, picker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges, navOrder, navigationOrderEditor };
+  globalThis.WBBoard = { showRecords, render, renderKey, when, showVersion, serviceStatus, boardPlaceholder, keepHeaderMenusInBounds, picker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges, navOrder, navigationOrderEditor };
 })();
