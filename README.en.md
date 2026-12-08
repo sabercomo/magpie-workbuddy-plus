@@ -2,8 +2,9 @@
 
 # WorkBuddy Plus
 
-**A companion plugin for WorkBuddy in Magpie (China and WorkBuddy AI)**<br>
-Growth tasks, Buddy travel, login-streak rewards and schedules, plus one board that shows every account at a glance.
+**A third-party companion to Magpie's official WorkBuddy plugin (WorkBuddy China and WorkBuddy AI)**<br>
+Plus uses the sign-in state saved by the official plugin, so you don't need to sign in again. The official plugin still handles sign-in, session renewal, model API forwarding, and daily check-ins for WorkBuddy China.<br>
+Plus provides a multi-account dashboard, growth tasks, Buddy travel, login-streak rewards, and scheduling.
 
 [![Tests](https://github.com/sabercomo/magpie-workbuddy-plus/actions/workflows/test.yml/badge.svg)](https://github.com/sabercomo/magpie-workbuddy-plus/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
@@ -17,7 +18,7 @@ If you find it useful, a ⭐ Star helps others find it too.
 </div>
 
 > [!NOTE]
-> An unofficial project for WorkBuddy China (the `workbuddy` accounts in Magpie) and WorkBuddy AI, the international build (`workbuddy-ai`). Sign-in, models and API forwarding stay with Magpie's WorkBuddy plugin. **China's daily check-in stays with Magpie** and this plugin never calls China's check-in; Magpie doesn't check in on WorkBuddy AI, so this plugin does, whenever WorkBuddy AI runs a check-in campaign.
+> In Magpie, `workbuddy` identifies WorkBuddy China accounts and `workbuddy-ai` identifies international WorkBuddy AI accounts. Plus never calls the Chinese check-in endpoint and handles international check-ins only when WorkBuddy AI runs a check-in campaign.
 >
 > The plugin's page and messages are in Chinese. This README gives the Chinese names of buttons and views in quotes so you can find them.
 
