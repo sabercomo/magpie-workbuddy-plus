@@ -1374,4 +1374,58 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
   pubBoard.accounts[0].balance.balance = 42;
   await polls.get(15000)();
   assert.equal(pubRenders, 2);
+
+  const loginHint = "登录可能已失效，请到 Magpie官方插件检查";
+  const textOf = node => typeof node === "string" ? node : [node.textContent, ...node.children.map(textOf)].join(" ");
+  const find = (node, klass) => node?.className === klass ? node : node?.children?.map(child => find(child, klass)).find(Boolean);
+  for (const [context, nodes, repaint] of [
+    [pageCtx, pageNodes, async view => { pageCtx.WBPLUS = view; vm.runInContext("paint()", pageCtx); }],
+    [pubCtx, pubNodes, async view => { pubBoard = view; await polls.get(15000)(); }]
+  ]) {
+    const view = makeView();
+    const account = view.accounts[0], balance = account.balance;
+    account.health = { state: "failed", failures: 3 };
+    account.checkin = { outcome: "failed" };
+    delete account.balance;
+    const boardText = () => textOf(nodes.get("board"));
+    const moneyText = () => textOf(find(nodes.get("board"), "wb-money")).trim();
+    const healthText = () => find(nodes.get("board"), "wb-account-health-cell").children.at(-1).textContent;
+    const note = copy => {
+      context.WBBoard.goTab("board");
+      assert.equal(moneyText(), copy);
+      assert.ok(boardText().includes("签到失败"), "the separate check-in outcome remains visible");
+      context.WBBoard.goTab("accounts");
+      assert.equal(healthText(), copy);
+    };
+    account.errors = { balance: "/billing/meter/get-user-resource: HTTP 401，Unauthorized" };
+    await repaint(view);
+    note(loginHint);
+    for (const [reason, copy] of [
+      ["server_rejected", "服务器拒绝续期，请到 Magpie官方插件重新登录"],
+      ["network_failed", "网络失败"],
+      ["save_failed", "续期成功，但新登录未保存，请检查 Magpie"]
+    ]) {
+      account.renewalIssue = reason;
+      await repaint(view);
+      note(copy);
+    }
+    account.balance = balance;
+    await repaint(view);
+    context.WBBoard.goTab("board");
+    assert.equal(moneyText(), `${balance.balance} / ${balance.size}`);
+    assert.ok(!moneyText().includes("未保存"), "a renewal diagnostic does not replace an available balance");
+    delete account.balance;
+    delete account.renewalIssue;
+    account.errors = { balance: "/billing/meter/get-user-resource: HTTP 429，限流", usage: "/usage: HTTP 401，Unauthorized" };
+    await repaint(view);
+    assert.equal(moneyText(), "积分读取失败", "a 401 from another read does not explain the balance failure");
+    account.errors = { balance: "/billing/meter/get-user-resource: HTTP 429，限流" };
+    await repaint(view);
+    assert.equal(moneyText(), "积分读取失败");
+    context.WBBoard.goTab("accounts");
+    assert.notEqual(healthText(), loginHint, "rate limiting is not a sign-in failure");
+    account.errors = {};
+    await repaint(view);
+    assert.notEqual(healthText(), loginHint, "historical task failures do not keep the login warning after recovery");
+  }
 });
