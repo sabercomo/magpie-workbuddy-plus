@@ -180,6 +180,24 @@ export function publicAccount(a) {
   return { id: a.id, name: a.name, realm: a.realm, source: a.source, enabled: a.enabled, paused: !!a.paused, ...(a.intlOff ? { intlOff: true } : {}), enterprise: a.enterprise, expires: a.auth.expires };
 }
 
+// Magpie's WorkBuddy plugin owns these optional, token-free diagnostics.
+// A status from the preceding login must not be applied to its replacement.
+export function workbuddyRenewalIssues(config, list) {
+  const dir = join(config.magpieDir, "workbuddy-renewal-status"), issues = new Map();
+  if (!existsSync(dir)) return issues;
+  for (const { id, realm, auth } of list) {
+    const provider = realm === "intl" ? "workbuddy-ai" : "workbuddy";
+    const key = createHash("sha256").update(JSON.stringify([provider, String(auth.uid), String(auth.enterpriseId || "")])).digest("hex");
+    try {
+      const v = readJSON(join(dir, key + ".json"));
+      const refreshExpiresAt = Number.isSafeInteger(auth.refreshExpiresAt) ? auth.refreshExpiresAt : null;
+      if (Number.isSafeInteger(auth.expires) && auth.expires > 0 && v.expires === auth.expires && v.refreshExpiresAt === refreshExpiresAt &&
+          ["server_rejected", "network_failed", "save_failed"].includes(v.reason)) issues.set(id, v.reason);
+    } catch {} // Older Magpie installs and unreadable diagnostics are unknown.
+  }
+  return issues;
+}
+
 const calendars = new Map();
 export function calendar(now, timezone) {
   let format = typeof timezone === "string" ? calendars.get(timezone) : null;

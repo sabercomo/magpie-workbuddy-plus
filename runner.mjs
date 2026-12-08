@@ -5,7 +5,7 @@ import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { accounts, calendar, checkins, initialize, intlAccount, intlSchedules, loadState, magpieDir, maskProxy, plan, proxyFor, publicAccount, publicConfig, readJSON, settle, validateConfig, version, writeJSON } from "./storage.mjs";
+import { accounts, calendar, checkins, initialize, intlAccount, intlSchedules, loadState, magpieDir, maskProxy, plan, proxyFor, publicAccount, publicConfig, readJSON, settle, validateConfig, version, workbuddyRenewalIssues, writeJSON } from "./storage.mjs";
 import { WorkBuddyClient } from "./client.mjs";
 import { actions, perform } from "./engine.mjs";
 import { checkin, collect, usageSince, usageWindow, writePage } from "./board.mjs";
@@ -269,8 +269,12 @@ export class Runner {
   // between board refreshes.
   boardView() {
     const config = this.config(), found = checkins(config), at = new Date(), now = +at, { day } = calendar(at, config.timezone);
-    let usageHistory = {};
-    try { usageHistory = this.usageHistory.public(config, this.list(config)); } catch {}
+    let usageHistory = {}, logins = [];
+    try {
+      logins = this.list(config);
+      usageHistory = this.usageHistory.public(config, logins);
+    } catch {}
+    const renewals = workbuddyRenewalIssues(config, logins);
     const sync = syncView(config.magpieDir, now), syncPaused = sync?.paused === true;
     const schedulePaused = syncPaused || this.recoveryDay(day, config.timezone);
     const today = this.today(config, at, syncPaused);
@@ -309,6 +313,7 @@ export class Runner {
           ...(closed && row.campaigns ? { campaigns: row.campaigns.filter(c => !(closed.get(c.code) > now)) } : {}),
           enabled: !config.disabledAccounts.includes(a.id),
           health: this.accountHealth(a, config, day, today, now),
+          ...(renewals.has(a.id) ? { renewalIssue: renewals.get(a.id) } : {}),
           paused: (config.pausedAccounts || []).includes(a.id),
           ...(restricted?.day === day ? { restricted: { at: restricted.at, message: restricted.message } } : {}),
           ...(webPaused?.day === day ? { webPaused: { at: webPaused.at, message: webPaused.message } } : {})

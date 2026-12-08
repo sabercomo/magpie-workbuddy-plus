@@ -676,6 +676,13 @@
   };
   let accountScope = "all";
   const accountHealthLabels = { normal: "正常", disabled: "已停用", paused: "任务已暂停", expired: "登录已过期", restricted: "账号受限", limited: "请求退避", quota: "模型额度用完", failed: "连续失败", attention: "执行失败" };
+  const renewalNotes = new Map([
+    ["server_rejected", "服务器拒绝续期，请到 Magpie官方插件重新登录"],
+    ["network_failed", "网络失败"],
+    ["save_failed", "续期成功，但新登录未保存，请检查 Magpie"]
+  ]);
+  const renewalNote = (a, errors) => renewalNotes.get(a.renewalIssue)
+    ?? (errors.some(message => /^(?:[^:\n]+: )?HTTP 401(?:[，,]|$)/.test(message)) ? "登录可能已失效，请到 Magpie官方插件检查" : null);
   const accountHealthGroup = state => state === "normal" ? "normal" : ["paused", "disabled"].includes(state) ? "paused" : state === "failed" ? "failed" : "attention";
   const accountHealthTone = state => state === "normal" ? "ok" : ["failed", "expired"].includes(state) ? "urgent" : ["paused", "disabled"].includes(state) ? "neutral" : "warn";
   const accountState = (a, now) => a.health?.state || (a.enabled === false ? "disabled" : a.paused ? "paused" : a.expires && a.expires <= now ? "expired" : "normal");
@@ -793,7 +800,8 @@
       const next = health.next ? `下次 ${health.next}` : a.enterprise ? "仅刷新看板" : ["paused", "disabled"].includes(state) ? "暂停期间不执行" : "等待下一次定时";
       const healthTop = el("div", "wb-account-health-top");
       healthTop.append(status, el("span", "wb-account-cell-meta", `${cooldown}${next}`));
-      healthCell.append(healthTop, el("div", "wb-account-cell-meta", `最近成功 ${lastSuccess}${health.failures ? ` · 失败 ${health.failures} 次` : ""}`));
+      const healthNote = renewalNote(a, Object.values(a.errors || {})) ?? `最近成功 ${lastSuccess}${health.failures ? ` · 失败 ${health.failures} 次` : ""}`;
+      healthCell.append(healthTop, el("div", "wb-account-cell-meta", healthNote));
 
       const actionCell = el("td", "wb-account-pause-cell");
       if (a.enterprise || a.enabled === false) actionCell.append(el("span", "wb-account-readonly", "只读"));
@@ -1353,7 +1361,7 @@
     who.append(el("strong", undefined, a.name), el("span", "wb-sub", a.enterprise ? `企业${a.balance?.size ? ` · 每月 ${num(a.balance.size)} 积分` : ""}` : `${a.realm === "intl" && !both ? "国际版" : "个人"}${a.streak ? ` · 连登 ${a.streak.days} 天` : ""}${checked(a) ? ` · ${checked(a).label}` : ""}${a.intlOff ? " · 自动任务已关闭" : ""}`));
     const money = el("span", "wb-money");
     if (a.balance?.size) { const n = line(el("strong", undefined, num(a.balance.balance)), el("span", "wb-sub", `/ ${num(a.balance.size)}`)); n.className = "wb-line wb-amount"; money.append(n, meter(a.balance, now)); }
-    else money.append(el("span", "wb-sub", a.errors.balance ? "积分读取失败" : a.enterprise ? "没有企业额度" : "没有积分包"));
+    else money.append(el("span", "wb-sub", renewalNote(a, [a.errors.balance]) ?? (a.errors.balance ? "积分读取失败" : a.enterprise ? "没有企业额度" : "没有积分包")));
     const glance = el("span", "wb-glance"), r = today(a, now);
     if (r) { const holder = el("span", "wb-rings-box"); holder.title = `今日活跃${r.active ? "✓" : "✗"}${r.trip === null ? "" : ` · 猫猫旅行 ${Math.round(r.trip * 100)}%`} · 成长任务 ${a.tasks ? `${a.tasks.claimed}/${a.tasks.total}` : "—"}`; holder.append(rings(r)); glance.append(holder); }
     else glance.append(el("span", "wb-rings-box"));

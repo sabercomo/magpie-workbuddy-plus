@@ -407,7 +407,7 @@ Schedule & Logs has the queue, run history and logs. The queue shows running, qu
 | Area | Details |
 | --- | --- |
 | Filters | Counts for all accounts, China personal, WorkBuddy AI personal, enterprise and abnormal. Paused accounts are included under abnormal. Type is shown under the account name. |
-| Health | Three columns show the account, health and next schedule, and pause controls. Health shows last success, consecutive failures and cooldown. |
+| Health | Three columns show the account, health and next schedule, and pause controls. Health shows last success, consecutive failures and cooldown. When Magpie's official WorkBuddy plugin reports a renewal result for the current sign-in, Plus distinguishes server rejection, a network failure and a failed save. A dashboard HTTP 401 alone only prompts you to check the sign-in. |
 | Individual actions | Expand for diagnostics and the recent retry chain; pause or resume tasks for one account. |
 | Batch actions | Three equal-width buttons: Refresh balance, Pause account tasks and Clear selection. |
 | Other account features | Check-in, growth and travel stay on the board; sign-in and renewal belong to Magpie. |
@@ -560,6 +560,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), switch to npm as explained above for stable releases. To follow the GitHub default branch, use the install source `github:sabercomo/magpie-workbuddy-plus` without a `#` suffix. Do not delete Plus settings or history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.35 changes**
+
+- The dashboard list and Accounts & health show renewal outcomes recorded by Magpie's WorkBuddy plugin: server rejection, a network failure, or an unsaved sign-in. The dashboard only replaces the credits message when no balance is available. Ordinary credit-read failures and check-in results are unchanged.
+- A specific reason requires a diagnostic from Magpie. An HTTP 401 alone only prompts users to check their sign-in. Plus does not renew sign-ins or add a renewal schedule.
 
 **v0.8.33 changes**
 

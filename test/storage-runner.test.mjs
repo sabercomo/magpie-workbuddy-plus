@@ -8,6 +8,7 @@ import { defaults, navigationTabs, accounts, calendar, initialize, intlSchedules
 import { WorkBuddyClient, isRestricted } from "../client.mjs";
 import { dropped } from "../network.mjs";
 import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
 import { Runner, jobOutcome, magpieBin, repositoryCommand, shifted } from "../runner.mjs";
 import { createService, answering, claimMarker, portTaken, windowsProcessStart } from "../server.mjs";
 import { WorkBuddyPlusPlugin, portOf, handoff, describeFault } from "../index.mjs";
@@ -1095,6 +1096,39 @@ test("Magpie renewal invalidates the board cache for both realms without exposin
   const after = runner.board, afterRequests = requests;
   assert.equal(await runner.refreshBoard(3 * 60_000), after);
   assert.equal(requests, afterRequests);
+});
+
+test("Plus only displays current, per-account Magpie renewal diagnostics", t => {
+  const { dir, magpieDir, auth } = fixture(t), authFile = join(magpieDir, "plugin-auth.json");
+  const saved = readJSON(authFile);
+  saved["workbuddy-ai"] = { ...auth };
+  saved["workbuddy#org"] = { ...auth, enterpriseId: "org" };
+  writeJSON(authFile, saved);
+  const runner = new Runner(dir, { fetcher: () => assert.fail("a diagnosis must not make requests") });
+  runner.board.accounts = runner.list().map(({ key, id, realm, enterprise }) => ({ key, id, realm, enterprise }));
+  const folder = join(magpieDir, "workbuddy-renewal-status");
+  const report = (provider, tenant, reason, extra = {}) => {
+    const hash = createHash("sha256").update(JSON.stringify([provider, auth.uid, tenant])).digest("hex");
+    const file = join(folder, hash + ".json");
+    writeJSON(file, { reason, expires: auth.expires, refreshExpiresAt: null, ...extra });
+    return file;
+  };
+  const reasons = () => runner.boardView().accounts.map(a => a.renewalIssue);
+  assert.deepEqual(reasons(), [undefined, undefined, undefined]);
+  const file = report("workbuddy", "", "server_rejected", { raw: "never-publish-the-upstream-error" });
+  report("workbuddy-ai", "", "network_failed");
+  report("workbuddy", "org", "save_failed");
+  assert.deepEqual(reasons(), ["server_rejected", "save_failed", "network_failed"]);
+  assert.doesNotMatch(JSON.stringify(runner.boardView()), /never-publish-the-upstream-error|private-access|private-refresh/);
+  const before = readFileSync(file, "utf8");
+  saved["workbuddy#u1"] = { ...auth, expires: auth.expires + 1000, access: "fixture-relogin" };
+  writeJSON(authFile, saved);
+  assert.deepEqual(reasons(), [undefined, "save_failed", "network_failed"], "read current auth generation, not the older board expiry");
+  assert.equal(readFileSync(file, "utf8"), before, "Plus never changes the record");
+  report("workbuddy-ai", "", "arbitrary text");
+  report("workbuddy", "org", "save_failed", { refreshExpiresAt: 123 });
+  assert.deepEqual(reasons(), [undefined, undefined, undefined]);
+  assert.deepEqual(readJSON(authFile), saved, "Plus never changes Magpie logins");
 });
 
 test("the service port comes from the plugin option, then the environment, then 3439", () => {
