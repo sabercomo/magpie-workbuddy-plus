@@ -568,11 +568,13 @@ test("board travel distinguishes confirmed first Buddy from unknown or failed re
 });
 
 test("a board row reads compensation, blind-box quota and the upstream check-in snapshot for personal China accounts", async t => {
-  const { account, client } = clientFor(url => {
+  let failTravelAt = "", buddyInfo = {};
+  const { account, client, seen } = clientFor(url => {
     const path = url.pathname;
+    if (path === failTravelAt) return new Response(null, { status: 502 });
     if (path === "/billing/meter/get-user-resource") return ok({ Accounts: [] });
     if (path === "/billing/meter/get-user-request-usage") return ok({ data: [] });
-    if (path === "/activity/growth/buddy/info") return ok({ buddy: {} });
+    if (path === "/activity/growth/buddy/info") return ok({ buddy: buddyInfo });
     if (path === "/activity/growth/buddy/travel/status") return ok({ state: "" });
     if (path === "/activity/growth/streak") return ok({ streak: { days: 0 } });
     if (path === "/v2/activity/growth/tasks") return ok({ tasks: [] });
@@ -587,9 +589,28 @@ test("a board row reads compensation, blind-box quota and the upstream check-in 
   });
   const who = { ...account, id: "cn:u1", realm: "cn" };
   const row = await collect(who, client, defaults, undefined, async () => {});
+  assert.deepEqual(row.travel, { state: "none" }, "confirmed absence permits a first Buddy");
   assert.deepEqual(row.compensation, { active: true, claimed: false, credit: 500, end: "2026-11-22 23:59:59" });
   assert.deepEqual(row.buddy, { affordable: 2, maxOpen: 5 });
   assert.deepEqual({ active: row.checkinUpstream.active, checked: row.checkinUpstream.checked, credit: row.checkinUpstream.credit, streak: row.checkinUpstream.streak }, { active: true, checked: true, credit: 100, streak: 12 });
+  for (const [pet, path] of [[{}, "/activity/growth/buddy/info"], [{}, "/activity/growth/buddy/travel/status"], [null, "/activity/growth/buddy/travel/status"], [{ name: "fixture" }, "/activity/growth/buddy/travel/status"]]) {
+    buddyInfo = pet;
+    failTravelAt = path;
+    seen.length = 0;
+    const failed = await collect(who, client, defaults, undefined, async () => {});
+    assert.match(failed.errors.travel, /HTTP 502/);
+    assert.equal(failed.travel, undefined, "a failed read cannot become a first-Buddy state");
+    assert.deepEqual(failed.buddy, row.buddy, "quota succeeds independently of the travel read");
+    assert.ok(seen.some(r => new URL(r.url).pathname.endsWith("/buddy/quota")));
+    assert.ok(!seen.some(r => /\/(open|depart|claim|adopt|checkin)$/.test(new URL(r.url).pathname)), "collect never spends energy or claims rewards");
+    assert.ok(!JSON.stringify(failed).includes(account.auth.access), "the failed snapshot keeps credentials private");
+  }
+  failTravelAt = "";
+  buddyInfo = {};
+  const recovered = await collect(who, client, defaults, undefined, async () => {});
+  assert.deepEqual(recovered.travel, { state: "none" });
+  assert.equal(recovered.errors.travel, undefined, "successful refresh removes the previous travel error");
+  assert.deepEqual(recovered.buddy, row.buddy);
 });
 
 test("an enterprise account skips personal compensation and blind-box reads", async t => {

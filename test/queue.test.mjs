@@ -52,10 +52,16 @@ test('global account concurrency applies across jobs; queued cancellation never 
   assert.deepEqual(gate.entered, ['u1']);
 });
 
-test('explicit empty Buddy batches never expand to all enabled accounts', t => {
+test('explicit empty Buddy batches never expand to all enabled accounts', async t => {
   const p = fixture(t);
   const runner = new Runner(p.dir, { gap: 0, fetcher: async () => { throw new Error('unexpected network call'); } });
-  assert.throws(() => runner.submit(['buddy'], []), /没有选择可开盲盒的账号/);
+  try {
+    assert.throws(() => runner.submit(['buddy'], []), /没有选择可开盲盒的账号/);
+  } finally {
+    // A regressed submit may already have started a job; let it finish before
+    // fixture cleanup so its background writes cannot mask the assertion.
+    await until(() => runner.state.jobs.every(done));
+  }
   assert.equal(runner.state.jobs.length, 0);
 });
 
