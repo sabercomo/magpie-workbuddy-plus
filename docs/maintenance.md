@@ -31,7 +31,13 @@
 
 侧栏实测的本机前提：已缓存固定版本的 Magpie 镜像和 Linux ARM64 Bun，设置 WBPLUS_MAINTENANCE_BUN（校验二进制散列）、WBPLUS_MAINTENANCE_PLAYWRIGHT（现有 Playwright Core 路径）、WBPLUS_MAINTENANCE_CHROME（Chrome 可执行文件路径）。门禁不会下载依赖；缺失时阻止合并。容器不挂真实配置、不接外网，验证入口只是临时的本机回环端口。
 
-本项目维护运行在 Mac 本机的隔离环境中，不迁到云端执行。候选测试进程不能接触 GitHub 写凭据；发布者仅操作本仓库的明确版本。若在 GitHub Actions 中迁移，现有 release 触发链需通过仓库专用 GitHub App 等非工作流默认身份验证后再切换，不使用个人 Codex 登录文件。
+### Linux 并行验收（试运行）
+
+`Linux Magpie smoke (advisory)` 在 GitHub 托管的 Linux x86_64 runner 上检出明确的 PR head，在相同 Magpie 镜像索引的 amd64 版本中复用现有侧栏及本机面板 smoke。依赖下载、摘要核对和无外网测试分开；容器不挂宿主目录、不挂 Docker socket、不带真实账号。测试使用虚构账号并在本机回环访问两个入口。Actions 摘要记录实际测试的提交和通过的场景。遇到运行失败、依赖摘要不符或提交变化，应在相同候选上重试或调查，不以旧结果替代。
+
+试运行只提供对照结果，不接入必过的 `test` 或发布门禁，也不启用 GitHub 写入。对照现有 Mac fixture 在同一候选的结果后，再另行评审是否切换；未经评审不得用试运行结果替代原门禁。它不是针对每个改动的功能回归或独立复审。
+
+正式维护和发布仍运行在 Mac 本机的隔离环境中，不随此试运行迁移。候选测试进程不能接触 GitHub 写凭据；发布者仅操作本仓库的明确版本。若在 GitHub Actions 中迁移，现有 release 触发链需通过仓库专用 GitHub App 等非工作流默认身份验证后再切换，不使用个人 Codex 登录文件。
 
 ## 独立身份
 

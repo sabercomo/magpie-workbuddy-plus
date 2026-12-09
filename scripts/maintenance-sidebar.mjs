@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const image = "ghcr.io/yetone/magpie@sha256:d4d808722985d20deb0d08f8aa5c9b226ab260b1886930f6d63663129970ffa6";
 const bunDigest = "04778f1f42399a69d086853e9c7af4acf574b2f21a43d0dc673853d8b84a2923";
+const linuxCiBunDigest = "f05d28a3862f4b84395c7fa32480b835dd47482e80b7e7a49a115227f0c06083";
 
 function forward(port) {
   const socket = connect({ host: "127.0.0.1", port });
@@ -101,12 +102,16 @@ async function visit(chromium, chrome, web, panel, key) {
   }
 }
 
-async function main([source, dir]) {
+async function main([source, dir, mode]) {
+  assert.ok(mode === undefined || mode === "--linux-ci", "unknown fixture mode");
+  const linuxCi = mode === "--linux-ci";
+  if (linuxCi) assert.ok(process.platform === "linux" && process.arch === "x64",
+    "Linux CI fixture requires a Linux x64 host");
   const { WBPLUS_MAINTENANCE_BUN: bun, WBPLUS_MAINTENANCE_PLAYWRIGHT: playwright,
     WBPLUS_MAINTENANCE_CHROME: chrome, WBPLUS_MAINTENANCE_DOCKER_CONTEXT: context } = process.env;
   assert.ok(source && dir && bun && playwright && chrome, "isolated Magpie fixture prerequisites are missing");
   const binary = readFileSync(bun), stagedBun = join(dir, "fixture-bun");
-  assert.equal(createHash("sha256").update(binary).digest("hex"), bunDigest, "unexpected fixture Bun executable");
+  assert.equal(createHash("sha256").update(binary).digest("hex"), linuxCi ? linuxCiBunDigest : bunDigest, "unexpected fixture Bun executable");
   writeFileSync(stagedBun, binary);
   chmodSync(stagedBun, 0o755);
   const { chromium } = createRequire(import.meta.url)(playwright);
@@ -116,7 +121,9 @@ async function main([source, dir]) {
   const docker = (...args) => textCommand("docker", [...dockerArgs, ...args]);
   const exec = (...args) => docker("exec", name, ...args);
   const servers = [], children = new Set();
-  docker("run", "--detach", "--rm", "--pull=never", "--network", "none", "--name", name, "--entrypoint", "/bin/sh",
+  docker("run", "--detach", "--rm", "--pull=never", "--network", "none",
+    ...(linuxCi ? ["--platform", "linux/amd64", "--cap-drop=ALL", "--security-opt=no-new-privileges:true"] : []),
+    "--name", name, "--entrypoint", "/bin/sh",
     "-e", "HOME=/tmp/home", "-e", "XDG_CONFIG_HOME=/tmp/config", "-e", "XDG_CACHE_HOME=/tmp/cache",
     "-e", "XDG_STATE_HOME=/tmp/state", "-e", "XDG_DATA_HOME=/tmp/data", "-e", "MAGPIE_ADDR=127.0.0.1:3425",
     "-e", "MAGPIE_WEB_KEY=" + key, "-e", "WORKBUDDY_PLUS_DIR=/tmp/wbdata", "-e", "WORKBUDDY_PLUS_PORT=4389",
