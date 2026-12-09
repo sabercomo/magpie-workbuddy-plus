@@ -549,13 +549,31 @@ test("the board shows limits learned from a real refusal, never by probing", asy
   assert.deepEqual(row.limits, [{ model: "glm-5.2", resets: now + 86400_000 }]);
 });
 
+test("board travel distinguishes confirmed first Buddy from unknown or failed reads", async () => {
+  const { travel } = await import("../board.mjs");
+  for (const [info, status, expected] of [
+    [{ buddy: null }, { state: "" }, "none"],
+    [{ buddy: {} }, {}, "none"],
+    [{}, {}, "unknown"],
+    [{ buddy: [] }, {}, "unknown"],
+    [{ buddy: { name: "fixture" } }, {}, "unknown"],
+    [{ buddy: {} }, { state: "none" }, "unknown"],
+    [{ buddy: {} }, { state: "traveling" }, "traveling"]
+  ]) {
+    const { client } = clientFor(url => url.pathname.endsWith("/info") ? ok(info) : ok(status));
+    assert.equal((await travel(client)).state, expected);
+  }
+  const { client } = clientFor(url => url.pathname.endsWith("/info") ? ok({ buddy: {} }) : new Response(null, { status: 502 }));
+  await assert.rejects(travel(client), /HTTP 502/);
+});
+
 test("a board row reads compensation, blind-box quota and the upstream check-in snapshot for personal China accounts", async t => {
   const { account, client } = clientFor(url => {
     const path = url.pathname;
     if (path === "/billing/meter/get-user-resource") return ok({ Accounts: [] });
     if (path === "/billing/meter/get-user-request-usage") return ok({ data: [] });
     if (path === "/activity/growth/buddy/info") return ok({ buddy: {} });
-    if (path === "/activity/growth/buddy/travel/status") return ok({ state: "none" });
+    if (path === "/activity/growth/buddy/travel/status") return ok({ state: "" });
     if (path === "/activity/growth/streak") return ok({ streak: { days: 0 } });
     if (path === "/v2/activity/growth/tasks") return ok({ tasks: [] });
     if (path === "/v2/activity/growth/energy") return ok({ balance: 20 });

@@ -1748,8 +1748,10 @@
     buddy.dataset.card = "buddy";
     const buddyTitle = el("div", "wb-task-panel-title");
     buddyTitle.append(taskHandle("Buddy 盲盒"), el("h2", "wb-work-title", "Buddy 盲盒"));
-    const blockedByTravel = a => a.travel?.state === "traveling" ? "猫猫正在旅行，暂不能开盒"
-      : a.travel?.state === "arrived" ? "旅行奖励待领取，暂不能开盒" : "";
+    const blockedByTravel = a => a.errors?.travel ? "旅行状态查询失败，暂不能开盒"
+      : a.travel?.state === "traveling" ? "猫猫正在旅行，暂不能开盒"
+      : a.travel?.state === "arrived" ? "旅行奖励待领取，暂不能开盒"
+      : ["idle", "none"].includes(a.travel?.state) ? "" : "旅行状态无法确认，暂不能开盒";
     const openCount = ({ buddy: b }) => b?.affordable > 0 ? Math.min(b.affordable, b.maxOpen || b.affordable) : 0;
     const available = mine.filter(a => openCount(a) > 0 && !a.errors?.buddy && !blockedByTravel(a));
     const total = available.reduce((sum, a) => sum + openCount(a), 0);

@@ -445,9 +445,21 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   const idle = { ...board.accounts[0], id: "cn:idle", name: "空闲猫猫", buddy: { affordable: 3, maxOpen: 2 }, travel: { state: "idle" } };
   const arrived = { ...idle, id: "cn:arrived", name: "归来猫猫", travel: { state: "arrived" } };
   const first = { ...idle, id: "cn:first", name: "首只猫猫", buddy: { affordable: 1, maxOpen: 1 }, travel: { state: "none" } };
-  board.accounts.push(idle, arrived, first);
+  const unknown = { ...idle, id: "cn:unknown", name: "未知猫猫", travel: { state: "unknown" } };
+  const missing = { ...idle, id: "cn:missing", name: "缺失猫猫", travel: undefined };
+  const failed = { ...idle, id: "cn:failed", name: "查询失败猫猫", errors: { ...idle.errors, travel: "HTTP 502" } };
+  const quotaFailed = { ...idle, id: "cn:quota-failed", name: "配额失败猫猫", errors: { ...idle.errors, buddy: "HTTP 502" } };
+  board.accounts.push(idle, arrived, first, unknown, missing, failed, quotaFailed);
   context.WBBoard.render(nodes.get("board"), board);
   assert.match(text(buddyCard()), /归来猫猫 能量 30 · 旅行奖励待领取，暂不能开盒/);
+  for (const blocked of [unknown, missing, failed, quotaFailed]) {
+    const row = buddyCard().children.find(n => n.className === "wb-task-panel-row" && text(n).includes(blocked.name));
+    if (blocked === quotaFailed) assert.match(text(row), /配额查询失败/);
+    else {
+      assert.match(text(row), /旅行状态(?:无法确认|查询失败)/);
+      assert.equal(findNode(row, n => n.tag === "button" && n.textContent === "开盲盒").disabled, true);
+    }
+  }
   const arrivedRow = buddyCard().children.find(n => n.className === "wb-task-panel-row" && text(n).includes(arrived.name));
   assert.equal(findNode(arrivedRow, n => n.tag === "button" && n.textContent === "开盲盒").disabled, true);
   await button(buddyCard(), "开 2 个").onclick();
@@ -456,7 +468,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
     { action: "buddy", accounts: ["cn:idle"] },
     { action: "buddy", accounts: ["cn:idle", "cn:first"] }
   ], "only eligible or first-time accounts are submitted; the total uses the single-open cap");
-  board.accounts.splice(-3);
+  board.accounts.splice(-7);
   context.WBBoard.render(nodes.get("board"), board);
   calls.length = 0;
   const autoBuddy = findNode(nodes.get("board"), n => n.className === "wb-task-auto")?.children[1];

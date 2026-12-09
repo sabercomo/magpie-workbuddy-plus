@@ -703,6 +703,7 @@ export class Runner {
     if (!Array.isArray(requestedActions) || !requestedActions.length || requestedActions.some(a => !actions.includes(a))) throw new PageRejection("无效的操作");
     if (requestedActions.includes("task") && (typeof task !== "string" || !/^[A-Za-z0-9_.-]{1,80}$/.test(task))) throw new PageRejection("无效的任务");
     const single = requestedActions.includes("task") ? task : undefined;
+    if (requestedActions.includes("buddy") && Array.isArray(ids) && ids.length === 0) throw new PageRejection("没有选择可开盲盒的账号");
     const list = this.list().filter(a => a.enabled);
     const selected = ids?.length ? list.filter(a => ids.includes(a.id)) : list;
     if (!selected.length || (ids?.length && selected.length !== new Set(ids).size)) throw new PageRejection("所选账号不存在或已停用");

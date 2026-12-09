@@ -52,6 +52,30 @@ test('global account concurrency applies across jobs; queued cancellation never 
   assert.deepEqual(gate.entered, ['u1']);
 });
 
+test('explicit empty Buddy batches never expand to all enabled accounts', t => {
+  const p = fixture(t);
+  const runner = new Runner(p.dir, { gap: 0, fetcher: async () => { throw new Error('unexpected network call'); } });
+  assert.throws(() => runner.submit(['buddy'], []), /没有选择可开盲盒的账号/);
+  assert.equal(runner.state.jobs.length, 0);
+});
+
+test('Buddy batches recheck each selected account after queueing', async t => {
+  const p = fixture(t, 1), writes = [], reads = [];
+  const runner = new Runner(p.dir, { gap: 0, fetcher: async (url, { headers }) => {
+    const uid = headers['X-User-Id'], path = new URL(url).pathname;
+    const ok = data => Response.json({ code: 0, data });
+    if (path.endsWith('/travel/status')) { reads.push(uid); return ok({ state: uid === 'u1' ? 'idle' : 'traveling' }); }
+    if (path.endsWith('/buddy/quota')) return ok({ affordable: 3, max_open_count: 2 });
+    if (path.endsWith('/buddy/open')) { writes.push(uid); return ok({ buddy: 'fixture' }); }
+    throw new Error('unexpected endpoint ' + path);
+  } });
+  const job = runner.submit(['buddy'], ['cn:u1', 'cn:u2']);
+  await until(() => done(job));
+  assert.deepEqual(writes, ['u1']);
+  assert.deepEqual(reads, ['u1', 'u1', 'u2']);
+  assert.equal(job.results.find(r => r.account === 'cn:u2').data.skipped, true);
+});
+
 test('two account slots run within one job and increasing the limit wakes the waiting account', async t => {
   const p = fixture(t, 2), gate = blocked(t), runner = new Runner(p.dir, { gap: 0, fetcher: gate.fetcher });
   const job = runner.submit(['tasks']);
