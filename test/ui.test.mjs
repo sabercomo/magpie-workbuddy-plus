@@ -419,7 +419,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   assert.match(taskText, /聊天 5 次[\s\S]*定时会完成[\s\S]*0\/1 · \+100 积分[\s\S]*执行/);
   assert.match(taskText, /关注公众号[\s\S]*需手动[\s\S]*官方客户端/);
   assert.match(taskText, /猫猫旅行快捷处理[\s\S]*一键收派/);
-  assert.match(taskText, /Buddy 盲盒[\s\S]*打开全部 · 2 个[\s\S]*国内测试 能量 30 · 可开 2 个/);
+  assert.match(taskText, /Buddy 盲盒[\s\S]*打开全部[\s\S]*国内测试 能量 30 · 猫猫正在旅行，暂不能开盒/);
   assert.match(taskText, /官方补偿 1[\s\S]*国内测试 官方补偿 \+500 积分 · 剩余 5 天/);
   assert.match(taskText, /运营活动任务[\s\S]*星巴克协作/);
   assert.doesNotMatch(taskText, /有 \d+ 件需要你处理|查看全部任务/);
@@ -439,8 +439,25 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   await button(extras, "领取").onclick();
   assert.ok(calls.some(call => call.path === "/api/run" && JSON.stringify(call.body) === JSON.stringify({ action: "compensation", accounts: ["cn:a"] })));
   calls.length = 0;
-  await button(extras, "开 2 个").onclick();
-  assert.ok(calls.some(call => call.path === "/api/run" && JSON.stringify(call.body) === JSON.stringify({ action: "buddy", accounts: ["cn:a"] })));
+  const buddyCard = () => findNode(nodes.get("board"), n => n.dataset?.card === "buddy");
+  assert.equal(button(buddyCard(), "打开全部").disabled, true, "traveling cats do not count toward bulk opening");
+  assert.equal(findNode(buddyCard(), n => n.tag === "button" && n.textContent === "开盲盒").disabled, true, "a traveling cat cannot be replaced by opening a box");
+  const idle = { ...board.accounts[0], id: "cn:idle", name: "空闲猫猫", buddy: { affordable: 3, maxOpen: 2 }, travel: { state: "idle" } };
+  const arrived = { ...idle, id: "cn:arrived", name: "归来猫猫", travel: { state: "arrived" } };
+  const first = { ...idle, id: "cn:first", name: "首只猫猫", buddy: { affordable: 1, maxOpen: 1 }, travel: { state: "none" } };
+  board.accounts.push(idle, arrived, first);
+  context.WBBoard.render(nodes.get("board"), board);
+  assert.match(text(buddyCard()), /归来猫猫 能量 30 · 旅行奖励待领取，暂不能开盒/);
+  const arrivedRow = buddyCard().children.find(n => n.className === "wb-task-panel-row" && text(n).includes(arrived.name));
+  assert.equal(findNode(arrivedRow, n => n.tag === "button" && n.textContent === "开盲盒").disabled, true);
+  await button(buddyCard(), "开 2 个").onclick();
+  await button(buddyCard(), "打开全部 · 3 个").onclick();
+  assert.deepEqual(calls.filter(c => c.path === "/api/run").map(c => c.body), [
+    { action: "buddy", accounts: ["cn:idle"] },
+    { action: "buddy", accounts: ["cn:idle", "cn:first"] }
+  ], "only eligible or first-time accounts are submitted; the total uses the single-open cap");
+  board.accounts.splice(-3);
+  context.WBBoard.render(nodes.get("board"), board);
   calls.length = 0;
   const autoBuddy = findNode(nodes.get("board"), n => n.className === "wb-task-auto")?.children[1];
   assert.equal(autoBuddy.checked, false);
