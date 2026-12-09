@@ -562,6 +562,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.37 changes**
+
+- Buddy blind boxes: Tasks disables individual and bulk opening when travel status is unknown or the travel or quota check fails. Accounts confirmed to have no Buddy can still open their first box.
+- The backend checks travel status again just before opening a box. An empty account list is rejected instead of being treated as all accounts.
+
 **v0.8.36 changes**
 
 - Fixed Buddy blind boxes appearing available while a cat is traveling or awaiting its travel reward. Tasks shows why a box cannot be opened, and bulk opening only submits eligible accounts. The server still checks travel state before opening.
