@@ -163,7 +163,7 @@ async function visit(chromium, chrome, web, panel, key, upgrade) {
     await frame.locator('input[name=spread]').fill("14");
     const next = upgrade("fixture-b");
     assert.notEqual(next, current);
-    await pollUntil(() => body.evaluate(build => globalThis.WBPLUS?.build === build, next), "new snapshot while editing", 35_000);
+    await pollUntil(() => body.evaluate((_, build) => globalThis.WBPLUS?.build === build, next), "new snapshot while editing", 35_000);
     assert.equal(await marker(), current);
     assert.equal(await frame.locator('input[name=spread]').inputValue(), "14");
     await frame.locator("#save-settings").click();
@@ -173,7 +173,16 @@ async function visit(chromium, chrome, web, panel, key, upgrade) {
     assert.equal((await status()).config.spread, 14);
     await frame.locator("#close-settings").click();
     const checkUpgrade = async (build, mark) => {
-      await pollUntil(async () => { const value = await loaded(); return value.build === build && value.script === mark && value.css === mark; }, "actual JS/CSS " + mark, 35_000);
+      await pollUntil(async () => {
+        try {
+          const value = await loaded();
+          return value.build === build && value.script === mark && value.css === mark;
+        } catch (e) {
+          // The expected navigation may destroy the old evaluation context.
+          if (!/execution context was destroyed|cannot find context/i.test(e.message)) throw e;
+          return false;
+        }
+      }, "actual JS/CSS " + mark, 35_000);
       assert.equal(await body.getAttribute("data-wb-tab"), "tasks");
     };
     await checkUpgrade(next, "fixture-b");
