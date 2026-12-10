@@ -466,6 +466,7 @@ magpie plugin options <插件名> '{"port":4389}'
 | 进度缓存 | `progressCacheHours` 默认 6 小时（0–24）。读取失败时才用缓存展示进度，并注明时间和错误；它不参与任务执行。两种缓存都可以设为 0 关闭。 |
 | 由 Magpie 启动 | 后台从 Magpie 当前的数据目录只读 `plugin-auth.json`，包括 Windows 便携版或迁移后的目录。 |
 | 独立启动 | 独立启动默认读 `~/.config/magpie`，遵循 `XDG_CONFIG_HOME`；用 `WORKBUDDY_PLUS_MAGPIE_DIR` 指定 Magpie 目录，用 `WORKBUDDY_PLUS_DIR` 指定本插件的数据目录。 |
+| macOS 后台锁 | 遇到「数据目录已被另一个后台使用」时，即使端口没有监听也不代表锁可以移除。Plus 只在确认本机当前进程晚于锁文件创建时才回收被复用的 PID；无法确认则保留锁，不删除配置或执行记录。 |
 | Windows 登录 | Windows 的「添加账号」找不到 Magpie 时，可以直接在「供应商」登录，或把 Magpie 安装目录加到 PATH 后重启 Magpie。 |
 | 登录和续期 | 都由 Magpie 负责。Plus 后台始终只读登录状态；可选的「账号同步」仅允许从机的同步模块写入它导入的账号。 |
 | 旧版续期时段 | 升级会移除国内版和国际版旧的续期时段，其他时段照旧。 |
@@ -559,6 +560,11 @@ bun install.mjs
 | 固定版本 | `magpie plugin list` 显示标签或提交后缀（如 `#v0.8.24`）时，可按上方方法切到 npm 正式版。要继续跟随 GitHub 默认分支，用不带 `#` 的 `github:sabercomo/magpie-workbuddy-plus` 安装地址。不需要删除 Plus 的配置或执行记录。 |
 | 0.5.5 起 | 从 0.5.5 起，Magpie 重载更新后的插件时会发现旧版后台服务、请它退出并以新版启动，不用再手动重启（有任务正在执行时会等它跑完，每分钟再试）。 |
 | 0.5.4 或更早 | 从 0.5.4 及更早版本升级时，旧服务还不认识这个请求，需要最后一次结束它（或注销、重启电脑、重启容器）。 |
+
+**v0.8.38 变更**
+
+- 修复 macOS 上旧后台的 PID 被其他进程复用时，Plus 误报数据目录被占用、无法启动的问题。仅在能确认当前进程晚于锁文件创建时才回收旧锁；拿不准时保留锁，不删除配置和执行记录（[#63](https://github.com/sabercomo/magpie-workbuddy-plus/issues/63)）。
+- 补充官方 WorkBuddy 插件续期诊断的版本兼容说明（[#58](https://github.com/sabercomo/magpie-workbuddy-plus/pull/58)）；隔离 Linux Magpie smoke 仍是 CI 试验，不影响插件运行（[#62](https://github.com/sabercomo/magpie-workbuddy-plus/pull/62)）。
 
 **v0.8.37 变更**
 

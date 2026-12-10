@@ -174,7 +174,22 @@ export function windowsProcessStart(pid, run = spawnSync, systemRoot = process.e
   return Number.isSafeInteger(started) && started > 0 ? started : undefined;
 }
 
-export function claimMarker(dir, port, kernel = false, { platform = process.platform, processStart = windowsProcessStart } = {}) {
+export function macosProcessStart(pid, run = spawnSync) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  const result = run("/bin/ps", ["-p", String(pid), "-o", "lstart="], {
+    env: { LC_ALL: "C", TZ: "UTC0" }, timeout: 2500, maxBuffer: 4096, encoding: "utf8",
+  });
+  const value = result.status === 0 && /^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +([0-9]{1,2}) ([0-9]{2}:[0-9]{2}:[0-9]{2}) ([0-9]{4})$/.exec(result.stdout?.trim() ?? "");
+  if (!value) return undefined;
+  const [, weekday, month, day, time, year] = value;
+  const utc = `${weekday}, ${day.padStart(2, "0")} ${month} ${year} ${time} GMT`;
+  const started = new Date(utc);
+  if (+started > 0 && started.toUTCString() === utc) return +started;
+}
+
+export function claimMarker(dir, port, kernel = false, {
+  platform = process.platform, processStart = platform === "darwin" ? macosProcessStart : windowsProcessStart,
+} = {}) {
   const lock = join(dir, ".service-lock"), stage = mkdtempSync(join(dir, ".service-lock-"));
   const marker = randomUUID(), host = hostname();
   const drop = name => {
@@ -202,7 +217,7 @@ export function claimMarker(dir, port, kernel = false, { platform = process.plat
       if (owner?.host !== host || !Number.isInteger(owner.pid) || owner.pid <= 0) return {};
       try { process.kill(owner.pid, 0); }
       catch (e) { if (e.code === "ESRCH") { drop(name); continue; } }
-      if (platform === "win32") {
+      if (platform === "win32" || platform === "darwin") {
         const file = lstatSync(join(lock, name), { throwIfNoEntry: false });
         if (!file) continue;
         // A live owner must predate its unique marker. Allow a little room
