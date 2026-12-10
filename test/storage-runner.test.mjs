@@ -1438,6 +1438,56 @@ test("Windows reclaims a PID reused after the marker was created without touchin
   assert.deepEqual([readFileSync(state, "utf8"), readFileSync(config, "utf8")], originals);
 });
 
+test("macOS reclaims a reused local PID only when its creation is later than the lock", t => {
+  const { dir } = fixture(t);
+  const state = join(dir, "state.json"), config = join(dir, "config.json");
+  const lock = join(dir, ".service-lock"), marker = join(lock, "12345678-1234-4321-8123-123456789abc");
+  writeJSON(state, { jobs: [{ id: "keep" }] });
+  const verifyUntouched = [readFileSync(state, "utf8"), readFileSync(config, "utf8")];
+  const owner = { host: hostname(), pid: process.pid, port: 3439 };
+  mkdirSync(lock);
+  writeJSON(marker, { ...owner, host: hostname() + "-other-host" });
+  assert.deepEqual(claimMarker(dir, 4389, false, { platform: "darwin", processStart: () => assert.fail("foreign hosts must not be queried") }), {});
+  assert.equal(readJSON(marker).host, hostname() + "-other-host");
+  writeJSON(marker, owner);
+  const born = statSync(marker).birthtimeMs;
+  const claim = started => claimMarker(dir, 4389, false, { platform: "darwin", processStart: pid => {
+    assert.equal(pid, owner.pid);
+    return started;
+  } });
+  for (const started of [undefined, born - 5000, born + 1000]) {
+    assert.deepEqual(claim(started), { port: owner.port });
+    assert.deepEqual(readJSON(marker), owner);
+  }
+  const taken = claim(born + 5000);
+  assert.equal(typeof taken.release, "function", "a live PID newer than the lock is not its owner");
+  t.after(taken.release);
+  assert.equal(existsSync(marker), false);
+  assert.equal(readJSON(join(lock, readdirSync(lock)[0])).port, 4389);
+  assert.deepEqual([readFileSync(state, "utf8"), readFileSync(config, "utf8")], verifyUntouched);
+});
+
+test("macOS process creation time parses C-locale UTC output only", async () => {
+  const { macosProcessStart } = await import("../server.mjs");
+  const read = (status, stdout) => (file, args, options) => {
+    assert.equal(file, "/bin/ps");
+    assert.deepEqual(args, ["-p", "123", "-o", "lstart="]);
+    assert.equal(options.env.LC_ALL, "C");
+    assert.equal(options.env.TZ, "UTC0");
+    assert.ok(options.timeout > 0);
+    return { status, stdout };
+  };
+  assert.equal(macosProcessStart(123, read(0, " Thu Dec  3 08:09:10 2026  \n")),
+    Date.UTC(2026, 11, 3, 8, 9, 10));
+  for (const [status, stdout] of [
+    [1, "Thu Dec  3 08:09:10 2026"], [null, null], [0, ""], [0, "warning\nThu Dec  3 08:09:10 2026"],
+    [0, "Mon Nov 31 01:02:03 2026"], [0, "Wed Dec  3 08:09:10 2026"],
+  ]) assert.equal(macosProcessStart(123, read(status, stdout)), undefined);
+  for (const pid of [-1, 0, 1.5, "123"]) {
+    assert.equal(macosProcessStart(pid, () => assert.fail("invalid PID must not be queried")), undefined);
+  }
+});
+
 test("Windows process creation time is used only when the system query succeeds", () => {
   const systemRoot = "C:\\Windows";
   const result = (status, stdout) => (command, args, options) => {

@@ -468,6 +468,7 @@ magpie plugin options <plugin name> '{"port":4389}'
 | Progress cache | `progressCacheHours`: 6 hours by default (0–24). Used only to display a failed read with its time and error; never used to execute tasks. Set either cache to 0 to disable it. |
 | Magpie launch | The service reads `plugin-auth.json` from Magpie's active data directory, including portable and relocated installations. |
 | Standalone launch | Defaults to `~/.config/magpie` and follows `XDG_CONFIG_HOME`. Override it with `WORKBUDDY_PLUS_MAGPIE_DIR`; set this plugin's directory with `WORKBUDDY_PLUS_DIR`. |
+| macOS service lock | If the data directory is reported as in use, an idle port alone does not make the lock safe to remove. Plus reclaims a reused PID only when the current local process started after the lock marker. If it cannot confirm that, it leaves the lock, settings and history intact. |
 | Windows sign-in | If Add account cannot find Magpie, sign in from Providers or put the Magpie installation directory on PATH and restart Magpie. |
 | Sign-in and renewal | Magpie owns both. The Plus service always treats sign-in state as read-only. Only the opt-in sync module on a follower can write entries it imported. |
 | Old renewal slots | Upgrades remove renewal slots for both versions; other slots stay as set. |
@@ -561,6 +562,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), switch to npm as explained above for stable releases. To follow the GitHub default branch, use the install source `github:sabercomo/magpie-workbuddy-plus` without a `#` suffix. Do not delete Plus settings or history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.38 changes**
+
+- Fixed a macOS startup failure that incorrectly reported the data directory as busy after another process reused the old service PID. The old lock is reclaimed only when the current process can be confirmed to have started after the lock marker. If that cannot be confirmed, the lock, settings and history are left intact ([#63](https://github.com/sabercomo/magpie-workbuddy-plus/issues/63)).
+- Clarified which official WorkBuddy plugin versions provide renewal diagnostics ([#58](https://github.com/sabercomo/magpie-workbuddy-plus/pull/58)); the isolated Linux Magpie smoke test remains a CI pilot and does not affect the plugin runtime ([#62](https://github.com/sabercomo/magpie-workbuddy-plus/pull/62)).
 
 **v0.8.37 changes**
 
