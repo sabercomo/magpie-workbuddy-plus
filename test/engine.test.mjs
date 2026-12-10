@@ -983,6 +983,76 @@ test("a failed travel status query prevents Buddy opening", async t => {
   assert.deepEqual(p.seen.map(({ path }) => path), ["/activity/growth/buddy/travel/status"]);
 });
 
+test("Buddy rechecks travel after quota before spending energy", async t => {
+  for (const next of ["traveling", "arrived", "unknown", "", "failed"]) {
+    let quotaRead = false;
+    const p = fixture(t, path => {
+      if (path.endsWith("/travel/status")) {
+        if (!quotaRead) return ok({ state: "idle" });
+        return next === "failed" ? new Response(null, { status: 502 }) : ok({ state: next });
+      }
+      if (path.endsWith("/buddy/info")) return ok({ buddy: { name: "fixture" } });
+      if (path.endsWith("/buddy/quota")) { quotaRead = true; return ok({ affordable: 3, max_open_count: 2 }); }
+      if (path.endsWith("/buddy/open")) return ok({ buddy: "fixture" });
+      throw new Error("unexpected endpoint " + path);
+    });
+    if (next === "failed") await assert.rejects(p.run("buddy"), /HTTP 502/);
+    else assert.deepEqual(await p.run("buddy"), { skipped: true, opened: 0 }, next);
+    assert.equal(p.seen.filter(r => r.path.endsWith("/open")).length, 0, next);
+  }
+});
+
+test("manual first Buddy requires explicit absence on both checks", async t => {
+  for (const pet of [null, {}, undefined, [], { name: "existing" }]) {
+    const p = fixture(t, path => {
+      if (path.endsWith("/travel/status")) return ok({ state: "" });
+      if (path.endsWith("/buddy/info")) return ok({ buddy: pet });
+      if (path.endsWith("/buddy/quota")) return ok({ affordable: 1, max_open_count: 1 });
+      if (path.endsWith("/buddy/open")) return ok({ buddy: "fixture" });
+      throw new Error("unexpected endpoint " + path);
+    });
+    const result = await p.run("buddy");
+    const allowed = pet === null || (pet && !Array.isArray(pet) && Object.keys(pet).length === 0);
+    assert.equal(result.opened, allowed ? 1 : 0);
+    assert.equal(p.seen.filter(r => r.path.endsWith("/buddy/info")).length, allowed ? 2 : 1);
+  }
+});
+
+test("first Buddy confirmation is refreshed after quota before spending energy", async t => {
+  const cases = [
+    { name: "still null", info: { buddy: null }, allowed: true },
+    { name: "still empty", info: { buddy: {} }, allowed: true },
+    { name: "Buddy appeared", info: { buddy: { name: "fixture" } } },
+    { name: "Buddy field missing", info: {} },
+    { name: "malformed Buddy", info: { buddy: [] } },
+    { name: "info read failed", failed: true }
+  ];
+  for (const { name, info, allowed, failed } of cases) {
+    let infoReads = 0;
+    const p = fixture(t, path => {
+      if (path.endsWith("/travel/status")) return ok({ state: "" });
+      if (path.endsWith("/buddy/info")) {
+        if (++infoReads === 1) return ok({ buddy: null });
+        return failed ? new Response(null, { status: 502 }) : ok(info);
+      }
+      if (path.endsWith("/buddy/quota")) return ok({ affordable: 3, max_open_count: 2 });
+      if (path.endsWith("/buddy/open")) return ok({ buddy: "fixture" });
+      throw new Error("unexpected endpoint " + path);
+    });
+    if (failed) await assert.rejects(p.run("buddy"), /HTTP 502/, name);
+    else assert.deepEqual(await p.run("buddy"), allowed ? { opened: 2, name: "fixture" } : { skipped: true, opened: 0 }, name);
+    assert.equal(infoReads, 2, name);
+    assert.deepEqual(p.seen.map(({ path }) => path), [
+      "/activity/growth/buddy/travel/status", "/activity/growth/buddy/info",
+      "/v2/activity/growth/buddy/quota", "/activity/growth/buddy/travel/status",
+      "/activity/growth/buddy/info", ...(allowed ? ["/v2/activity/growth/buddy/open"] : [])
+    ], name);
+    const writes = p.seen.filter(r => r.method === "POST");
+    assert.equal(writes.length, allowed ? 1 : 0, name);
+    if (allowed) assert.equal(writes[0].body.count, 2, name);
+  }
+});
+
 test("buddy skips WorkBuddy AI and enterprise accounts", async t => {
   const intl = fixture(t, path => { throw new Error("unexpected endpoint " + path); }, "intl");
   assert.deepEqual(await intl.run("buddy"), { skipped: true, reason: "intl" });
@@ -1024,7 +1094,7 @@ test('automatic blind boxes refresh travel state before departing', async t => {
   });
   p.context.config.buddyAuto = true;
   await p.run('travel');
-  assert.equal(statuses, 2);
+  assert.equal(statuses, 3);
   assert.ok(p.seen.some(r => r.path.endsWith('/open')));
   assert.ok(!p.seen.some(r => r.path.endsWith('/depart')));
 });

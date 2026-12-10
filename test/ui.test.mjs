@@ -445,18 +445,43 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   const idle = { ...board.accounts[0], id: "cn:idle", name: "空闲猫猫", buddy: { affordable: 3, maxOpen: 2 }, travel: { state: "idle" } };
   const arrived = { ...idle, id: "cn:arrived", name: "归来猫猫", travel: { state: "arrived" } };
   const first = { ...idle, id: "cn:first", name: "首只猫猫", buddy: { affordable: 1, maxOpen: 1 }, travel: { state: "none" } };
-  board.accounts.push(idle, arrived, first);
+  const unknown = { ...idle, id: "cn:unknown", name: "未知猫猫", travel: { state: "unknown" } };
+  const missing = { ...idle, id: "cn:missing", name: "缺失猫猫", travel: undefined };
+  const failed = { ...idle, id: "cn:failed", name: "查询失败猫猫", errors: { ...idle.errors, travel: "HTTP 502" } };
+  const quotaFailed = { ...idle, id: "cn:quota-failed", name: "配额失败猫猫", errors: { ...idle.errors, buddy: "HTTP 502" } };
+  board.accounts.push(idle, arrived, first, unknown, missing, failed, quotaFailed);
   context.WBBoard.render(nodes.get("board"), board);
   assert.match(text(buddyCard()), /归来猫猫 能量 30 · 旅行奖励待领取，暂不能开盒/);
+  for (const blocked of [failed, unknown, missing, quotaFailed]) {
+    const row = buddyCard().children.find(n => n.className === "wb-task-panel-row" && text(n).includes(blocked.name));
+    if (blocked === quotaFailed) {
+      assert.match(text(row), /配额查询失败/);
+      assert.equal(findNode(row, n => n.tag === "button" && /^开 \d+ 个$/.test(n.textContent)), undefined);
+    } else {
+      assert.match(text(row), /旅行状态(?:无法确认|查询失败)/);
+      assert.equal(findNode(row, n => n.tag === "button" && n.textContent === "开盲盒").disabled, true);
+    }
+  }
   const arrivedRow = buddyCard().children.find(n => n.className === "wb-task-panel-row" && text(n).includes(arrived.name));
   assert.equal(findNode(arrivedRow, n => n.tag === "button" && n.textContent === "开盲盒").disabled, true);
   await button(buddyCard(), "开 2 个").onclick();
+  await button(buddyCard(), "开 1 个").onclick();
   await button(buddyCard(), "打开全部 · 3 个").onclick();
   assert.deepEqual(calls.filter(c => c.path === "/api/run").map(c => c.body), [
     { action: "buddy", accounts: ["cn:idle"] },
+    { action: "buddy", accounts: ["cn:first"] },
     { action: "buddy", accounts: ["cn:idle", "cn:first"] }
   ], "only eligible or first-time accounts are submitted; the total uses the single-open cap");
-  board.accounts.splice(-3);
+  delete failed.errors.travel;
+  context.WBBoard.render(nodes.get("board"), board);
+  const recoveredRow = buddyCard().children.find(n => n.className === "wb-task-panel-row" && text(n).includes(failed.name));
+  await button(recoveredRow, "开 2 个").onclick();
+  await button(buddyCard(), "打开全部 · 5 个").onclick();
+  assert.deepEqual(calls.filter(c => c.path === "/api/run").slice(-2).map(c => c.body), [
+    { action: "buddy", accounts: ["cn:failed"] },
+    { action: "buddy", accounts: ["cn:idle", "cn:first", "cn:failed"] }
+  ], "a successful travel refresh restores both single and bulk opening");
+  board.accounts.splice(-7);
   context.WBBoard.render(nodes.get("board"), board);
   calls.length = 0;
   const autoBuddy = findNode(nodes.get("board"), n => n.className === "wb-task-auto")?.children[1];
@@ -689,7 +714,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
 
 test("magpie page wires board tabs, task actions, schedule pill and settings", async () => {
   class Element {
-    constructor(tag) { this.tag = tag; this.children = []; this.value = ""; this.dataset = {}; this.style = {}; this.classList = { toggle(c, force) { this._on = force; } }; }
+    constructor(tag) { this.tag = tag; this.children = []; this.value = ""; this.dataset = {}; this.style = {}; this.classList = { toggle(c, force) { this._on = force; }, add() {}, remove() {} }; }
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this.children = children; }
     setAttribute(k, v) { (this.attributes ||= {})[k] = v; }
@@ -881,6 +906,48 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   assert.equal(requests.at(-1).action, "travel");
   assert.equal(requests.at(-1).accounts.join(","), "cn:a");
   acknowledge();
+
+  // Exercise page/app.js through the options fixture, including request receipts.
+  const savedAccounts = view.accounts;
+  const buddyRows = [
+    ["idle", "idle", {}], ["first", "none", {}], ["unknown", "unknown", {}],
+    ["missing", undefined, {}], ["failed", "idle", { travel: "HTTP 502" }],
+    ["quota", "idle", { buddy: "HTTP 502" }], ["traveling", "traveling", {}], ["arrived", "arrived", {}]
+  ].map(([name, state, errors]) => ({ ...savedAccounts[0], id: `cn:buddy-${name}`, name: `fixture-${name}`,
+    travel: state ? { state } : undefined, errors, buddy: { affordable: name === "first" ? 1 : 3, maxOpen: 2 } }));
+  view.accounts = buddyRows;
+  vm.runInContext("paint()", context);
+  const buddyCard = () => findNode(nodes.get("board"), n => n.dataset?.card === "buddy");
+  const buddyRow = name => findNode(buddyCard(), n => n.className === "wb-task-panel-row" &&
+    findNode(n, child => child.className === "wb-task-row-name" && child.textContent === name));
+  const buddyButton = (root, label) => findNode(root, n => n.tag === "button" && n.textContent === label);
+  for (const row of buddyRows.slice(2)) {
+    const renderedRow = buddyRow(row.name);
+    assert.ok(renderedRow, "ineligible accounts remain visible");
+    assert.equal(findNode(renderedRow, n => n.tag === "button" && /^开 \d+ 个$/.test(n.textContent)), undefined);
+    if (!row.errors.buddy) assert.equal(buddyButton(renderedRow, "开盲盒").disabled, true);
+  }
+  assert.equal(requests.filter(r => r.action === "buddy").length, 0, "rendering blocked accounts submits no work");
+  for (const [name, label] of [["idle", "开 2 个"], ["first", "开 1 个"]]) {
+    await buddyButton(buddyRow(`fixture-${name}`), label).onclick();
+    acknowledge();
+  }
+  await buddyButton(buddyCard(), "打开全部 · 3 个").onclick();
+  acknowledge();
+  assert.deepEqual(requests.filter(r => r.action === "buddy").map(r => Array.from(r.accounts)), [
+    ["cn:buddy-idle"], ["cn:buddy-first"], ["cn:buddy-idle", "cn:buddy-first"]
+  ]);
+  delete buddyRows[4].errors.travel;
+  vm.runInContext("paint()", context);
+  await buddyButton(buddyRow("fixture-failed"), "开 2 个").onclick();
+  acknowledge();
+  await buddyButton(buddyCard(), "打开全部 · 5 个").onclick();
+  acknowledge();
+  assert.deepEqual(requests.filter(r => r.action === "buddy").slice(-2).map(r => Array.from(r.accounts)), [
+    ["cn:buddy-failed"], ["cn:buddy-idle", "cn:buddy-first", "cn:buddy-failed"]
+  ]);
+  view.accounts = savedAccounts;
+  vm.runInContext("paint()", context);
 
   // The App conversation setting is saved by Magpie's page too.
   nodes.get("open-settings").onclick();

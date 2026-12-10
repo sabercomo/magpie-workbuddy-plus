@@ -226,13 +226,19 @@ export async function usageSince(client, timezone, since, now = new Date(), page
 
 export async function travel(client) {
   const info = await client.request("/activity/growth/buddy/info");
-  const buddy = info?.buddy && Object.keys(info.buddy).length ? info.buddy : null;
-  if (!buddy) return { state: "none" };
+  const pet = info?.buddy;
+  const object = pet !== null && typeof pet === "object" && !Array.isArray(pet);
+  const noBuddy = pet === null || (object && Object.keys(pet).length === 0);
+  const buddy = object && Object.keys(pet).length ? pet : null;
   const s = await client.request("/activity/growth/buddy/travel/status");
+  // Match the engine's first-open rule. A missing info field, failed status
+  // read or unrecognized raw state is not a confirmed first Buddy.
+  if (noBuddy && (s?.state == null || s.state === "")) return { state: "none" };
+  const state = ["idle", "traveling", "arrived"].includes(s?.state) ? s.state : "unknown";
   return {
-    state: s.state, name: buddy.name || buddy.nickname || "", location: s.location?.name || "",
-    departAt: (Number(s.depart_at) || 0) * 1000, arriveAt: (Number(s.arrive_at) || 0) * 1000,
-    limitReached: !!s.daily_limit_reached, reward: Number(s.reward_credit) || 0
+    state, name: buddy?.name || buddy?.nickname || "", location: s?.location?.name || "",
+    departAt: (Number(s?.depart_at) || 0) * 1000, arriveAt: (Number(s?.arrive_at) || 0) * 1000,
+    limitReached: !!s?.daily_limit_reached, reward: Number(s?.reward_credit) || 0
   };
 }
 
