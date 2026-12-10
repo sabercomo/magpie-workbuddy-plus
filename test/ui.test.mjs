@@ -771,7 +771,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   const history = { state: {}, replaceState(state) { this.state = state; } };
   const localStorage = { getItem() { throw new DOMException("opaque iframe", "SecurityError"); }, setItem() { throw new DOMException("opaque iframe", "SecurityError"); } };
   const location = {
-    href: "http://magpie.test/plugins/fixture/index.html?existing=kept",
+    href: "http://magpie.test/plugins/fixture/index.html?existing=kept&wb-build=abc123",
     get search() { return new URL(this.href).search; },
     get hash() { return new URL(this.href).hash; },
     replace(href) {
@@ -1383,7 +1383,7 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
   pageNodes.get("settings-form").reportValidity = () => true;
   const navigations = [];
   const pageCtx = vm.createContext({
-    Date: FakeDate, URL, location: { href: "wails://localhost/page/index.html?_o=fixture#wb-tab=schedule", hash: "#wb-tab=schedule", protocol: "wails:", hostname: "localhost",
+    Date: FakeDate, URL, location: { href: "wails://localhost/page/index.html?_o=fixture&wb-build=b1#wb-tab=schedule", hash: "#wb-tab=schedule", protocol: "wails:", hostname: "localhost",
       reload() { navigations.push("same URL"); }, replace(url) { navigations.push(url); } },
     WBPLUS: makeView(), crypto,
     magpie: { options: { get: async () => ({}), set: async () => {} } },
