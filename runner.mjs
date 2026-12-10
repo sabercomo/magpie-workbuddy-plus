@@ -365,15 +365,18 @@ export class Runner {
     const bin = this.magpie();
     if (!bin) throw new Error("找不到 magpie 命令，请在 Magpie 的供应商页登录 WorkBuddy");
     const started = new Date().toISOString();
-    let out = "";
-    const child = this.spawner(bin, ["plugin", "login", realm === "intl" ? "workbuddy-ai" : "workbuddy", "1"], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    const keep = data => {
-      out = (out + data).replace(/\x1b\[[0-9;]*m/g, "").slice(-4000);
-      const url = out.match(/https:\/\/\S+/)?.[0];
+    const output = { stdout: "", stderr: "" };
+    let confirmed = false;
+    const child = this.spawner(bin, ["plugin", "login", realm === "intl" ? "workbuddy-ai" : "workbuddy", "1"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    for (const stream of ["stdout", "stderr"]) child[stream]?.on("data", data => {
+      output[stream] = (output[stream] + data).replace(/\x1b\[[0-9;]*m/g, "").slice(-4000);
+      if (stream === "stdout" && !confirmed && /^Sign in anyway\? \[y\/N\] *$/m.test(output.stdout)) {
+        confirmed = true;
+        child.stdin.end("y\n");
+      }
+      const url = output[stream].match(/https:\/\/\S+/)?.[0];
       if (url && this.signin?.status === "waiting" && !this.signin.url) { this.signin.url = url; this.publish(); }
-    };
-    child.stdout?.on("data", keep);
-    child.stderr?.on("data", keep);
+    });
     const end = (ok, message) => {
       if (this.signin?.started !== started || this.signin.status !== "waiting") return;
       this.signin = { status: ok ? "done" : "failed", realm, started, finished: new Date().toISOString(), ...(message ? { message } : {}) };
@@ -381,7 +384,11 @@ export class Runner {
       this.publish();
     };
     child.on("error", e => end(false, e.message));
-    child.on("exit", code => end(code === 0, code === 0 ? "" : out.trim().split("\n").filter(Boolean).at(-1) || `magpie 退出码 ${code}`));
+    child.stdin?.on("error", e => { if (e.code !== "EPIPE") end(false, e.message); });
+    child.once("close", code => {
+      const text = output.stdout + "\n" + output.stderr;
+      end(code === 0, code === 0 ? "" : text.trim().split("\n").filter(Boolean).at(-1) || `magpie 退出码 ${code}`);
+    });
     this.signin = { status: "waiting", realm, started };
     this.publish();
     return this.signin;

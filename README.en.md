@@ -563,6 +563,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.39 changes**
+
+- Fixed Add Account being canceled before the browser opened. One click opens Magpie’s official sign-in page again for both WorkBuddy China and WorkBuddy AI. The interface and browser sign-in flow are unchanged.
+
 **v0.8.38 changes**
 
 - Fixed a macOS startup failure that incorrectly reported the data directory as busy after another process reused the old service PID. The old lock is reclaimed only when the current process can be confirmed to have started after the lock marker. If that cannot be confirmed, the lock, settings and history are left intact ([#63](https://github.com/sabercomo/magpie-workbuddy-plus/issues/63)).
