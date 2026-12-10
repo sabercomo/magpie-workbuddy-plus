@@ -375,29 +375,31 @@ export async function perform(action, client, context) {
   // Growth energy opens Buddy blind boxes. It spends energy, so it only runs
   // when the board asks for it or the travel auto setting is on.
   const travelBase = "/activity/growth/buddy/travel";
+  const safeToOpen = async status => {
+    const travelState = status?.state;
+    if (travelState === "idle") return true;
+    // First-time opening can create a Buddy. A missing travel state alone
+    // does not establish that there is no trip to protect.
+    if (travelState == null || travelState === "") {
+      const pet = (await client.request("/activity/growth/buddy/info"))?.buddy;
+      if (pet === null || (typeof pet === "object" && !Array.isArray(pet) && Object.keys(pet).length === 0)) return true;
+    }
+    const reason = travelState === "traveling" ? "猫猫正在旅行" : travelState === "arrived" ? "猫猫已归来，旅行奖励待领取" : "旅行状态无法确认";
+    log(`Buddy 盲盒：${reason}，跳过开盒`);
+    return false;
+  };
   const buddy = async (travelStatus) => {
     if (intl) return { skipped: true, reason: "intl" };
     const status = travelStatus === undefined ? await client.request(travelBase + "/status") : travelStatus;
-    const travelState = status?.state;
-    if (travelState !== "idle") {
-      let noBuddy = false;
-      // First-time opening can create a Buddy. A missing travel state alone
-      // does not establish that there is no trip to protect.
-      if (travelState == null || travelState === "") {
-        const pet = (await client.request("/activity/growth/buddy/info"))?.buddy;
-        noBuddy = pet === null || (typeof pet === "object" && !Array.isArray(pet) && Object.keys(pet).length === 0);
-      }
-      if (!noBuddy) {
-        const reason = travelState === "traveling" ? "猫猫正在旅行" : travelState === "arrived" ? "猫猫已归来，旅行奖励待领取" : "旅行状态无法确认";
-        log(`Buddy 盲盒：${reason}，跳过开盒`);
-        return { skipped: true, opened: 0 };
-      }
-    }
+    if (!await safeToOpen(status)) return { skipped: true, opened: 0 };
     const quota = await client.request("/v2/activity/growth/buddy/quota");
     const affordable = Math.max(0, Number(quota?.affordable) || 0);
     const maxOpen = Math.max(1, Number(quota?.max_open_count) || 1);
     if (affordable <= 0) { log("成长能量不足以开启 Buddy 盲盒"); return { opened: 0 }; }
     const count = Math.min(affordable, maxOpen);
+    // Quota is another round trip. Recheck the trip before spending energy.
+    // The upstream open endpoint must still enforce its own atomic guard.
+    if (!await safeToOpen(await client.request(travelBase + "/status"))) return { skipped: true, opened: 0 };
     const got = await client.request("/v2/activity/growth/buddy/open", { body: { count, client_token: randomUUID() } });
     const raw = got?.buddy || got?.name || got?.buddies || "新 Buddy";
     const name = (Array.isArray(raw) ? raw : [raw]).map(value => typeof value === "object" ? value.name || value.nickname || "新 Buddy" : String(value)).join("、");
