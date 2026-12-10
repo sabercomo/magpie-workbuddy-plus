@@ -565,6 +565,12 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.41 changes**
+
+- Fixed long statuses such as “Partial failure” overflowing or wrapping below the time in Schedule & Logs. Time and status stay on the first line, with the task name on the second. In narrower windows, whole cards wrap. Hover over a failure badge to see how many times the slot ran. This applies to the Magpie sidebar and local dashboard; schedules and results are unchanged.
+- When the Magpie sidebar detects updated frontend files, it reloads via a build-specific URL and keeps the current tab. It does not interrupt the page while a task receipt is pending.
+- npm releases first go to a pending tag. The workflow checks the original download URL and tarball integrity, then installs the package with an empty cache using the same Bun version as Magpie. Only then does it move `latest`, so automatic updates do not pick up a package whose tarball still returns 404 ([#69](https://github.com/sabercomo/magpie-workbuddy-plus/pull/69)).
+
 **v0.8.40 changes**
 
 - Respect each account’s on/off switch in Magpie. Turning it off hides it from Plus and stops polling and task dispatch for that account. Turning it back on restores it on the next refresh, with its history intact ([#66](https://github.com/sabercomo/magpie-workbuddy-plus/issues/66)).

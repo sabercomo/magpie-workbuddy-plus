@@ -265,10 +265,11 @@
       for (const s of list) {
         let [label, cls] = slotStates[s.status] || [s.status, ""];
         if (s.paused && ["pending", "upcoming"].includes(s.status)) [label, cls] = ["已暂停", ""];
-        if (["partial", "failed"].includes(s.status) && s.attempts) label = `${label} ${s.attempts}/3`;
         const isNext = s === mine, chip = el("div", isNext ? "wb-slot next" : "wb-slot");
+        const badge = el("span", `wb-pill ${cls}`, isNext ? "下一次" : label);
+        if (["partial", "failed"].includes(s.status) && s.attempts) badge.title = `本时段已执行 ${s.attempts} 次，最多 3 次（含首次）`;
         if (s.runAt && s.runAt !== s.at) chip.title = `设定 ${s.at}，今天 ${s.runAt} 执行`;
-        chip.append(line(el("strong", undefined, s.runAt || s.at), el("span", `wb-pill ${cls}`, isNext ? "下一次" : label)), el("span", "wb-sub", kinds[s.kind] || s.kind));
+        chip.append(line(el("strong", undefined, s.runAt || s.at), badge), el("span", "wb-sub", kinds[s.kind] || s.kind));
         row.append(chip);
       }
       box.append(row);

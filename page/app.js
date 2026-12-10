@@ -667,7 +667,12 @@ function reload(allowUpgrade = true, check, complete) {
     if (globalThis.WBPLUS === before) return script.onerror();
     finish(false);
     const nextBuild = globalThis.WBPLUS?.build;
-    if (build && nextBuild && nextBuild !== build && upgrade && requests.canUpgrade()) return location.reload();
+    if (build && nextBuild && nextBuild !== build && upgrade && requests.canUpgrade()) {
+      const url = new URL(location.href);
+      // A snapshot can update independently of the cached Magpie document.
+      url.searchParams.set("wb-build", nextBuild);
+      return location.replace(url.href);
+    }
     build ||= nextBuild;
     paint();
     renderRequest();
