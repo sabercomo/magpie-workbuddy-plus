@@ -117,7 +117,7 @@ async function tunnel(args, port, servers, children) {
   return "http://127.0.0.1:" + server.address().port;
 }
 
-async function visit(chromium, chrome, web, panel, key) {
+async function visit(chromium, chrome, web, panel, key, upgrade) {
   const browser = await chromium.launch({ executablePath: chrome, args: ["--disable-background-networking"] });
   try {
     const ctx = await browser.newContext();
@@ -150,13 +150,44 @@ async function visit(chromium, chrome, web, panel, key) {
     assert.equal(await frame.locator("body").evaluate(() => globalThis.testFrameBeforeRequest), undefined);
     assert.equal((await status()).jobs.filter(j => j.actions.includes("sweep")).length, 1);
 
+    // Check actual script and computed CSS in the host, not just its snapshot.
+    const body = frame.locator("body");
+    const marker = () => body.evaluate(() => new URL(location.href).searchParams.get("wb-build"));
+    const current = await pollUntil(marker, "initial build URL", 35_000);
+    const loaded = () => body.evaluate(() => ({
+      script: globalThis.wbUpgradeFixture,
+      css: getComputedStyle(document.body).getPropertyValue("--wb-upgrade-fixture").trim(),
+      build: new URL(location.href).searchParams.get("wb-build")
+    }));
+    await frame.locator("#open-settings").click();
+    await frame.locator('input[name=spread]').fill("14");
+    const next = upgrade("fixture-b");
+    assert.notEqual(next, current);
+    await pollUntil(() => body.evaluate(build => globalThis.WBPLUS?.build === build, next), "new snapshot while editing", 35_000);
+    assert.equal(await marker(), current);
+    assert.equal(await frame.locator('input[name=spread]').inputValue(), "14");
+    await frame.locator("#save-settings").click();
+    await frame.getByText("已保存设置。", { exact: true }).waitFor({ timeout: 25_000 });
+    assert.equal(await frame.locator("#settings").isVisible(), true);
+    assert.equal(await marker(), current);
+    assert.equal((await status()).config.spread, 14);
+    await frame.locator("#close-settings").click();
+    const checkUpgrade = async (build, mark) => {
+      await pollUntil(async () => { const value = await loaded(); return value.build === build && value.script === mark && value.css === mark; }, "actual JS/CSS " + mark, 35_000);
+      assert.equal(await body.getAttribute("data-wb-tab"), "tasks");
+    };
+    await checkUpgrade(next, "fixture-b");
+    const last = upgrade("fixture-c");
+    assert.notEqual(last, next);
+    await checkUpgrade(last, "fixture-c");
+
     const standalone = await ctx.newPage();
     await standalone.goto(panel, { waitUntil: "domcontentloaded", timeout: 20_000 });
     await standalone.locator(".wb-top-nav [data-tab=tasks]").click({ timeout: 15_000 });
     await standalone.reload({ waitUntil: "domcontentloaded" });
     await standalone.locator("body[data-wb-tab=tasks]").waitFor({ timeout: 20_000 });
     assert.deepEqual(errors, []);
-    return ["save-in-settings", "task-reload", "standalone-tab"];
+    return ["save-in-settings", "task-reload", "standalone-tab", "settings-during-upgrade", "two-asset-upgrades"];
   } finally {
     await browser.close();
   }
@@ -294,13 +325,28 @@ async function main([source, dir, mode]) {
     if (linuxCi) scenarios.push(...await visitPolling(chromium, chrome, web, panel, key,
       action => exec("/tmp/bun", "/tmp/sidebar-fixture.mjs", "--poll", action),
       () => exec("cat", "/tmp/plus.log")));
-    scenarios.push(...await visit(chromium, chrome, web, panel, key));
+    scenarios.push(...await visit(chromium, chrome, web, panel, key,
+      mark => exec("/tmp/bun", "/tmp/sidebar-fixture.mjs", "--upgrade", mark).trim()));
     console.log(JSON.stringify(scenarios));
   } finally {
     for (const server of servers) server.close();
     for (const child of children) child.kill();
     docker("stop", "-t", "2", name);
   }
+}
+
+// Only invoked inside the isolated Magpie fixture, with synthetic state.
+async function upgradeFixture(mark) {
+  assert.match(mark, /^fixture-[bc]$/);
+  const root = "/tmp/magpie-workbuddy-plus/page";
+  const file = join(root, "data.js");
+  const { writePage, pageBuild } = await import("/tmp/magpie-workbuddy-plus/board.mjs");
+  const view = JSON.parse(readFileSync(file, "utf8").match(/^globalThis\.WBPLUS = (.*);$/m)[1]);
+  const app = join(root, "app.js"), css = join(root, "style.css");
+  replaceFixture(app, readFileSync(app, "utf8") + `\nglobalThis.wbUpgradeFixture = ${JSON.stringify(mark)};\n`);
+  replaceFixture(css, readFileSync(css, "utf8") + `\nbody { --wb-upgrade-fixture: ${mark}; }\n`);
+  writePage(file, view);
+  process.stdout.write(pageBuild(root, "data.js"));
 }
 
 async function seed(polling) {
@@ -328,5 +374,6 @@ if (process.argv[1] === entry) {
   if (process.argv[2] === "--forward") forward(Number(process.argv[3]));
   else if (process.argv[2] === "--seed") await seed(process.argv[3] === "--polling");
   else if (process.argv[2] === "--poll") pollFixture(process.argv[3]);
+  else if (process.argv[2] === "--upgrade") await upgradeFixture(process.argv[3]);
   else await main(process.argv.slice(2));
 } else if (entry === "/tmp/sidebar-fixture.mjs") synthetic();

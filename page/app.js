@@ -3,7 +3,7 @@
 // the plugin's options (see index.mjs).
 const $ = id => document.getElementById(id);
 const names = { "usage-history": "历史用量", "open-github": "打开 GitHub", all: "执行所有任务", "pause-tasks": "暂停任务", "resume-tasks": "恢复任务", activity: "连登活跃", tasks: "成长任务", sweep: "补领奖励", task: "执行单任务", travel: "猫猫旅行", buddy: "开盲盒", compensation: "领取补偿", bonus: "连登福利", night: "夜猫子", inspect: "查询状态", web: "国际版网页会话", refresh: "刷新余额", login: "添加国内版账号", "login-intl": "添加国际版账号", pause: "暂停国内版定时", resume: "开启国内版定时", "intl-on": "开启国际版定时", "intl-off": "暂停国际版定时", retry: "重试失败任务", cancel: "停止执行", config: "保存设置" };
-let pending = null; // Non-task settings and maintenance requests.
+let pending = null, pendingAt; // Non-task settings and maintenance requests.
 let requestStatus, requestCheck, snapshotFailed = false, controlsLocked = false;
 function receiptFor(id) {
   const view = globalThis.WBPLUS;
@@ -76,7 +76,8 @@ function renderRequest() {
 }
 
 let syncPending, syncEdited = false, syncChoicesKey, syncClearing = false;
-let build = globalThis.WBPLUS?.build;
+// The snapshot is not the identity of the document that loaded it.
+const build = location.href ? new URL(location.href).searchParams.get("wb-build") : null;
 const upgradeHint = "后台是旧版本，请重启电脑后重试。独立安装请重新运行新版安装脚本。";
 const saveButton = $("save-settings");
 let blocked = "", saving = false, settingsRestored = false, configSave, lastBoardKey;
@@ -577,6 +578,7 @@ async function ask(action, extra = {}, id = syncRequestId(), at = Date.now()) {
   await sendOptions({ request: { id, action, at, ...extra } });
   if (!requests.isJob(action)) {
     pending = id;
+    pendingAt = at;
     note(action === "open-github" ? "正在打开 GitHub…" : `${names[action]}：已提交，等待 Magpie 重载插件…`);
   }
   setTimeout(reload, 2000);
@@ -644,8 +646,13 @@ saveButton.onclick = async () => {
   finally { setTimeout(() => { saving = false; saveButton.disabled = saveDisabled(); }, 3000); }
 };
 
+function canReloadForUpgrade() {
+  return requests.canUpgrade() && $("settings").hidden && !saving && !waitingConfig() && !syncPending
+    && (!pending || Date.now() >= requests.expiresAt(pendingAt));
+}
+
 function reload(allowUpgrade = true, check, complete) {
-  const upgrade = allowUpgrade && requests.canUpgrade();
+  const upgrade = allowUpgrade && canReloadForUpgrade();
   const before = globalThis.WBPLUS;
   const script = document.createElement("script");
   script.src = `data.js?t=${Date.now()}`;
@@ -667,13 +674,13 @@ function reload(allowUpgrade = true, check, complete) {
     if (globalThis.WBPLUS === before) return script.onerror();
     finish(false);
     const nextBuild = globalThis.WBPLUS?.build;
-    if (build && nextBuild && nextBuild !== build && upgrade && requests.canUpgrade()) {
+    if (nextBuild && nextBuild !== build && upgrade && canReloadForUpgrade()) {
       const url = new URL(location.href);
       // A snapshot can update independently of the cached Magpie document.
       url.searchParams.set("wb-build", nextBuild);
-      return location.replace(url.href);
+      try { return location.replace(url.href); }
+      catch (e) { if (e.name !== "SecurityError") throw e; }
     }
-    build ||= nextBuild;
     paint();
     renderRequest();
   };
