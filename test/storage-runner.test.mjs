@@ -306,6 +306,44 @@ test("Magpie polling does not send either model plan read after disabling its in
   assert.deepEqual([next.models.cn.account, next.models.intl.account], ["u2@example.test", "u3@example.test"]); f.assertAuth();
 });
 
+for (const [phase, uid, path] of [
+  ["before starting", null, null],
+  ["during board collection", "u1", pollingBalance],
+  ["after the final model request starts", "u3", pollingPlan]
+]) {
+  test(`Magpie polling preserves the previous board when switch reads fail ${phase}`, { timeout: 10000 }, async t => {
+    const f = pollingFixture(t), r = f.runner;
+    const previous = await r.refreshBoard(), oldRows = structuredClone(previous.accounts), oldAt = previous.at;
+    r.modelSnapshot.until = 0;
+    f.seen.length = 0;
+    const b = uid ? f.block(uid, path) : null;
+    if (!b) writeFileSync(f.logins, "{");
+    const round = r.refreshBoard(b ? 0 : 3600_000);
+    if (b) {
+      const signal = await b.entered.promise;
+      try { writeFileSync(f.logins, "{"); assert.equal(signal.aborted, false); }
+      finally { b.gate.resolve(); }
+    }
+    const sent = f.seen.length;
+    assert.strictEqual(await round, previous);
+    assert.deepEqual(previous.accounts, oldRows);
+    assert.equal(previous.at, oldAt);
+    assert.equal(r.boardStale, true);
+    assert.equal(r.modelSnapshot, null);
+    assert.equal(f.seen.length, sent, "do not start another request after switch reads fail");
+    if (!b) assert.equal(sent, 0);
+    f.set("u2", false);
+    f.seen.length = 0;
+    const recovered = await r.refreshBoard(3600_000);
+    assert.notStrictEqual(recovered, previous);
+    assert.ok(!pollingIds(recovered).includes("cn:u2"));
+    assert.deepEqual(f.forUid("u2"), []);
+    assert.ok(f.forUid("u1").includes(pollingBalance));
+    assert.equal(r.boardStale, false);
+    f.assertAuth();
+  });
+}
+
 test("Magpie polling stops a 429 retry when the login is disabled during the retry wait", { timeout: 10000 }, async t => {
   const entered = Promise.withResolvers(), gate = Promise.withResolvers(); t.after(() => gate.resolve());
   const f = pollingFixture(t, { clientOptions: { wait: async () => { entered.resolve(); await gate.promise; } } });

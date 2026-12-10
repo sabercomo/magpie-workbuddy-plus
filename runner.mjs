@@ -5,7 +5,7 @@ import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { accounts, calendar, checkins, initialize, intlSchedules, loadState, magpieDir, maskProxy, plan, proxyFor, publicAccount, publicConfig, readJSON, settle, validateConfig, version, workbuddyRenewalIssues, writeJSON } from "./storage.mjs";
+import { accounts, calendar, checkins, initialize, intlSchedules, loadState, MagpieAccountSwitchError, magpieDir, maskProxy, plan, proxyFor, publicAccount, publicConfig, readJSON, settle, validateConfig, version, workbuddyRenewalIssues, writeJSON } from "./storage.mjs";
 import { WorkBuddyClient } from "./client.mjs";
 import { actions, perform } from "./engine.mjs";
 import { checkin, collect, usageSince, usageWindow, writePage } from "./board.mjs";
@@ -433,17 +433,22 @@ export class Runner {
   pollAccount(config, account) {
     return this.list(config).find(a => a.id === account.id && a.key === account.key && !a.magpieOff);
   }
-  pollGuard(config, account) {
+  pollGuard(config, account, round) {
     const guard = { stopped: false, beforeSend: () => {
       if (!guard.stopped) {
-        try { if (this.pollAccount(config, account)) return; } catch {}
+        try {
+          if (round?.switchError) throw round.switchError;
+          if (this.pollAccount(config, account)) return;
+        } catch (e) {
+          if (round && e instanceof MagpieAccountSwitchError) round.switchError = e;
+        }
         guard.stopped = true;
       }
       throw new Error("账号已停用或无法读取 Magpie 账号开关");
     } };
     return guard;
   }
-  async refreshModels(config) {
+  async refreshModels(config, round = {}) {
     const list = this.list(config).filter(a => !a.magpieOff);
     const mine = list.find(a => a.realm === "cn" && !a.enterprise), firm = list.find(a => a.realm === "cn" && a.enterprise), abroad = list.find(a => a.realm === "intl");
     const now = Date.now();
@@ -460,9 +465,10 @@ export class Runner {
     let interrupted = false;
     for (const [kind, account, read] of sources) {
       if (!account) continue;
-      const guard = this.pollGuard(config, account);
+      const guard = this.pollGuard(config, account, round);
       try { guard.beforeSend(); models[kind] = await read(account, guard.beforeSend); }
       catch (e) { if (!guard.stopped) models[kind] = { error: e.message.slice(0, 160) }; }
+      if (round.switchError) throw round.switchError;
       if (guard.stopped) interrupted = true;
     }
     // A final in-flight response may finish after the switch changes. Do not
@@ -476,19 +482,34 @@ export class Runner {
     return models;
   }
   refreshBoard(maxAge = 0, ids) {
-    if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !this.list().some(a => a.id === id && !a.magpieOff)))) throw new Error("账号列表无效");
+    if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== "string"))) throw new Error("账号列表无效");
+    const keepBoard = e => {
+      if (!(e instanceof MagpieAccountSwitchError)) throw e;
+      // An unknown switch is not permission to poll. Keep the last known
+      // snapshot without advancing its age; the next refresh must try again.
+      this.boardStale = true;
+      this.modelSnapshot = null;
+      return this.board;
+    };
+    const config = this.config();
+    let list;
+    try { list = this.list(config); }
+    catch (e) {
+      const previous = keepBoard(e);
+      return this.boarding || Promise.resolve(previous);
+    }
+    const active = list.filter(a => !a.magpieOff);
+    if (ids?.some(id => !active.some(a => a.id === id))) throw new Error("账号列表无效");
     if (this.boarding) return this.boarding;
     // Show Magpie login additions, removals and expiry changes at the next
     // beat rather than waiting for the cached board to expire.
     const fingerprint = (id, key, expires) => JSON.stringify([id, key, expires]);
     const shown = this.board.accounts.map(a => fingerprint(a.id, a.key, a.expires)).sort().join();
-    let current = shown;
-    try { current = this.list().filter(a => !a.magpieOff).map(a => fingerprint(a.id, a.key, a.auth.expires)).sort().join(); } catch {}
+    const current = active.map(a => fingerprint(a.id, a.key, a.auth.expires)).sort().join();
     if (!this.boardStale && current === shown && Date.now() - this.board.at < maxAge) return Promise.resolve(this.board);
     this.boardStale = false;
-    const config = this.config();
+    const round = {};
     this.boarding = (async () => {
-      const list = this.list(config), active = list.filter(a => !a.magpieOff);
       const scopes = new Map(active.map(a => [a.id, usageScope(config, a)]));
       const samples = new Map([...this.usageSamples].filter(([id, sample]) => scopes.get(id) === sample.scope));
       const rows = ids?.length ? this.board.accounts.filter(row => !ids.includes(row.id) && samples.has(row.id)) : [];
@@ -515,7 +536,7 @@ export class Runner {
       await Promise.all(Array.from({ length: limit }, async () => {
         while (cursor < targets.length) {
           const index = cursor++, account = targets[index];
-          const guard = this.pollGuard(config, account);
+          const guard = this.pollGuard(config, account, round);
           try { guard.beforeSend(); } catch { this.boardStale = true; continue; }
           const at = Date.now(), day = calendar(new Date(at), config.timezone).day;
           const saved = samples.get(account.id), history = saved?.day !== day || at - saved.at >= HISTORY_MAX_AGE;
@@ -536,7 +557,9 @@ export class Runner {
       this.flushUsageHistory();
       for (const id of Object.keys(this.state.taskSnapshots || {})) if (!list.some(a => a.id === id)) delete this.state.taskSnapshots[id];
       this.save();
-      const models = await this.refreshModels(config);
+      if (round.switchError) throw round.switchError;
+      const models = await this.refreshModels(config, round);
+      const latest = new Map(this.list(config).filter(a => !a.magpieOff).map(a => [a.id, a]));
       // Commit the summaries with the board. A heartbeat that finished while
       // these reads were in flight already added its deductions to saved.recent.
       for (const { row, key, saved, history, at, day } of collected.filter(Boolean)) {
@@ -556,13 +579,12 @@ export class Runner {
         samples.set(row.id, sample);
         rows.push({ ...row, key });
       }
-      const latest = new Map(this.list(config).filter(a => !a.magpieOff).map(a => [a.id, a]));
       this.usageSamples = new Map([...samples].filter(([id, sample]) => latest.has(id) && sample.scope === usageScope(config, latest.get(id))));
       const visibleRows = rows.filter(row => latest.get(row.id)?.key === row.key);
       if (visibleRows.length !== rows.length) this.boardStale = true;
       this.board = { at: Date.now(), accounts: visibleRows, models };
       return this.board;
-    })().finally(() => { this.boarding = null; this.publish(); });
+    })().catch(keepBoard).finally(() => { this.boarding = null; this.publish(); });
     this.publish();
     return this.boarding;
   }
