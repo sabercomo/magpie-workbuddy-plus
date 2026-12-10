@@ -163,7 +163,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   ] }, accounts: [{ id: "cn:a", name: "国内测试", expires: 0, errors: {}, health: { state: "normal", failures: 0, lastSuccess: new Date(Date.now() - 60_000).toISOString(), cooldownUntil: 0, next: "21:00" }, balance: { balance: 120, size: 300, packages: [{ name: "活动赠送", balance: 120, size: 300, expires: Date.now() + 86400_000 }] },
     streak: { days: 8, makeupCards: 1, active: true, nextTier: { days: 14, remaining: 6, credit: 50, energy: 3 } },
     growth: { energy: 30, earned: 110, spent: 80, draws: 0, buddies: 2, rarity: { SR: 1, R: 1 }, current: ["团子"] },
-    compensation: { active: true, claimed: false, credit: 500, end: new Date(Date.now() + 5 * 86400_000).toISOString() },
+    compensation: { active: true, claimed: false, credit: 500, end: new Date(Date.now() + 108 * 3600_000).toISOString() },
     buddy: { affordable: 2, maxOpen: 5 },
     tasks: { total: 3, claimed: 1, credit: 200, open: [{ code: "chat_5", title: "聊天 5 次", state: "auto", current: 0, target: 1, credit: 100, energy: 0, ends: 0 }, { title: "关注公众号", state: "manual", note: "需要关注官方公众号", current: 0, target: 1, credit: 100, energy: 5, ends: 0 }] },
     campaigns: [{ code: "campaign_starbucks_2026", label: "星巴克协作", tasks: [

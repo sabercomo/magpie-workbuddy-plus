@@ -5,7 +5,7 @@ import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { accounts, calendar, checkins, initialize, intlAccount, intlSchedules, loadState, magpieDir, maskProxy, plan, proxyFor, publicAccount, publicConfig, readJSON, settle, validateConfig, version, workbuddyRenewalIssues, writeJSON } from "./storage.mjs";
+import { accounts, calendar, checkins, initialize, intlSchedules, loadState, magpieDir, maskProxy, plan, proxyFor, publicAccount, publicConfig, readJSON, settle, validateConfig, version, workbuddyRenewalIssues, writeJSON } from "./storage.mjs";
 import { WorkBuddyClient } from "./client.mjs";
 import { actions, perform } from "./engine.mjs";
 import { checkin, collect, usageSince, usageWindow, writePage } from "./board.mjs";
@@ -272,7 +272,7 @@ export class Runner {
     let usageHistory = {}, logins = [];
     try {
       logins = this.list(config);
-      usageHistory = this.usageHistory.public(config, logins);
+      usageHistory = this.usageHistory.public(config, logins.filter(a => !a.magpieOff));
     } catch {}
     const renewals = workbuddyRenewalIssues(config, logins);
     const sync = syncView(config.magpieDir, now), syncPaused = sync?.paused === true;
@@ -283,7 +283,9 @@ export class Runner {
     }
     const onDay = value => value && calendar(new Date(value), config.timezone).day === day;
     const jobs = [], prizeReminders = [], pastPrizeJobs = [];
-    const personal = new Set(this.board.accounts.filter(a => !a.enterprise).map(a => a.id));
+    const magpieOff = new Set(logins.filter(a => a.magpieOff).map(a => a.id));
+    const rows = this.board.accounts.filter(a => !magpieOff.has(a.id));
+    const personal = new Set(rows.filter(a => !a.enterprise).map(a => a.id));
     for (const job of this.state.jobs) {
       if (!visibleJob(job)) continue;
       const isToday = onDay(job.created) || onDay(job.started) || onDay(job.finished);
@@ -303,7 +305,7 @@ export class Runner {
       // What Magpie's page shows in its settings, for installs whose local panel can't be reached (Docker).
       settings: { navOrder: config.navOrder, timezone: config.timezone, spread: this.spread(config), proxy: maskProxy(config.proxy), intlProxy: maskProxy(config.intlProxy || ""), intlWebModel: config.intlWebModel || "auto", intlWeb: config.intlWeb !== false, campaignApp: config.campaignApp === true, skillShare: config.skillShare, buddyAuto: config.buddyAuto === true, concurrency: config.concurrency, tasksCacheTtl: config.tasksCacheTtl, progressCacheHours: config.progressCacheHours },
       usageHistory, usageBackfill: this.usageBackfillState ?? (this.usageHistory.readOnly ? { storage: true } : null),
-      accounts: this.board.accounts.map(({ key, ...a }) => {
+      accounts: rows.map(({ key, ...a }) => {
         const row = this.withLedger(a, key, found, day, config.timezone, now);
         // A successful portal read can still list tasks whose writes were refused as closed.
         const closed = this.campaignClosures.get(a.id);
@@ -319,7 +321,7 @@ export class Runner {
           ...(webPaused?.day === day ? { webPaused: { at: webPaused.at, message: webPaused.message } } : {})
         };
       }), models: this.board.models || null,
-      intl: { enabled: config.intlEnabled && !schedulePaused, web: config.intlWeb !== false, accounts: this.board.accounts.filter(a => a.realm === "intl").length }, request: this.state.pageRequest || null, pageReceipts: this.state.pageReceipts, today, signin: this.signin,
+      intl: { enabled: config.intlEnabled && !schedulePaused, web: config.intlWeb !== false, accounts: rows.filter(a => a.realm === "intl").length }, request: this.state.pageRequest || null, pageReceipts: this.state.pageReceipts, today, signin: this.signin,
       networkPaused: this.networkNotice(config, now),
       jobs, prizeReminders, pastPrizeJobs
     };
@@ -428,7 +430,7 @@ export class Runner {
     return written;
   }
   async refreshModels(config, list) {
-    const mine = list.find(a => a.realm === "cn" && !a.enterprise), firm = list.find(a => a.realm === "cn" && a.enterprise), abroad = intlAccount(config);
+    const mine = list.find(a => a.realm === "cn" && !a.enterprise), firm = list.find(a => a.realm === "cn" && a.enterprise), abroad = list.find(a => a.realm === "intl");
     const now = Date.now();
     const scope = JSON.stringify([firm, mine, abroad].map(a => a && [...boardSource(config, a), a.name, a.auth.expires, a.auth.expires > 0 && a.auth.expires <= now]));
     const saved = this.modelSnapshot;
@@ -449,19 +451,20 @@ export class Runner {
     return models;
   }
   refreshBoard(maxAge = 0, ids) {
-    if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !this.list().some(a => a.id === id)))) throw new Error("账号列表无效");
+    if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !this.list().some(a => a.id === id && !a.magpieOff)))) throw new Error("账号列表无效");
     if (this.boarding) return this.boarding;
     // Show Magpie login additions, removals and expiry changes at the next
     // beat rather than waiting for the cached board to expire.
     const fingerprint = (id, key, expires) => JSON.stringify([id, key, expires]);
     const shown = this.board.accounts.map(a => fingerprint(a.id, a.key, a.expires)).sort().join();
     let current = shown;
-    try { current = this.list().map(a => fingerprint(a.id, a.key, a.auth.expires)).sort().join(); } catch {}
+    try { current = this.list().filter(a => !a.magpieOff).map(a => fingerprint(a.id, a.key, a.auth.expires)).sort().join(); } catch {}
     if (!this.boardStale && current === shown && Date.now() - this.board.at < maxAge) return Promise.resolve(this.board);
     this.boardStale = false;
     const config = this.config();
     this.boarding = (async () => {
-      const list = this.list(config), scopes = new Map(list.map(a => [a.id, usageScope(config, a)]));
+      const list = this.list(config), active = list.filter(a => !a.magpieOff);
+      const scopes = new Map(active.map(a => [a.id, usageScope(config, a)]));
       const samples = new Map([...this.usageSamples].filter(([id, sample]) => scopes.get(id) === sample.scope));
       const rows = ids?.length ? this.board.accounts.filter(row => !ids.includes(row.id) && samples.has(row.id)) : [];
       for (const [id, activities] of this.campaignClosures) {
@@ -480,7 +483,7 @@ export class Runner {
           } else if (!mine[model] || entry.checked >= (mine[model].checked || 0)) mine[model] = entry;
         }
       }
-      const targets = list.filter(a => !ids?.length || ids.includes(a.id));
+      const targets = active.filter(a => !ids?.length || ids.includes(a.id));
       const collected = new Array(targets.length);
       const limit = Math.max(1, Math.min(3, Number(config.concurrency) || 1, targets.length || 1));
       let cursor = 0;
@@ -504,7 +507,7 @@ export class Runner {
       this.flushUsageHistory();
       for (const id of Object.keys(this.state.taskSnapshots || {})) if (!list.some(a => a.id === id)) delete this.state.taskSnapshots[id];
       this.save();
-      const models = await this.refreshModels(config, list);
+      const models = await this.refreshModels(config, active);
       // Commit the summaries with the board. A heartbeat that finished while
       // these reads were in flight already added its deductions to saved.recent.
       for (const { row, key, saved, history, at, day } of collected) {
@@ -539,7 +542,7 @@ export class Runner {
     const config = this.config(), today = calendar(new Date(), billingTimezone).day;
     const days = dayRange(from, to);
     if (to >= today) throw new PageRejection("历史回填只读取已结束的日期");
-    const logins = this.list();
+    const logins = this.list().filter(a => !a.magpieOff);
     if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !logins.some(a => a.id === id)))
       throw new PageRejection("账号列表无效");
     if (this.usageBackfill) throw new PageRejection("正在补读历史用量");
@@ -843,7 +846,9 @@ export class Runner {
       for (const [index, action] of row.actions.entries()) {
         if (controller.signal.aborted) break;
         if (scheduled && syncView(config.magpieDir)?.paused) { row.status = "paused"; appendLog("账号同步已暂停定时，跳过后续操作"); break; }
-        if (this.list().find(a => a.id === account.id)?.paused) { row.status = "paused"; appendLog("任务已暂停，跳过后续操作"); break; }
+        const latest = this.list().find(a => a.id === account.id);
+        if (!latest?.enabled) { row.status = "skipped"; appendLog("账号已停用，跳过后续操作"); break; }
+        if (latest.paused) { row.status = "paused"; appendLog("任务已暂停，跳过后续操作"); break; }
         row.action = action; row.retryAt = 0;
         log(`开始${actionNames[action]}`);
         const result = { account: account.id, action, ok: false };
@@ -896,7 +901,7 @@ export class Runner {
         if (stop) break;
         if (index + 1 < row.actions.length && !controller.signal.aborted) { this.save(); this.publish(); }
       }
-      if (row.status !== "paused") row.status = controller.signal.aborted ? "cancelled" : row.completed < row.total ? "interrupted" : jobOutcome(job.results.filter(r => r.account === account.id)).status;
+      if (!["paused", "skipped"].includes(row.status)) row.status = controller.signal.aborted ? "cancelled" : row.completed < row.total ? "interrupted" : jobOutcome(job.results.filter(r => r.account === account.id)).status;
       row.finished = new Date().toISOString();
       row.retryAt = 0;
     } finally {

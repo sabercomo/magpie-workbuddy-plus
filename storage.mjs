@@ -134,13 +134,43 @@ export function migrateSchedules(config) {
   return next;
 }
 
+// Magpie keeps OAuth credentials in plugin-auth.json, but provider switches in
+// logins.json. The stable link is (agent, home), never the displayed user name.
+function magpieDisabled(config, saved) {
+  let logins;
+  try { logins = readJSON(join(config.magpieDir, "logins.json")) ?? []; }
+  catch (error) {
+    if (error.code === "ENOENT") return new Set();
+    throw new Error("无法读取 Magpie 账号开关");
+  }
+  if (!Array.isArray(logins)) throw new Error("Magpie 账号开关格式无效");
+  const off = new Set(), now = Date.now();
+  for (const provider of ["workbuddy", "workbuddy-ai"]) {
+    const seen = new Set();
+    let first, fallback;
+    for (const login of logins) {
+      const key = login?.home;
+      if (login?.agent !== `plugin:${provider}` || typeof key !== "string" || key.split("#")[0] !== provider || !Object.hasOwn(saved, key) || seen.has(key)) continue;
+      seen.add(key);
+      if (login.hidden) { off.add(key); continue; }
+      fallback ??= key;
+      if (login.first === true) first = key;
+      const hasWoken = typeof login.offUntil === "string" && login.offUntil !== "" && !(Date.parse(login.offUntil) > now);
+      if (login.on !== true && !hasWoken) off.add(key);
+    }
+    // Magpie always keeps its first account in use, even if 'on' is omitted.
+    off.delete(first ?? fallback);
+  }
+  return off;
+}
+
 export function accounts(config) {
   const file = join(config.magpieDir, "plugin-auth.json");
   const saved = existsSync(file) ? readJSON(file) : {};
-  const found = new Map();
+  const disabled = magpieDisabled(config, saved), found = new Map();
   for (const [key, auth] of Object.entries(saved)) {
     const realm = { workbuddy: "cn", "workbuddy-ai": "intl" }[key.split("#")[0]];
-    if (!realm || auth.type !== "oauth") continue;
+    if (!realm || auth?.type !== "oauth") continue;
     if (!auth.access || !auth.uid) continue;
     const id = `${realm}:${auth.uid}`;
     const enterprise = !!auth.enterpriseId;
@@ -156,16 +186,9 @@ export function accounts(config) {
       // personal login. Keep the established personal ID and both rows.
       const id = used.has(a.id) ? `${a.id}:enterprise:${createHash("sha256").update(String(a.auth.enterpriseId)).digest("hex").slice(0, 16)}` : a.id;
       used.add(id);
-      return { ...a, id, enabled: !config.disabledAccounts.includes(id), paused: (config.pausedAccounts || []).includes(id) };
+      const magpieOff = disabled.has(a.key);
+      return { ...a, id, magpieOff, enabled: !magpieOff && !config.disabledAccounts.includes(id), paused: (config.pausedAccounts || []).includes(id) };
     });
-}
-
-// The international login the models view reads its list and plan with.
-export function intlAccount(config) {
-  const file = join(config.magpieDir, "plugin-auth.json");
-  const saved = existsSync(file) ? readJSON(file) : {};
-  const [key, auth] = Object.entries(saved).find(([k, a]) => k.split("#")[0] === "workbuddy-ai" && a?.type === "oauth" && a.access) || [];
-  return key ? { id: `intl:${auth.uid}`, realm: "intl", name: auth.accountId || auth.uid, auth } : null;
 }
 
 // The daily check-in is Magpie's: its switch, and what it recorded per login
