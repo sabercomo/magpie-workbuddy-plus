@@ -565,6 +565,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.42 changes**
+
+- When an account is disabled in Magpie, Plus no longer starts queued polling, rate-limit retries, or later model reads for that account. Requests already sent can finish.
+- If Plus cannot temporarily read Magpie's account switches, it stops starting new reads for that round, keeps the last dashboard and update time, and checks again on the next refresh. Re-enabling the account restores display and reads without changing its history.
+
 **v0.8.41 changes**
 
 - Fixed long statuses such as “Partial failure” overflowing or wrapping below the time in Schedule & Logs. Time and status stay on the first line, with the task name on the second. In narrower windows, whole cards wrap. Hover over a failure badge to see how many times the slot ran. This applies to the Magpie sidebar and local dashboard; schedules and results are unchanged.

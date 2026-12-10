@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
@@ -20,13 +20,73 @@ function forward(port) {
   socket.on("close", () => process.stdin.destroy());
 }
 
+const pollingRoot = "/tmp/wbplus-polling";
+const switchFile = "/tmp/config/magpie/logins.json";
+const authFile = "/tmp/config/magpie/plugin-auth.json";
+const pollingPaths = { balance: "/billing/meter/get-user-resource", plan: "/billing/meter/get-user-resource-summary" };
+function replaceFixture(file, value) {
+  const temp = file + "." + process.pid + ".tmp";
+  writeFileSync(temp, value, { mode: 0o600 });
+  renameSync(temp, file);
+}
+function switches(on) {
+  return JSON.stringify([
+    { agent: "plugin:workbuddy", home: "workbuddy#fixture", first: true },
+    { agent: "plugin:workbuddy", home: "workbuddy#other", on }
+  ]);
+}
+async function pollUntil(read, label, timeout = 30_000) {
+  const deadline = Date.now() + timeout;
+  do {
+    const value = await read();
+    if (value) return value;
+    await delay(125);
+  } while (Date.now() < deadline);
+  throw new Error("Timed out: " + label);
+}
+function pollFixture(action) {
+  const flag = join(pollingRoot, "arm"), entered = join(pollingRoot, "entered"), release = join(pollingRoot, "release");
+  switch (action) {
+    case "balance":
+    case "plan":
+      for (const file of [entered, release]) rmSync(file, { force: true });
+      replaceFixture(flag, pollingPaths[action]);
+      break;
+    case "entered": process.stdout.write(existsSync(entered) ? "yes" : "no"); break;
+    case "release": writeFileSync(release, "yes"); break;
+    case "off": replaceFixture(switchFile, switches(false)); break;
+    case "on": replaceFixture(switchFile, switches(true)); break;
+    case "broken": replaceFixture(switchFile, "{"); break;
+    case "expire-models": {
+      // A different (still valid) expiry forces a fresh model read without sleeping.
+      const saved = JSON.parse(readFileSync(authFile, "utf8"));
+      saved["workbuddy#fixture"].expires += 10_001;
+      replaceFixture(authFile, JSON.stringify(saved));
+      break;
+    }
+    case "reads": process.stdout.write(readFileSync(join(pollingRoot, "reads"), "utf8")); break;
+    default: throw new Error("unknown polling fixture action");
+  }
+}
+
 function synthetic() {
-  const localFetch = globalThis.fetch;
+  const localFetch = globalThis.fetch, polling = existsSync(pollingRoot);
+  const flag = join(pollingRoot, "arm"), entered = join(pollingRoot, "entered"), release = join(pollingRoot, "release");
   globalThis.fetch = async (url, init) => {
     const { hostname, pathname } = new URL(url);
     if (hostname === "127.0.0.1" || hostname === "localhost") return localFetch(url, init);
     if (/\/(report|accept|claim|redeem|open|depart|draw|checkin)$/.test(pathname) && init?.method === "POST") {
       throw new Error("unexpected upstream write in sidebar fixture");
+    }
+    if (polling) {
+      const uid = new Headers(init?.headers).get("x-user-id");
+      assert.ok(uid === "fixture" || uid === "other", "unexpected account in polling fixture");
+      appendFileSync(join(pollingRoot, "reads"), JSON.stringify([uid, pathname]) + "\n");
+      if (uid === "fixture" && existsSync(flag) && readFileSync(flag, "utf8") === pathname) {
+        rmSync(flag);
+        writeFileSync(entered, "yes");
+        await pollUntil(() => existsSync(release), "release of mock request barrier", 20_000);
+      }
     }
     const data = pathname.endsWith("/growth/tasks") ? { tasks: [] } :
       pathname.endsWith("/v3/config") ? { agents: [], models: [] } :
@@ -102,6 +162,81 @@ async function visit(chromium, chrome, web, panel, key) {
   }
 }
 
+async function visitPolling(chromium, chrome, web, panel, key, control, logs) {
+  const browser = await chromium.launch({ executablePath: chrome, args: ["--disable-background-networking"] });
+  try {
+    const ctx = await browser.newContext();
+    await ctx.route("**/*", r => [web, panel].includes(new URL(r.request().url()).origin) ? r.continue() : r.abort());
+    const host = await ctx.newPage(), standalone = await ctx.newPage(), errors = [];
+    for (const page of [host, standalone]) page.on("pageerror", e => errors.push(e.message));
+    const state = async () => {
+      const r = await ctx.request.get(panel + "/api/board");
+      assert.equal(r.status(), 200);
+      return r.json();
+    };
+    const board = (count, after = 0) => pollUntil(async () => {
+      const current = await state();
+      return !current.refreshing && current.accounts.length === count && current.at > after && current;
+    }, "board with " + count + " account(s)");
+    const reads = () => control("reads").split("\n").filter(Boolean).map(line => JSON.parse(line));
+    const visible = async (page, label) => page.getByText(label, { exact: true }).first().isVisible();
+    const checkSurfaces = async other => {
+      for (const [name, page] of [["Magpie sidebar", frame], ["standalone", standalone]]) {
+        await pollUntil(async () => await visible(page, "Fixture") && await visible(page, "Fixture Beta") === other, name + " account visibility");
+      }
+    };
+    await host.goto(web + "/?k=" + key, { waitUntil: "domcontentloaded", timeout: 20_000 });
+    await host.getByText("WorkBuddy Plus", { exact: true }).first().click({ timeout: 15_000 });
+    const frame = host.locator("iframe.plugin-frame").first().contentFrame();
+    await standalone.goto(panel, { waitUntil: "domcontentloaded", timeout: 20_000 });
+    const old = await board(2);
+    await checkSurfaces(true);
+
+    control("balance");
+    let beforeOff;
+    await standalone.locator("#board-refresh").click();
+    try {
+      await pollUntil(() => control("entered") === "yes", "mock request to reach barrier");
+      beforeOff = reads().length;
+      control("off");
+    } finally { control("release"); }
+    await board(1, old.at);
+    assert.deepEqual(reads().slice(beforeOff).filter(([id]) => id === "other"), [],
+      "the disabled queued account must not start any request");
+    await checkSurfaces(false);
+
+    control("expire-models");
+    control("plan");
+    const response = await ctx.request.post(panel + "/api/board", { headers: { "X-WorkBuddy-Plus": "1" }, data: {} });
+    assert.equal(response.status(), 202);
+    let stoppedAt, previous;
+    try {
+      await pollUntil(() => control("entered") === "yes", "mock request to reach barrier");
+      previous = await state();
+      assert.equal(previous.refreshing, true, "read the live snapshot while the mock request is blocked");
+      control("broken");
+      stoppedAt = reads().length;
+    } finally { control("release"); }
+    const stale = await pollUntil(async () => {
+      const current = await state();
+      return !current.refreshing && current;
+    }, "settled refresh after switch read failure");
+    assert.equal(stale.at, previous.at, "preserve the old snapshot timestamp");
+    assert.deepEqual(stale.accounts.map(a => a.id), previous.accounts.map(a => a.id));
+    assert.equal(reads().length, stoppedAt, "no new reads after the switch becomes unreadable");
+    assert.doesNotMatch(logs(), /无法读取 Magpie 账号开关|Magpie 账号开关格式无效/);
+    await checkSurfaces(false);
+
+    control("on");
+    await standalone.locator("#board-refresh").click();
+    await board(2, stale.at);
+    assert.ok(reads().slice(stoppedAt).some(([id]) => id === "other"), "re-enabled account starts reading again");
+    await checkSurfaces(true);
+    assert.deepEqual(errors, []);
+    return ["queued-account-disabled", "unreadable-switch-keeps-old-board", "re-enabled-account-recovers"];
+  } finally { await browser.close(); }
+}
+
 async function main([source, dir, mode]) {
   assert.ok(mode === undefined || mode === "--linux-ci", "unknown fixture mode");
   const linuxCi = mode === "--linux-ci";
@@ -133,7 +268,7 @@ async function main([source, dir, mode]) {
     docker("cp", join(dir, pkg.filename), name + ":/tmp/plugin.tgz");
     docker("cp", stagedBun, name + ":/tmp/bun");
     docker("cp", fileURLToPath(import.meta.url), name + ":/tmp/sidebar-fixture.mjs");
-    exec("/tmp/bun", "/tmp/sidebar-fixture.mjs", "--seed");
+    exec("/tmp/bun", "/tmp/sidebar-fixture.mjs", "--seed", ...(linuxCi ? ["--polling"] : []));
     exec("tar", "-xzf", "/tmp/plugin.tgz", "--strip-components=1", "-C", "/tmp/magpie-workbuddy-plus");
     docker("exec", "-d", name, "sh", "-c", "exec /tmp/bun --preload /tmp/sidebar-fixture.mjs /tmp/magpie-workbuddy-plus/server.mjs > /tmp/plus.log 2>&1");
     exec("/magpie", "plugin", "add", "/tmp/magpie-workbuddy-plus");
@@ -154,7 +289,13 @@ async function main([source, dir, mode]) {
       console.error("Fixture loopback:", failure, exec("tail", "-12", "/tmp/web.log").replaceAll(key, "[fixture key]"));
       throw new Error("isolated Magpie web host did not start");
     }
-    console.log(JSON.stringify(await visit(chromium, chrome, web, panel, key)));
+    const scenarios = [];
+    // Add diagnostics to the advisory Linux job without changing the formal fixture.
+    if (linuxCi) scenarios.push(...await visitPolling(chromium, chrome, web, panel, key,
+      action => exec("/tmp/bun", "/tmp/sidebar-fixture.mjs", "--poll", action),
+      () => exec("cat", "/tmp/plus.log")));
+    scenarios.push(...await visit(chromium, chrome, web, panel, key));
+    console.log(JSON.stringify(scenarios));
   } finally {
     for (const server of servers) server.close();
     for (const child of children) child.kill();
@@ -162,7 +303,7 @@ async function main([source, dir, mode]) {
   }
 }
 
-async function seed() {
+async function seed(polling) {
   const { mkdirSync, symlinkSync, writeFileSync } = await import("node:fs");
   const root = "/tmp/config/magpie";
   for (const p of ["/tmp/home", "/tmp/magpie-workbuddy-plus", "/tmp/wbdata"]) mkdirSync(p, { recursive: true });
@@ -171,15 +312,21 @@ async function seed() {
     mkdirSync(dir, { recursive: true });
     symlinkSync("/tmp/bun", dir + "/magpie-bun");
   }
-  writeFileSync(root + "/plugin-auth.json", JSON.stringify({
-    "workbuddy#fixture": { type: "oauth", uid: "fixture", accountId: "Fixture", access: "fake-fixture-only", expires: Date.now() + 8640000 },
-  }));
-  writeFileSync("/tmp/wbdata/config.json", JSON.stringify({ enabled: false, intlEnabled: false, timezone: "Asia/Shanghai", magpieDir: root }));
+  const first = { type: "oauth", uid: "fixture", accountId: "Fixture", access: "fake-fixture-only", expires: Date.now() + 8640000 };
+  const auth = { "workbuddy#fixture": first };
+  if (polling) {
+    mkdirSync(pollingRoot);
+    auth["workbuddy#other"] = { ...first, uid: "other", accountId: "Fixture Beta", access: "fake-fixture-beta" };
+    replaceFixture(switchFile, switches(true));
+  }
+  writeFileSync(authFile, JSON.stringify(auth));
+  writeFileSync("/tmp/wbdata/config.json", JSON.stringify({ enabled: false, intlEnabled: false, timezone: "Asia/Shanghai", magpieDir: root, ...(polling ? { concurrency: 1 } : {}) }));
 }
 
 const entry = fileURLToPath(import.meta.url);
 if (process.argv[1] === entry) {
   if (process.argv[2] === "--forward") forward(Number(process.argv[3]));
-  else if (process.argv[2] === "--seed") await seed();
+  else if (process.argv[2] === "--seed") await seed(process.argv[3] === "--polling");
+  else if (process.argv[2] === "--poll") pollFixture(process.argv[3]);
   else await main(process.argv.slice(2));
 } else if (entry === "/tmp/sidebar-fixture.mjs") synthetic();

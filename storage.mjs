@@ -134,6 +134,8 @@ export function migrateSchedules(config) {
   return next;
 }
 
+export class MagpieAccountSwitchError extends Error {}
+
 // Magpie keeps OAuth credentials in plugin-auth.json, but provider switches in
 // logins.json. The stable link is (agent, home), never the displayed user name.
 function magpieDisabled(config, saved) {
@@ -141,9 +143,9 @@ function magpieDisabled(config, saved) {
   try { logins = readJSON(join(config.magpieDir, "logins.json")) ?? []; }
   catch (error) {
     if (error.code === "ENOENT") return new Set();
-    throw new Error("无法读取 Magpie 账号开关");
+    throw new MagpieAccountSwitchError("无法读取 Magpie 账号开关");
   }
-  if (!Array.isArray(logins)) throw new Error("Magpie 账号开关格式无效");
+  if (!Array.isArray(logins)) throw new MagpieAccountSwitchError("Magpie 账号开关格式无效");
   const off = new Set(), now = Date.now();
   for (const provider of ["workbuddy", "workbuddy-ai"]) {
     const seen = new Set();

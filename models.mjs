@@ -96,7 +96,7 @@ export async function enterpriseModels(client, now = Date.now()) {
 
 // International: its login is Magpie's to renew, so an expired one is reported,
 // never refreshed here.
-export async function intlModels(account, { fetcher = fetch, proxy = "", now = Date.now() } = {}) {
+export async function intlModels(account, { fetcher = fetch, proxy = "", now = Date.now(), beforeSend } = {}) {
   const a = account.auth;
   if (a.expires && a.expires <= now) throw new Error("国际版登录已过期，请在 Magpie 重新登录 WorkBuddy AI");
   const headers = {
@@ -105,6 +105,7 @@ export async function intlModels(account, { fetcher = fetch, proxy = "", now = D
     "User-Agent": "WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0", Accept: "application/json", "Content-Type": "application/json"
   };
   const call = async (path, body) => {
+    beforeSend?.();
     const response = await fetcher(intl + path, { method: body ? "POST" : "GET", headers, ...(body ? { body } : {}), signal: AbortSignal.timeout(30_000), proxy: proxy || false });
     let payload = {};
     try { payload = JSON.parse(await response.text()); } catch {}

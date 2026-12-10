@@ -176,6 +176,251 @@ test("turning off a Magpie account during one action prevents the rest of the ro
   assert.equal(job.queue[0].status, "skipped");
 });
 
+function pollingFixture(t, { modelFirst = false, clientOptions = {} } = {}) {
+  const p = fixture(t), logins = join(p.magpieDir, "logins.json"), authFile = join(p.magpieDir, "plugin-auth.json");
+  const providers = { u1: "workbuddy", u2: "workbuddy", u3: "workbuddy-ai", u4: "workbuddy-ai" };
+  const order = modelFirst ? ["u2", "u1", "u3", "u4"] : ["u1", "u2", "u3", "u4"];
+  writeJSON(authFile, Object.fromEntries(order.map(uid => [`${providers[uid]}#${uid}`, {
+    ...p.auth, uid, accountId: `${uid}@example.test`, access: `private-${uid}`, ...(providers[uid] === "workbuddy-ai" ? { domain: "www.workbuddy.ai" } : {})
+  }])));
+  const originalAuth = readJSON(authFile), config = p.config();
+  config.concurrency = 1; config.tasksCacheTtl = 0; config.pausedAccounts = ["cn:u1"];
+  writeJSON(join(p.dir, "config.json"), config);
+  const switches = { u2: true, u3: true };
+  let expectedLogins;
+  const set = (uid, on) => {
+    switches[uid] = on;
+    expectedLogins = [
+      { agent: "plugin:workbuddy", home: "workbuddy#u1", first: true },
+      { agent: "plugin:workbuddy", home: "workbuddy#u2", on: switches.u2 },
+      { agent: "plugin:workbuddy-ai", home: "workbuddy-ai#u3", on: switches.u3 },
+      { agent: "plugin:workbuddy-ai", home: "workbuddy-ai#u4", first: true }
+    ];
+    writeJSON(logins, expectedLogins);
+  };
+  set("u2", true);
+  const seen = [], blocks = [];
+  const block = (uid, path) => {
+    const b = { uid, path, entered: Promise.withResolvers(), gate: Promise.withResolvers(), used: false, finished: false };
+    blocks.push(b); t.after(() => b.gate.resolve()); return b;
+  };
+  const response = (url) => {
+    const path = new URL(url).pathname;
+    if (path === "/v3/config") return Response.json({ code: 0, data: { agents: [{ name: "cli", models: ["fixture-model"] }], models: [{ id: "fixture-model", name: "Fixture", credits: "x0.00" }] } });
+    if (path === "/billing/meter/get-user-resource-summary") return Response.json({ code: 0, data: { SubscriptionPackageName: "Free", IsPaidUser: false } });
+    return Response.json({ code: 0, data: { Accounts: [], tasks: [], data: [] } });
+  };
+  const f = { ...p, set, seen, block, originalAuth, authFile, logins, respond: response, request: null };
+  f.runner = new Runner(p.dir, { gap: 0, ...clientOptions, fetcher: async (url, init) => {
+    const uid = new Headers(init.headers).get("x-user-id"), path = new URL(url).pathname;
+    seen.push([uid, path]);
+    const b = blocks.find(b => !b.used && b.uid === uid && b.path === path);
+    if (b) { b.used = true; b.entered.resolve(init.signal); await b.gate.promise; b.finished = true; }
+    return f.request ? f.request(uid, path, init) : response(url);
+  } });
+  f.forUid = uid => seen.filter(([id]) => id === uid).map(([, path]) => path);
+  f.modelReads = uid => f.forUid(uid).filter(path => ["/v3/config", "/billing/meter/get-user-resource-summary"].includes(path));
+  f.assertAuth = () => {
+    assert.deepEqual(readJSON(authFile), originalAuth);
+    assert.deepEqual(readJSON(logins), expectedLogins);
+    assert.doesNotMatch(JSON.stringify(f.runner.board), /private-u[1-4]|private-refresh/);
+  };
+  return f;
+}
+
+const pollingBalance = "/billing/meter/get-user-resource", pollingUsage = "/billing/meter/get-user-request-usage";
+const pollingModel = "/v3/config", pollingPlan = "/billing/meter/get-user-resource-summary";
+const pollingIds = board => board.accounts.map(a => a.id).sort();
+
+test("Magpie polling skips an account disabled while queued, keeps first and paused logins, and resumes", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t), b = f.block("u1", pollingBalance);
+  const round = f.runner.refreshBoard();
+  const signal = await b.entered.promise;
+  try { assert.deepEqual(f.forUid("u2"), []); f.set("u2", false); assert.equal(signal.aborted, false); }
+  finally { b.gate.resolve(); }
+  const board = await round;
+  assert.equal(b.finished, true);
+  assert.deepEqual(f.forUid("u2"), [], "a queued disabled login must never reach the transport");
+  assert.ok(f.forUid("u1").includes(pollingBalance) && f.forUid("u3").includes(pollingBalance) && f.forUid("u4").includes(pollingBalance));
+  assert.deepEqual(pollingIds(board), ["cn:u1", "intl:u3", "intl:u4"]);
+  f.seen.length = 0; f.set("u2", true);
+  assert.ok(pollingIds(await f.runner.refreshBoard(3600_000)).includes("cn:u2"));
+  assert.ok(f.forUid("u2").includes(pollingBalance)); f.assertAuth();
+});
+
+test("Magpie polling lets an in-flight read finish but sends no subsequent reads and retains history", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t), r = f.runner, b = f.block("u2", pollingBalance), a = accounts(f.config()).find(a => a.id === "cn:u2");
+  const date = "2020-01-02";
+  r.usageHistory.observe(f.config(), a, { days: [{ date, credit: 7, count: 1 }] }); r.usageHistory.flush();
+  const history = r.usageHistory.read(f.config(), a)[date]; assert.equal(history.credit, 7);
+  r.state.taskSnapshots ||= {}; r.state.taskSnapshots[a.id] = { at: Date.now(), tasks: { previous: true } };
+  const taskSnapshot = structuredClone(r.state.taskSnapshots[a.id]);
+  const round = r.refreshBoard(0, ["cn:u2"]), signal = await b.entered.promise;
+  try { f.set("u2", false); assert.equal(signal.aborted, false); }
+  finally { b.gate.resolve(); }
+  const board = await round;
+  assert.equal(b.finished, true); assert.equal(signal.aborted, false);
+  assert.deepEqual(f.forUid("u2"), [pollingBalance]);
+  assert.ok(f.modelReads("u1").includes(pollingModel)); assert.ok(!pollingIds(board).includes("cn:u2"));
+  assert.deepEqual(r.usageHistory.read(f.config(), a)[date], history);
+  assert.deepEqual(r.state.taskSnapshots[a.id], taskSnapshot);
+  const restarted = new Runner(f.dir); assert.deepEqual(restarted.usageHistory.read(f.config(), a)[date], history);
+  f.seen.length = 0; f.set("u2", true);
+  assert.ok(pollingIds(await r.refreshBoard(3600_000)).includes("cn:u2"));
+  assert.ok(f.forUid("u2").includes(pollingBalance));
+  assert.deepEqual(r.usageHistory.read(f.config(), a)[date], history); f.assertAuth();
+});
+
+test("Magpie polling selects current model sources after a board collection, not the initial active list", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t, { modelFirst: true }), b = f.block("u4", pollingBalance);
+  const round = f.runner.refreshBoard(); await b.entered.promise;
+  try {
+    assert.ok(f.forUid("u2").includes(pollingBalance) && f.forUid("u3").includes(pollingBalance));
+    assert.deepEqual(f.modelReads("u2"), []); assert.deepEqual(f.modelReads("u3"), []);
+    f.set("u2", false); f.set("u3", false);
+  } finally { b.gate.resolve(); }
+  const board = await round;
+  assert.deepEqual(f.modelReads("u2"), []); assert.deepEqual(f.modelReads("u3"), []);
+  assert.deepEqual(f.modelReads("u1"), [pollingModel, pollingPlan]);
+  assert.deepEqual(f.modelReads("u4"), [pollingModel, pollingPlan]);
+  assert.deepEqual([board.models.cn.account, board.models.intl.account], ["u1@example.test", "u4@example.test"]);
+  assert.deepEqual(pollingIds(board), ["cn:u1", "intl:u4"]); f.assertAuth();
+});
+
+test("Magpie polling does not send either model plan read after disabling its in-flight catalog read", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t, { modelFirst: true }), r = f.runner;
+  const cn = f.block("u2", pollingModel), intl = f.block("u3", pollingModel);
+  const round = r.refreshBoard(0, ["cn:u1"]);
+  const cnSignal = await cn.entered.promise;
+  try { f.set("u2", false); assert.equal(cnSignal.aborted, false); } finally { cn.gate.resolve(); }
+  const intlSignal = await intl.entered.promise;
+  try { f.set("u3", false); assert.equal(intlSignal.aborted, false); } finally { intl.gate.resolve(); }
+  const board = await round;
+  assert.ok(cn.finished && intl.finished); assert.equal(cnSignal.aborted || intlSignal.aborted, false);
+  assert.deepEqual(f.modelReads("u2"), [pollingModel]); assert.deepEqual(f.modelReads("u3"), [pollingModel]);
+  assert.equal(board.models.cn, undefined); assert.equal(board.models.intl, undefined);
+  assert.equal(r.modelSnapshot, null, "do not cache an interrupted catalog as fresh");
+  f.seen.length = 0; f.set("u2", true); f.set("u3", true);
+  const next = await r.refreshBoard(3600_000);
+  assert.deepEqual(f.modelReads("u2"), [pollingModel, pollingPlan]); assert.deepEqual(f.modelReads("u3"), [pollingModel, pollingPlan]);
+  assert.deepEqual([next.models.cn.account, next.models.intl.account], ["u2@example.test", "u3@example.test"]); f.assertAuth();
+});
+
+for (const [phase, uid, path] of [
+  ["before starting", null, null],
+  ["during board collection", "u1", pollingBalance],
+  ["after the final model request starts", "u3", pollingPlan]
+]) {
+  test(`Magpie polling preserves the previous board when switch reads fail ${phase}`, { timeout: 10000 }, async t => {
+    const f = pollingFixture(t), r = f.runner;
+    const previous = await r.refreshBoard(), oldRows = structuredClone(previous.accounts), oldAt = previous.at;
+    r.modelSnapshot.until = 0;
+    f.seen.length = 0;
+    const b = uid ? f.block(uid, path) : null;
+    if (!b) writeFileSync(f.logins, "{");
+    const round = r.refreshBoard(b ? 0 : 3600_000);
+    if (b) {
+      const signal = await b.entered.promise;
+      try { writeFileSync(f.logins, "{"); assert.equal(signal.aborted, false); }
+      finally { b.gate.resolve(); }
+    }
+    const sent = f.seen.length;
+    assert.strictEqual(await round, previous);
+    assert.deepEqual(previous.accounts, oldRows);
+    assert.equal(previous.at, oldAt);
+    assert.equal(r.boardStale, true);
+    assert.equal(r.modelSnapshot, null);
+    assert.equal(f.seen.length, sent, "do not start another request after switch reads fail");
+    if (!b) assert.equal(sent, 0);
+    f.set("u2", false);
+    f.seen.length = 0;
+    const recovered = await r.refreshBoard(3600_000);
+    assert.notStrictEqual(recovered, previous);
+    assert.ok(!pollingIds(recovered).includes("cn:u2"));
+    assert.deepEqual(f.forUid("u2"), []);
+    assert.ok(f.forUid("u1").includes(pollingBalance));
+    assert.equal(r.boardStale, false);
+    f.assertAuth();
+  });
+}
+
+test("Magpie polling stops a 429 retry when the login is disabled during the retry wait", { timeout: 10000 }, async t => {
+  const entered = Promise.withResolvers(), gate = Promise.withResolvers(); t.after(() => gate.resolve());
+  const f = pollingFixture(t, { clientOptions: { wait: async () => { entered.resolve(); await gate.promise; } } });
+  let first = true;
+  f.request = (uid, path) => {
+    if (uid === "u2" && path === pollingBalance && first) { first = false; return Response.json({ code: 429 }, { status: 429 }); }
+    return f.respond("https://fixture.test" + path);
+  };
+  const round = f.runner.refreshBoard(0, ["cn:u2"]); await entered.promise;
+  try { f.set("u2", false); } finally { gate.resolve(); }
+  await round;
+  assert.deepEqual(f.forUid("u2"), [pollingBalance]); assert.ok(f.modelReads("u1").includes(pollingModel)); f.assertAuth();
+});
+
+test("Magpie polling does not restart a stopped collection inside the old batch when re-enabled", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t), b = f.block("u2", pollingBalance), later = f.block("u3", pollingBalance);
+  const round = f.runner.refreshBoard(); await b.entered.promise;
+  try { f.set("u2", false); } finally { b.gate.resolve(); }
+  await later.entered.promise;
+  try { f.set("u2", true); } finally { later.gate.resolve(); }
+  const board = await round;
+  assert.deepEqual(f.forUid("u2"), [pollingBalance]); assert.ok(!pollingIds(board).includes("cn:u2"));
+  f.seen.length = 0;
+  assert.ok(pollingIds(await f.runner.refreshBoard(3600_000)).includes("cn:u2"));
+  assert.ok(f.forUid("u2").includes(pollingBalance)); f.assertAuth();
+});
+
+test("Magpie polling checks the switch between heartbeat pages without treating a stop as upstream refusal", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t), r = f.runner; await r.refreshBoard(); f.seen.length = 0;
+  const b = f.block("u2", pollingUsage), day = calendar(new Date(), "Asia/Shanghai").day;
+  const sample = r.usageSamples.get("cn:u2"); sample.lastAt = `${day} 00:00:00`; sample.synced = Date.now();
+  let page = true;
+  f.request = (uid, path) => {
+    if (uid === "u2" && path === pollingUsage && page) {
+      page = false; return Response.json({ code: 0, data: { data: Array.from({ length: 200 }, (_, i) => ({ requestId: `fixture-${i}`, requestTime: `${day} 00:01:00`, credit: 1, model: "fixture" })) } });
+    }
+    return f.respond("https://fixture.test" + path);
+  };
+  const beat = r.heartbeat(); await b.entered.promise;
+  try { f.set("u2", false); } finally { b.gate.resolve(); }
+  await beat;
+  assert.deepEqual(f.forUid("u2"), [pollingUsage]); assert.ok(f.forUid("u3").includes(pollingUsage));
+  assert.equal(r.state.usageSkip["workbuddy#u2"], undefined);
+  f.seen.length = 0; f.set("u2", true); await r.heartbeat();
+  assert.ok(f.forUid("u2").includes(pollingUsage)); f.assertAuth();
+});
+
+test("Magpie polling skips a disabled account waiting for a manual usage backfill", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t), r = f.runner, b = f.block("u1", pollingUsage);
+  r.requestUsageHistory({ from: "2020-01-02", to: "2020-01-02", accounts: ["cn:u1", "cn:u2"] });
+  const backfill = r.usageBackfill; await b.entered.promise;
+  try { f.set("u2", false); } finally { b.gate.resolve(); }
+  await backfill;
+  assert.ok(f.forUid("u1").includes(pollingUsage)); assert.deepEqual(f.forUid("u2"), []);
+  assert.equal(r.usageBackfillState.failed, true); f.assertAuth();
+});
+
+test("Magpie polling skips an international login queued behind two occupied workers", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t), config = f.config();
+  config.concurrency = 2; writeJSON(join(f.dir, "config.json"), config);
+  const a = f.block("u1", pollingBalance), b = f.block("u2", pollingBalance);
+  const round = f.runner.refreshBoard();
+  await Promise.all([a.entered.promise, b.entered.promise]);
+  try {
+    assert.deepEqual(f.forUid("u3"), []); assert.deepEqual(f.forUid("u4"), []);
+    f.set("u3", false);
+  } finally { a.gate.resolve(); b.gate.resolve(); }
+  const board = await round;
+  assert.ok(a.finished && b.finished);
+  assert.deepEqual(f.forUid("u3"), []);
+  assert.ok(f.forUid("u4").includes(pollingBalance));
+  assert.deepEqual(pollingIds(board), ["cn:u1", "cn:u2", "intl:u4"]);
+  f.seen.length = 0; f.set("u3", true);
+  assert.ok(pollingIds(await f.runner.refreshBoard(3600_000)).includes("intl:u3"));
+  assert.ok(f.forUid("u3").includes(pollingBalance)); f.assertAuth();
+});
+
 test("personal logins come first and enterprise logins last, whatever the login file order", t => {
   const p = fixture(t), file = join(p.magpieDir, "plugin-auth.json");
   writeJSON(file, {
