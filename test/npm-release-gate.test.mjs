@@ -14,7 +14,12 @@ const skipWait = async () => {};
 
 test("publication holds the npm stable tag until the separate public install gate passes", () => {
   const workflow = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
-  assert.match(workflow, /npm publish .* --tag pending/);
+  const gate = readFileSync(new URL("../scripts/npm-release-gate.mjs", import.meta.url), "utf8");
+  assert.match(workflow, /npm-release-gate\.mjs" publish "\$RELEASE_TAG" "\$integrity" "\.\/\$tarball"/);
+  assert.match(gate, /"publish", bun, "--access", "public", "--tag", "pending", "--ignore-scripts"/);
+  assert.doesNotMatch(gate, /"publish"[^\n]*"--tag", "latest"/);
+  assert.match(workflow, /\n  verify-install:\n    needs: publish\n/);
+  assert.match(workflow, /\nconcurrency:\n  group: publish-npm\n  cancel-in-progress: false\n/);
   assert.doesNotMatch(workflow, /npm publish .* --tag latest/);
   assert.match(workflow, /\n  promote:\n    needs: verify-install\n/);
 });

@@ -57,6 +57,8 @@ jobs:
       - name: Publish to pending without changing latest
         id: archive
         shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
           source_dir=$(mktemp -d "$RUNNER_TEMP/wbplus.XXXXXX")
@@ -66,7 +68,7 @@ jobs:
           packed=$(npm pack --ignore-scripts --json)
           tarball=$(jq -er '.[0].filename' <<< "$packed")
           integrity=$(jq -er '.[0].integrity' <<< "$packed")
-          npm publish "./$tarball" --access public --tag pending --ignore-scripts
+          node "$GITHUB_WORKSPACE/scripts/npm-release-gate.mjs" publish "$RELEASE_TAG" "$integrity" "./$tarball"
           printf 'integrity=%s\n' "$integrity" >> "$GITHUB_OUTPUT"
 
   verify-install:

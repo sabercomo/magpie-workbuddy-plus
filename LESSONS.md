@@ -34,6 +34,8 @@ Magpie 已经续期但 Plus 还报过期时，先比较状态接口和看板读�
 
 [v0.8.40](https://github.com/sabercomo/magpie-workbuddy-plus/releases/tag/v0.8.40) 的 npm 版本信息已公开，但 Magpie 用的原始 tarball URL 一度仍返回被缓存的 HTTP 404；加查询参数绕过缓存虽然能下载，却不能证明普通升级成功。发布工作流先保留在 `pending`，校验公开原始 URL 的内容并让干净的 Bun 通过包名和版本正常安装后再切 `latest`。
 
+2026-12-11 对 [#69](https://github.com/sabercomo/magpie-workbuddy-plus/pull/69) 的离线复审复现了两条异常路径：安装验收遇到 HTTP 503 直接退出；模拟上传成功后在写入 job 输出前杀死进程，重跑再次调用 publish 并因版本已存在失败。发布前按精确版本核对归档完整性；同版本匹配只恢复输出，冲突立即停止，CLI 结果不明时只查状态、不重复写入。临时 HTTP 或传输错误按有限预算重试，完整性冲突不重试；恢复后仍必须通过独立的原始 tarball 和正常安装验收。见 [离线回归用例](test/npm-release-recovery.test.mjs)。上述故障为模拟 registry 注入，不是线上故障报告。
+
 ## 侧栏修复要从真实 Magpie 宿主触发并等到重载
 
 在隔离 Magpie 中触发侧栏任务，等沙箱页面真实重载，再检查仍在原来的标签页、任务没有重复执行；设置保存后还要检查回执在另一次任务和重载后仍正确。只有 DOM 或 mock 的断言，不足以证实宿主的 options 写入与重载流程正常。
