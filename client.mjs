@@ -65,10 +65,11 @@ export function backoff(response, attempt) {
 }
 
 export class WorkBuddyClient {
-  constructor(account, config, { fetcher = fetch, gap = 1000, signal, wait = delay, limits = null, taskCache, onRetry } = {}) {
+  constructor(account, config, { fetcher = fetch, gap = 1000, signal, wait = delay, limits = null, taskCache, onRetry, beforeSend } = {}) {
     this.account = account;
     this.taskCache = taskCache;
     this.onRetry = onRetry;
+    this.beforeSend = beforeSend;
     this.wait = wait;
     this.config = config;
     this.proxy = proxyFor(config, account.realm);
@@ -106,6 +107,8 @@ export class WorkBuddyClient {
     if (this.proxy && !globalThis.Bun && this.fetcher === globalThis.fetch) throw new Error("HTTP 代理需要使用 Bun 启动 WorkBuddy Plus");
     const wait = this.gap - (Date.now() - this.lastRequest);
     if (wait > 0) await delay(wait, undefined, { signal: this.signal });
+    // Recheck after pacing, immediately before the actual transport call.
+    this.beforeSend?.();
     this.lastRequest = Date.now();
     const signal = this.signal ? AbortSignal.any([this.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
     try {

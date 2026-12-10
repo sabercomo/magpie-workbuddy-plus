@@ -429,25 +429,50 @@ export class Runner {
     if (removed.length) { this.state.pageTargets = targets.filter(f => !removed.includes(f)); this.save(); }
     return written;
   }
-  async refreshModels(config, list) {
+  // Polling follows Magpie's effective slot switch, not Plus' task pause.
+  pollAccount(config, account) {
+    return this.list(config).find(a => a.id === account.id && a.key === account.key && !a.magpieOff);
+  }
+  pollGuard(config, account) {
+    const guard = { stopped: false, beforeSend: () => {
+      if (!guard.stopped) {
+        try { if (this.pollAccount(config, account)) return; } catch {}
+        guard.stopped = true;
+      }
+      throw new Error("账号已停用或无法读取 Magpie 账号开关");
+    } };
+    return guard;
+  }
+  async refreshModels(config) {
+    const list = this.list(config).filter(a => !a.magpieOff);
     const mine = list.find(a => a.realm === "cn" && !a.enterprise), firm = list.find(a => a.realm === "cn" && a.enterprise), abroad = list.find(a => a.realm === "intl");
     const now = Date.now();
     const scope = JSON.stringify([firm, mine, abroad].map(a => a && [...boardSource(config, a), a.name, a.auth.expires, a.auth.expires > 0 && a.auth.expires <= now]));
     const saved = this.modelSnapshot;
     if (saved?.scope === scope && now < saved.until) return saved.models;
     const models = { at: now };
-    const client = account => new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions });
-    for (const [kind, account, read] of [
-      ["ent", firm, a => enterpriseModels(client(a))],
-      ["cn", mine, a => chinaModels(client(a))],
-      ["intl", abroad, a => intlModels(a, { proxy: proxyFor(config, "intl"), ...(this.clientOptions.fetcher ? { fetcher: this.clientOptions.fetcher } : {}) })]
-    ]) {
+    const client = (account, beforeSend) => new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions, beforeSend });
+    const sources = [
+      ["ent", firm, (a, check) => enterpriseModels(client(a, check))],
+      ["cn", mine, (a, check) => chinaModels(client(a, check))],
+      ["intl", abroad, (a, beforeSend) => intlModels(a, { proxy: proxyFor(config, "intl"), ...(this.clientOptions.fetcher ? { fetcher: this.clientOptions.fetcher } : {}), beforeSend })]
+    ];
+    let interrupted = false;
+    for (const [kind, account, read] of sources) {
       if (!account) continue;
-      try { models[kind] = await read(account); }
-      catch (e) { models[kind] = { error: e.message.slice(0, 160) }; }
+      const guard = this.pollGuard(config, account);
+      try { guard.beforeSend(); models[kind] = await read(account, guard.beforeSend); }
+      catch (e) { if (!guard.stopped) models[kind] = { error: e.message.slice(0, 160) }; }
+      if (guard.stopped) interrupted = true;
+    }
+    // A final in-flight response may finish after the switch changes. Do not
+    // publish its catalog or cache an interrupted read for a later re-enable.
+    for (const [kind, account] of sources) {
+      if (account && !this.pollAccount(config, account)) { delete models[kind]; interrupted = true; }
     }
     const offers = Object.values(models).flatMap(r => r.models || []).map(m => m.promo?.until).filter(t => t > now);
-    this.modelSnapshot = { scope, models, until: Math.min(now + MODELS_MAX_AGE, ...offers) };
+    this.modelSnapshot = interrupted ? null : { scope, models, until: Math.min(now + MODELS_MAX_AGE, ...offers) };
+    if (interrupted) this.boardStale = true;
     return models;
   }
   refreshBoard(maxAge = 0, ids) {
@@ -490,9 +515,14 @@ export class Runner {
       await Promise.all(Array.from({ length: limit }, async () => {
         while (cursor < targets.length) {
           const index = cursor++, account = targets[index];
+          const guard = this.pollGuard(config, account);
+          try { guard.beforeSend(); } catch { this.boardStale = true; continue; }
           const at = Date.now(), day = calendar(new Date(at), config.timezone).day;
           const saved = samples.get(account.id), history = saved?.day !== day || at - saved.at >= HISTORY_MAX_AGE;
-          const row = await collect(account, new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions, taskCache: this.taskCache }), config, memory[account.id] ||= {}, undefined, { history, usageIds: true });
+          const row = await collect(account, new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions, taskCache: this.taskCache, beforeSend: guard.beforeSend }), config, memory[account.id] ||= {}, undefined, { history, usageIds: true });
+          // Preserve completed reads in the archive but do not cache a partial board row.
+          this.usageHistory.observe(config, account, { days: row.usage?.archiveDays, grants: row.balance?.grants, stamp: at });
+          if (guard.stopped) { this.boardStale = true; continue; }
           // The long cache is display-only, used on a failed read. Execution never
           // trusts it for accepting or claiming tasks.
           const snapshots = this.state.taskSnapshots ||= {};
@@ -500,17 +530,16 @@ export class Runner {
           else if (row.errors.tasks && snapshots[account.id] && Date.now() - snapshots[account.id].at < config.progressCacheHours * 3600_000) {
             row.tasks = { ...snapshots[account.id].tasks, cachedAt: snapshots[account.id].at };
           }
-          this.usageHistory.observe(config, account, { days: row.usage?.archiveDays, grants: row.balance?.grants, stamp: at });
           collected[index] = { row, key: account.key, saved, history, at, day };
         }
       }));
       this.flushUsageHistory();
       for (const id of Object.keys(this.state.taskSnapshots || {})) if (!list.some(a => a.id === id)) delete this.state.taskSnapshots[id];
       this.save();
-      const models = await this.refreshModels(config, active);
+      const models = await this.refreshModels(config);
       // Commit the summaries with the board. A heartbeat that finished while
       // these reads were in flight already added its deductions to saved.recent.
-      for (const { row, key, saved, history, at, day } of collected) {
+      for (const { row, key, saved, history, at, day } of collected.filter(Boolean)) {
         const sample = saved || { scope: scopes.get(row.id), recent: [] };
         if (history) {
           sample.at = at;
@@ -527,8 +556,11 @@ export class Runner {
         samples.set(row.id, sample);
         rows.push({ ...row, key });
       }
-      this.usageSamples = samples;
-      this.board = { at: Date.now(), accounts: rows, models };
+      const latest = new Map(this.list(config).filter(a => !a.magpieOff).map(a => [a.id, a]));
+      this.usageSamples = new Map([...samples].filter(([id, sample]) => latest.has(id) && sample.scope === usageScope(config, latest.get(id))));
+      const visibleRows = rows.filter(row => latest.get(row.id)?.key === row.key);
+      if (visibleRows.length !== rows.length) this.boardStale = true;
+      this.board = { at: Date.now(), accounts: visibleRows, models };
       return this.board;
     })().finally(() => { this.boarding = null; this.publish(); });
     this.publish();
@@ -558,7 +590,8 @@ export class Runner {
       let failed = false;
       for (const login of wanted) {
         if (signal.aborted) { failed = true; break; }
-        const client = new WorkBuddyClient(login, config, { ...this.clientOptions, gap: 300, signal });
+        const guard = this.pollGuard(config, login);
+        const client = new WorkBuddyClient(login, config, { ...this.clientOptions, gap: 300, signal, beforeSend: guard.beforeSend });
         try {
           for (const dates of missingWindows(this.usageHistory.read(config, login), days)) {
             const data = await usageWindow(client, dates, { enterprise: login.enterprise, historical: true });
@@ -592,11 +625,13 @@ export class Runner {
       if (login.enabled === false || sample?.scope !== usageScope(config, login) || Date.now() < (skipped[k] || 0)) return;
       // A cursor older than an hour, or none at all, starts a fresh window.
       const since = sample.lastAt && Date.now() - sample.synced < 3600_000 ? sample.lastAt : "";
+      const guard = this.pollGuard(config, login);
       try {
-        const { rows } = await usageSince(new WorkBuddyClient(login, config, { gap: 300, ...this.clientOptions }), billingTimezone, since);
+        const { rows } = await usageSince(new WorkBuddyClient(login, config, { gap: 300, ...this.clientOptions, beforeSend: guard.beforeSend }), billingTimezone, since);
         delete skipped[k];
         return { id: login.id, sample, rows, at: Date.now() };
       } catch (e) {
+        if (guard.stopped) return;
         // 429 (or any refusal) parks the account; one stuck login shouldn't
         // keep hammering upstream or drag the rest of the beat down.
         if (/\b429\b|too many|频繁|限流/i.test(String(e?.message || e))) skipped[k] = Date.now() + 5 * 60_000;
