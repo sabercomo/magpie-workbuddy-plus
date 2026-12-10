@@ -32,6 +32,8 @@ Magpie 已经续期但 Plus 还报过期时，先比较状态接口和看板读�
 
 [v0.8.30 正式发布](https://github.com/sabercomo/magpie-workbuddy-plus/releases/tag/v0.8.30) 触发了 [Publish to npm](https://github.com/sabercomo/magpie-workbuddy-plus/actions/runs/47388326134)，npm 上可下载 [同一版本](https://www.npmjs.com/package/magpie-workbuddy-plus/v/0.8.30)。实际发布步骤归 [发布工作流](.github/workflows/publish-npm.yml) 维护。
 
+[v0.8.40](https://github.com/sabercomo/magpie-workbuddy-plus/releases/tag/v0.8.40) 的 npm 版本信息已公开，但 Magpie 用的原始 tarball URL 一度仍返回被缓存的 HTTP 404；加查询参数绕过缓存虽然能下载，却不能证明普通升级成功。发布工作流先保留在 `pending`，校验公开原始 URL 的内容并让干净的 Bun 通过包名和版本正常安装后再切 `latest`。
+
 ## 侧栏修复要从真实 Magpie 宿主触发并等到重载
 
 在隔离 Magpie 中触发侧栏任务，等沙箱页面真实重载，再检查仍在原来的标签页、任务没有重复执行；设置保存后还要检查回执在另一次任务和重载后仍正确。只有 DOM 或 mock 的断言，不足以证实宿主的 options 写入与重载流程正常。

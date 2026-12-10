@@ -39,6 +39,8 @@ jobs:
   publish:
     needs: test
     runs-on: ubuntu-latest
+    outputs:
+      integrity: ${{ steps.archive.outputs.integrity }}
     permissions:
       contents: read
       id-token: write
@@ -52,11 +54,68 @@ jobs:
           node-version: '24'
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
-      - name: Pack and publish the release commit
+      - name: Publish to pending without changing latest
+        id: archive
         shell: bash
         run: |
+          set -euo pipefail
           source_dir=$(mktemp -d "$RUNNER_TEMP/wbplus.XXXXXX")
+          trap 'rm -rf "$source_dir"' EXIT
           git archive HEAD | tar -x -C "$source_dir"
           cd "$source_dir"
-          tarball=$(npm pack --ignore-scripts --json | jq -er '.[0].filename')
-          npm publish "./$tarball" --access public --tag latest --ignore-scripts
+          packed=$(npm pack --ignore-scripts --json)
+          tarball=$(jq -er '.[0].filename' <<< "$packed")
+          integrity=$(jq -er '.[0].integrity' <<< "$packed")
+          npm publish "./$tarball" --access public --tag pending --ignore-scripts
+          printf 'integrity=%s\n' "$integrity" >> "$GITHUB_OUTPUT"
+
+  verify-install:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check canonical npm tarball and install with Magpie's Bun
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INTEGRITY: ${{ needs.publish.outputs.integrity }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-baseline.zip -o wbplus-bun.zip
+          echo 'dcb23a18a1c2fff12d57bcef696dbbb42eb67fde29f43816ecb595459a24c463  wbplus-bun.zip' | sha256sum --check -
+          unzip -p wbplus-bun.zip bun-linux-x64-baseline/bun > wbplus-bun
+          chmod 0755 wbplus-bun
+          node "$GITHUB_WORKSPACE/scripts/npm-release-gate.mjs" verify "$RELEASE_TAG" "$INTEGRITY" "$RUNNER_TEMP/wbplus-bun"
+
+  promote:
+    needs: verify-install
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Move latest only after a successful normal install
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          npm install --global npm@11.21.0 --registry https://registry.npmjs.org --ignore-scripts
+          node scripts/npm-release-gate.mjs promote "$RELEASE_TAG"

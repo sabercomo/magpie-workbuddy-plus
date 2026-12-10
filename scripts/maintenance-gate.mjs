@@ -9,6 +9,7 @@ import { assertAppCredentials, maintenanceRepo as repo } from "./maintenance-aut
 import { activeWork, requireSession } from "./maintenance-work.mjs";
 import { readJSON, writeJSON } from "../storage.mjs";
 import { releaseActiveWork, hasUnreleasedRuntime, matchesTagPolicy, resolveTagCommit } from "./maintenance-release.mjs";
+import { checkNpmArtifact, readNpmLatest } from "./npm-release-gate.mjs";
 
 const localState = join(homedir(), "Library", "Application Support", "WorkBuddyPlusAutomation");
 const workFile = join(localState, "active-work.json");
@@ -334,25 +335,7 @@ async function publishApproved(n, actor) {
   }
   const registry = "https://registry.npmjs.org/magpie-workbuddy-plus";
   const manifestFor = tag => fetch(registry + "/" + tag.slice(1), { redirect: "error", signal: AbortSignal.timeout(15_000) });
-  async function npmArtifact(tag, commit) {
-    const version = tag.slice(1);
-    const manifest = await manifestFor(tag);
-    if (manifest.status === 404) return "pending";
-    need(manifest.ok, "npm registry could not be verified");
-    const data = await manifest.json();
-    const url = registry + "/-/magpie-workbuddy-plus-" + version + ".tgz";
-    need(data.name === "magpie-workbuddy-plus" && data.version === version && data.dist?.tarball === url
-      && typeof data.dist.integrity === "string" && /^sha512-[a-z0-9+/=]+$/i.test(data.dist.integrity),
-    "npm reported an unexpected package");
-    need(data.dist.integrity === expectedIntegrity(commit), "npm package differs from the final reviewed tree");
-    const pkg = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15_000) });
-    need(pkg.ok && pkg.body, "same-release npm package is not downloadable");
-    const { createHash } = await import("node:crypto");
-    const hash = createHash("sha512");
-    for await (const part of pkg.body) hash.update(part);
-    need("sha512-" + hash.digest("base64") === data.dist.integrity, "npm tarball integrity mismatch");
-    return "verified";
-  }
+  const npmArtifact = (tag, commit) => checkNpmArtifact(tag.slice(1), expectedIntegrity(commit));
   const result = await releaseActiveWork(workFile, receipt, actor, {
     snapshot,
     assertMain(commit) {
@@ -376,6 +359,7 @@ async function publishApproved(n, actor) {
         .reduce((latest, r) => !latest || r.id > latest.id ? r : latest, null);
       if (run?.status !== "completed") return "pending";
       need(run.conclusion === "success", "npm workflow failed for the same tag; do not republish");
+      if (await readNpmLatest() !== tag.slice(1)) return "pending";
       return npmArtifact(tag, commit);
     },
   });
