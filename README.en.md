@@ -196,7 +196,7 @@ flowchart LR
 | Streaks and packs | Processes streak make-up cards, 7/14/28-day exchanges, growth draws, starter packs and campaign compensation. Streak make-up is separate from daily check-in. |
 | Official compensation | Reads `compensation-status` and claims only active, unclaimed compensation with quota. Inactive or already claimed is not a failure; failed reads are shown separately. |
 | Buddy blind boxes | Opening manually in Tasks **spends growth energy**. Automatic opening after travel is off by default. If enabled, it opens once when Buddy is idle and eligible to depart. |
-| Blind box checks | Both modes check travel state and skip while in transit, awaiting a reward or unsure of the state. A confirmed account without Buddy can open its first box. |
+| Blind box checks | Both modes check travel state and skip while in transit, awaiting a reward or unsure of the state. A confirmed account without Buddy can open its first box. Tasks shows which accounts are traveling or awaiting a reward and excludes them from bulk opening. |
 | Growth draws and physical prizes | Run history records prize names. A physical prize or address flag prompts you to enter shipping details in the Growth Center and links to the record. It stays visible while the record is retained; response fields need live-account verification. |
 | Daily check-in | Magpie claims it. The plugin reads `checkin-activity-status` to verify and uses the newer same-day record. |
 | Night-owl task | Runs within the eligible Beijing-time window, at most once per account per day. |
@@ -561,6 +561,15 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), switch to npm as explained above for stable releases. To follow the GitHub default branch, use the install source `github:sabercomo/magpie-workbuddy-plus` without a `#` suffix. Do not delete Plus settings or history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.37 changes**
+
+- Buddy blind boxes: Tasks disables individual and bulk opening when travel status is unknown or the travel or quota check fails. Accounts confirmed to have no Buddy can still open their first box.
+- The backend checks travel status again just before opening a box. An empty account list is rejected instead of being treated as all accounts.
+
+**v0.8.36 changes**
+
+- Fixed Buddy blind boxes appearing available while a cat is traveling or awaiting its travel reward. Tasks shows why a box cannot be opened, and bulk opening only submits eligible accounts. The server still checks travel state before opening.
 
 **v0.8.35 changes**
 

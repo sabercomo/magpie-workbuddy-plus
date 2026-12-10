@@ -1748,7 +1748,13 @@
     buddy.dataset.card = "buddy";
     const buddyTitle = el("div", "wb-task-panel-title");
     buddyTitle.append(taskHandle("Buddy 盲盒"), el("h2", "wb-work-title", "Buddy 盲盒"));
-    const available = mine.filter(a => a.buddy?.affordable > 0), total = available.reduce((sum, a) => sum + Math.min(a.buddy.affordable, a.buddy.maxOpen || a.buddy.affordable), 0);
+    const blockedByTravel = a => a.errors?.travel ? "旅行状态查询失败，暂不能开盒"
+      : a.travel?.state === "traveling" ? "猫猫正在旅行，暂不能开盒"
+      : a.travel?.state === "arrived" ? "旅行奖励待领取，暂不能开盒"
+      : ["idle", "none"].includes(a.travel?.state) ? "" : "旅行状态无法确认，暂不能开盒";
+    const openCount = ({ buddy: b }) => b?.affordable > 0 ? Math.min(b.affordable, b.maxOpen || b.affordable) : 0;
+    const available = mine.filter(a => openCount(a) > 0 && !a.errors?.buddy && !blockedByTravel(a));
+    const total = available.reduce((sum, a) => sum + openCount(a), 0);
     buddyHead.append(buddyTitle);
     if (hooks.onRunAction) {
       const all = workButton(total ? `打开全部 · ${total} 个` : "打开全部", () => hooks.onRunAction("buddy", available.map(a => a.id)), buddyFeedback);
@@ -1768,14 +1774,11 @@
           action.className = "wb-task-row-action";
         }
       } else if (b) {
-        message = b.affordable > 0 ? `能量 ${num(a.growth?.energy)} · 可开 ${num(b.affordable)} 个` : `能量 ${num(a.growth?.energy)} · 没有可开盲盒`;
-        if (b.affordable > 0 && hooks.onRunAction) {
-          action = workButton(`开 ${Math.min(b.affordable, b.maxOpen || b.affordable)} 个`, () => hooks.onRunAction("buddy", [a.id]), buddyFeedback);
+        const blocked = blockedByTravel(a), count = openCount(a);
+        message = `能量 ${num(a.growth?.energy)} · ${count > 0 ? blocked || `可开 ${num(count)} 个` : "没有可开盲盒"}`;
+        if (count > 0 && !blocked && hooks.onRunAction) {
+          action = workButton(`开 ${count} 个`, () => hooks.onRunAction("buddy", [a.id]), buddyFeedback);
           action.className = "wb-task-row-action";
-        } else if (b.affordable <= 0) {
-          action = el("button", "wb-task-row-action", "开盲盒");
-          action.type = "button";
-          action.disabled = true;
         }
       } else if (hooks.onRefresh) {
         action = workButton("重新查询", () => hooks.onRefresh(), buddyFeedback);
