@@ -26,6 +26,7 @@ let hostConfig;
 const base = () => `http://127.0.0.1:${port}`;
 // Both accept anything: an error without a cause is neither refused nor timed out.
 const refused = e => ["ECONNREFUSED", "ConnectionRefused"].includes(e?.cause?.code || e?.code);
+const reset = e => ["ECONNRESET", "ConnectionReset"].includes(e?.cause?.code || e?.code);
 const timedOut = e => e?.name === "TimeoutError" || ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(e?.cause?.code || e?.code);
 const noResponse = cause => new Error(`后台无响应：访问 ${base()} 超时，请查看 ${join(dataDir, "service.log")}。${process.platform === "win32" ? "若端口仍在监听且本机 TCP 测试失败，请检查 Windows 防火墙或终端安全软件对 magpie-bun.exe 的规则。" : ""}`, { cause });
 const lastLine = file => { try { return readFileSync(file, "utf8").trim().split("\n").at(-1) || ""; } catch { return ""; } };
@@ -122,7 +123,7 @@ function pageIsStale() {
 // a service that exits at startup (its last log line), and a port held by another program.
 export function describeFault(error) {
   const notice = String(error?.message || error).split("\n")[0].slice(0, 400);
-  const unreachable = timedOut(error?.cause) || /后台无响应/.test(notice);
+  const unreachable = timedOut(error?.cause) || reset(error?.cause) || /后台无响应/.test(notice);
   return { state: unreachable ? "后台无响应" : "后台启动失败", notice, blocked: unreachable ? "后台没有响应，暂时不能操作" : "当前没有后台在运行" };
 }
 function notePageFault(error) {
@@ -162,16 +163,17 @@ async function targetPage(result, retryTimeout = false) {
 // restart.
 export async function handoff({ fetcher = fetch, wait = delay, mine = version, retry = (f, ms) => setTimeout(f, ms).unref?.(), tries = 10 } = {}) {
   let running;
-  // Only retry the read. A timeout is not evidence that the port is free or
-  // that its owner is an older Plus; never replay a write to find out.
+  // Retry the status read once on a timeout or reset; neither proves that the
+  // port is free. Never replay the handoff write.
   for (let attempt = 0; attempt < 2; attempt++) {
     const signal = AbortSignal.timeout(3000);
     try {
       const response = await fetcher(base() + "/api/status", { signal });
       running = response.ok ? await response.json() : null;
     } catch (e) {
-      if (signal.aborted || timedOut(e)) {
-        if (!attempt) continue;
+      if (signal.aborted || timedOut(e) || reset(e)) {
+        if (!attempt) { if (reset(e)) await wait(100); continue; }
+        if (reset(e)) throw new Error(`后台连接被重置：请查看 ${join(dataDir, "service.log")}。`, { cause: e });
         throw noResponse(e);
       }
       if (!attempt || refused(e)) return "none";

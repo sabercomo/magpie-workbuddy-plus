@@ -30,6 +30,8 @@ Additional compatibility reference checked on 2026-12-03:
 - [magpie-community/plugins WorkBuddy 0.2.51](https://github.com/magpie-community/plugins/commit/7611c9e0f3b09084422ce79ac62cf5ee25213d2c), revision `7611c9e0f3b09084422ce79ac62cf5ee25213d2c`: same-name model variants are named by their suffix without making the base name depend on catalog order (`packages/workbuddy/index.mjs`, adapted in `models.mjs`).
 - [WorkBuddy Growth Plan](https://www.workbuddy.cn/profile/growth-center), public frontend build `3d6b22cd3935cfc5583db033149d738678480392`, asset `GrowthI18nProvider-BbKlyfBx.js`: refreshes subscription status before reading the list. Plus follows this request order only in execution paths and never reports a follow or claims before the server confirms completion. Live verification on two personal WorkBuddy China accounts confirmed the claim receipts and the two credit grants.
 
+- [yetone/magpie](https://github.com/yetone/magpie/tree/a29156e48300126a8e453698f567971ff858216a/internal/provider), revision `a29156e48300126a8e453698f567971ff858216a`: plugin account state in `logins.json`, including its link to the auth slot and the first account's effective enabled state (`plugin_accounts.go`, `side_logins.go`, `logins.go`, `login_off_until.go`; read-only compatibility in `storage.mjs`).
+
 Magpie's local `plugin-auth.json` layout was checked against [yetone/magpie](https://github.com/yetone/magpie), `internal/plugin/host.js` and `store.go`. This companion does not include Magpie's gateway or replace its WorkBuddy provider.
 
 MIT License

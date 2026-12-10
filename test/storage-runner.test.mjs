@@ -74,6 +74,108 @@ test("China and WorkBuddy AI logins are read, each build's schedule on its own s
   if (process.platform !== "win32") assert.equal(statSync(authFile).mode & 0o777, 0o600);
 });
 
+test("Magpie account switches are joined by provider and auth slot, not the display name", t => {
+  const p = fixture(t), logins = join(p.magpieDir, "logins.json");
+  writeJSON(join(p.magpieDir, "plugin-auth.json"), {
+    "workbuddy#u1": p.auth,
+    "workbuddy#u2": { ...p.auth, uid: "u2" },
+    "workbuddy#u3": { ...p.auth, uid: "u3", enterpriseId: "ent" },
+    "workbuddy-ai#u1": { ...p.auth, uid: "u1" },
+    "workbuddy-ai#u2": { ...p.auth, uid: "u2" },
+    "workbuddy-ai#u4": { ...p.auth, uid: "u4" }
+  });
+  const view = () => Object.fromEntries(new Runner(p.dir).status().accounts.map(a => [a.id, a.enabled]));
+  const allOn = { "cn:u1": true, "cn:u2": true, "cn:u3": true, "intl:u1": true, "intl:u2": true, "intl:u4": true };
+  assert.deepEqual(view(), allOn, "older installs may not have a Magpie login list");
+  const rows = [
+    { agent: "plugin:workbuddy", home: "workbuddy#u1", user: "renamed", first: true, auth: { secret: "other-login-secret" } },
+    { agent: "plugin:workbuddy", home: "workbuddy#u2", user: "renamed" },
+    { agent: "plugin:workbuddy", home: "workbuddy#u3", user: "org", on: true, hidden: "forgotten-own-login" },
+    { agent: "plugin:workbuddy-ai", home: "workbuddy-ai#u1", user: "renamed" },
+    { agent: "plugin:workbuddy-ai", home: "workbuddy-ai#u2", user: "renamed", offUntil: "2040-01-01T00:00:00Z" },
+    { agent: "plugin:workbuddy-ai", home: "workbuddy-ai#u4", user: "renamed", offUntil: "2020-01-01T00:00:00Z" },
+    { agent: "plugin:unrelated", home: "workbuddy#u1", user: "renamed" }
+  ];
+  writeJSON(logins, rows);
+  assert.deepEqual(view(), { ...allOn, "cn:u2": false, "cn:u3": false, "intl:u2": false });
+  assert.doesNotMatch(JSON.stringify(new Runner(p.dir).status()), /other-login-secret|private-refresh|forgotten-own-login/);
+  assert.deepEqual(readJSON(logins), rows, "Plus reads but never changes Magpie's account switches");
+  writeFileSync(logins, '"invalid-first-field-with-secret" x');
+  assert.throws(view, {message: "无法读取 Magpie 账号开关"});
+});
+
+test("Magpie disabling an account removes it from the board and excludes it from all new reads and jobs", async t => {
+  const p = fixture(t), logins = join(p.magpieDir, "logins.json");
+  writeJSON(join(p.magpieDir, "plugin-auth.json"), {
+    "workbuddy#u1": p.auth,
+    "workbuddy#u2": { ...p.auth, uid: "u2" },
+    "workbuddy-ai#u3": { ...p.auth, uid: "u3", domain: "www.workbuddy.ai" },
+    "workbuddy-ai#u4": { ...p.auth, uid: "u4", domain: "www.workbuddy.ai" }
+  });
+  const config = p.config();
+  config.enabled = true;
+  config.schedules.tasks = ["09:00"];
+  writeJSON(join(p.dir, "config.json"), config);
+  const set = on => writeJSON(logins, [
+    { agent: "plugin:workbuddy", home: "workbuddy#u1", first: true },
+    { agent: "plugin:workbuddy", home: "workbuddy#u2", on },
+    { agent: "plugin:workbuddy-ai", home: "workbuddy-ai#u3", on },
+    { agent: "plugin:workbuddy-ai", home: "workbuddy-ai#u4", first: true }
+  ]);
+  const seen = [];
+  const runner = new Runner(p.dir, { gap: 0, fetcher: async (url, { headers }) => {
+    seen.push([new Headers(headers).get("x-user-id"), new URL(url).pathname]);
+    return Response.json({ code: 0, data: { tasks: [], data: [] } });
+  } });
+  const ids = () => [...new Set(seen.map(([id]) => id).filter(Boolean))].sort();
+  set(true);
+  await runner.refreshBoard();
+  assert.deepEqual(ids(), ["u1", "u2", "u3", "u4"]);
+  seen.length = 0;
+  set(false);
+  assert.deepEqual(runner.boardView().accounts.map(a => a.id), ["cn:u1", "intl:u4"]);
+  assert.equal(runner.boardView().intl.accounts, 1);
+  assert.equal(runner.status().accounts.find(a => a.id === "cn:u2").enabled, false);
+  await runner.heartbeat();
+  await runner.refreshBoard(60 * 60_000);
+  assert.ok(seen.length > 0, "the disable transition refreshes an otherwise fresh board");
+  assert.deepEqual(ids(), ["u1", "u4"]);
+  assert.throws(() => runner.submit(["tasks"], ["cn:u2"]), /账号不存在或已停用/);
+  assert.throws(() => runner.requestUsageHistory({from:"2020-01-01",to:"2020-01-01",accounts:["intl:u3"]}), /账号列表无效/);
+  runner.tick(new Date("2026-10-29T01:00:00Z"));
+  await settled(runner);
+  assert.deepEqual(runner.state.jobs[0].accounts, ["cn:u1"]);
+  assert.deepEqual(ids(), ["u1", "u4"]);
+  set(true); seen.length = 0;
+  await runner.refreshBoard(60 * 60_000);
+  assert.deepEqual(ids(), ["u1", "u2", "u3", "u4"]);
+  assert.equal(runner.boardView().accounts.length, 4);
+});
+
+test("turning off a Magpie account during one action prevents the rest of the round", async t => {
+  const p = fixture(t), logins = join(p.magpieDir, "logins.json");
+  writeJSON(join(p.magpieDir, "plugin-auth.json"), {
+    "workbuddy#u1": p.auth, "workbuddy#u2": { ...p.auth, uid: "u2" }
+  });
+  const set = on => writeJSON(logins, [
+    { agent: "plugin:workbuddy", home: "workbuddy#u1", first: true },
+    { agent: "plugin:workbuddy", home: "workbuddy#u2", on }
+  ]);
+  set(true);
+  const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+  let first = true;
+  const runner = new Runner(p.dir, { gap: 0, fetcher: async () => {
+    if (first) { first = false; entered.resolve(); await gate.promise; }
+    return Response.json({ code: 0, data: { tasks: [] } });
+  } });
+  const job = runner.submit(["tasks", "sweep"], ["cn:u2"]);
+  await entered.promise;
+  try { set(false); } finally { gate.resolve(); }
+  await settled(runner);
+  assert.deepEqual(job.results.map(r => r.action), ["tasks"]);
+  assert.equal(job.queue[0].status, "skipped");
+});
+
 test("personal logins come first and enterprise logins last, whatever the login file order", t => {
   const p = fixture(t), file = join(p.magpieDir, "plugin-auth.json");
   writeJSON(file, {
@@ -477,6 +579,23 @@ test("handoff retries a timed-out status once; only a confirmed older listener i
     else if (scenario === "foreign") await assert.rejects(run, /无法确认/);
     else assert.equal(await run, ({ older: "stopped", busy: "busy", refused: "none" })[scenario] || "current");
     assert.deepEqual(paths, ["/api/status", "/api/status", ...(scenario === "older" ? ["/api/handoff", "/api/status"] : scenario === "busy" ? ["/api/handoff"] : [])]);
+  }
+});
+
+test("handoff checks status after ECONNRESET before deciding whether the service is absent", async () => {
+  for (const recovery of ["new", "refused", "reset"]) {
+    const paths = [];
+    const fetcher = async url => {
+      const path = new URL(url).pathname;
+      paths.push(path);
+      if (paths.length === 1 || recovery === "reset") throw Object.assign(new Error("loopback reset"), { code: "ECONNRESET" });
+      if (recovery === "refused") throw Object.assign(new Error("no listener"), { code: "ECONNREFUSED" });
+      return Response.json({ config: {}, version: "0.8.39" });
+    };
+    const run = handoff({ fetcher, mine: "0.8.39", wait: async () => {}, tries: 1 });
+    if (recovery === "reset") await assert.rejects(run, /后台.*连接被重置/);
+    else assert.equal(await run, recovery === "refused" ? "none" : "current");
+    assert.deepEqual(paths, ["/api/status", "/api/status"], "only an idempotent read was retried");
   }
 });
 

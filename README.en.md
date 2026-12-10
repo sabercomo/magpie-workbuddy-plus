@@ -405,6 +405,8 @@ Schedule & Logs has the queue, run history and logs. The queue shows running, qu
 
 **Accounts & health**
 
+Turning off a WorkBuddy account in Magpie removes it from the Plus board and Accounts & health, and stops polling and new tasks for that account. It reappears on the next board refresh after being turned back on; saved history stays intact. Pausing tasks in Plus stops tasks only and leaves board updates on.
+
 | Area | Details |
 | --- | --- |
 | Filters | Counts for all accounts, China personal, WorkBuddy AI personal, enterprise and abnormal. Paused accounts are included under abnormal. Type is shown under the account name. |
@@ -562,6 +564,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), switch to npm as explained above for stable releases. To follow the GitHub default branch, use the install source `github:sabercomo/magpie-workbuddy-plus` without a `#` suffix. Do not delete Plus settings or history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.40 changes**
+
+- Respect each account’s on/off switch in Magpie. Turning it off hides it from Plus and stops polling and task dispatch for that account. Turning it back on restores it on the next refresh, with its history intact ([#66](https://github.com/sabercomo/magpie-workbuddy-plus/issues/66)).
+- Fixed update handoff treating a local connection reset (`ECONNRESET`) as if the background service were absent. Plus now reads its status once more, without resending the handoff request or removing the data directory lock because of the reset ([#64](https://github.com/sabercomo/magpie-workbuddy-plus/issues/64)).
 
 **v0.8.39 changes**
 
