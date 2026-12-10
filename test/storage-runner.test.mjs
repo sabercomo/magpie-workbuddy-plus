@@ -831,14 +831,14 @@ test("add account runs Magpie's own browser sign-in once and reports how it went
   assert.deepEqual([spawned[0].bin, spawned[0].args], ["/fake/magpie", ["plugin", "login", "workbuddy", "1"]]);
   spawned[0].child.stdout.emit("data", "Sign in in your browser. If it didn't open, go to:\n\x1b[2mhttps://www.workbuddy.cn/login?state=abc\x1b[0m\n");
   assert.equal(runner.boardView().signin.url, "https://www.workbuddy.cn/login?state=abc");
-  spawned[0].child.emit("exit", 0);
+  spawned[0].child.emit("close", 0);
   assert.equal(runner.signin.status, "done");
   assert.ok(runner.boarding, "a finished sign-in refreshes the board");
   await runner.boarding;
 
   runner.login();
   spawned[1].child.stderr.emit("data", "Error: sign-in timed out\n");
-  spawned[1].child.emit("exit", 1);
+  spawned[1].child.emit("close", 1);
   assert.deepEqual([runner.signin.status, runner.signin.message], ["failed", "Error: sign-in timed out"]);
 
   const none = new Runner(p.dir, {}, { spawner, magpie: () => "" });
@@ -853,6 +853,43 @@ test("add account runs Magpie's own browser sign-in once and reports how it went
   assert.deepEqual(spawned[3].args, ["plugin", "login", "workbuddy-ai", "1"]);
   assert.equal(abroad.boardView().signin.realm, "intl");
   assert.throws(() => new Runner(p.dir, {}, { spawner, magpie: () => "/fake/magpie" }).login("moon"), /未知的登录版本/);
+});
+
+test("add account continues only the official Magpie login prompt, once per click", t => {
+  const p = fixture(t), calls = [];
+  const spawner = (_bin, args, options) => {
+    const child = new EventEmitter(), answers = [];
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdin = new EventEmitter();
+    child.stdin.end = text => answers.push(text);
+    calls.push({ args, options, child, answers });
+    return child;
+  };
+  const runner = new Runner(p.dir, {}, { spawner, magpie: () => "/fake/magpie" });
+  for (const [realm, provider, host] of [["cn", "workbuddy", "www.workbuddy.cn"], ["intl", "workbuddy-ai", "www.workbuddy.ai"]]) {
+    assert.equal(runner.login(realm).status, "waiting");
+    const { args, options, child, answers } = calls.at(-1);
+    assert.deepEqual(args, ["plugin", "login", provider, "1"]);
+    assert.equal(options.stdio[0], "pipe");
+    assert.deepEqual(answers, []);
+    child.stderr.emit("data", "Sign in anyway? [y/N] ");
+    child.stdout.emit("data", "Another prompt? [y/N] ");
+    assert.deepEqual(answers, [], "do not answer other prompts or stderr");
+    child.stdout.emit("data", "\nSign in any");
+    assert.deepEqual(answers, [], "do not answer a partial prompt");
+    child.stdout.emit("data", "way? [y/N] ");
+    child.stdout.emit("data", "\nSign in anyway? [y/N] ");
+    assert.deepEqual(answers, ["y\n"]);
+    child.stdout.emit("data", `\nhttps://${host}/login?state=fixture\n`);
+    assert.equal(runner.boardView().signin.url, `https://${host}/login?state=fixture`);
+    child.emit("exit", 1);
+    assert.equal(runner.signin.status, "waiting", "late pipe output must not be lost");
+    child.stderr.emit("data", "\nError: sign-in timed out\n");
+    child.emit("close", 1);
+    assert.deepEqual([runner.signin.status, runner.signin.message], ["failed", "Error: sign-in timed out"]);
+  }
+  assert.equal(calls.length, 2, "never retries login on its own");
 });
 
 test("the GitHub sidebar request opens only the fixed repository and is not replayed", { timeout: 5000 }, async t => {
