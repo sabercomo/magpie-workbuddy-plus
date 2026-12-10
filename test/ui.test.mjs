@@ -582,7 +582,16 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   // Schedule & Logs tab
   findNode(nodes.get("board"), n => n.dataset?.tab === "schedule").onclick();
   assert.equal(bodyEl.dataset.wbTab, "schedule");
-  assert.match(text(nodes.get("board")), /今日定时 · 每天 4 次\s+下一次 21:00 国内版 活跃 · 旅行 · 福利[\s\S]*国内版\s+运行中\s+09:00 完成[\s\S]*09:10 失败 2\/3 成长任务[\s\S]*21:00 下一次[\s\S]*国际版\s+已暂停\s+10:30 已暂停 网页会话/);
+  assert.match(text(nodes.get("board")), /今日定时 · 每天 4 次\s+下一次 21:00 国内版 活跃 · 旅行 · 福利[\s\S]*国内版\s+运行中\s+09:00 完成[\s\S]*09:10 失败 成长任务[\s\S]*21:00 下一次[\s\S]*国际版\s+已暂停\s+10:30 已暂停 网页会话/);
+  const scheduleCard = time => findNode(nodes.get("board"), n => n.className?.split(" ").includes("wb-slot") && n.children[0]?.children[0]?.textContent === time);
+  assert.equal(scheduleCard("09:10").children[0].children[1].title, "本时段已执行 2 次，最多 3 次（含首次）");
+  const oldSlot = board.today.slots.find(s => s.at === "09:10");
+  Object.assign(oldSlot, { status: "partial", attempts: 3 });
+  context.WBBoard.render(nodes.get("board"), board);
+  const partial = scheduleCard("09:10").children[0].children[1];
+  assert.equal(partial.textContent, "部分失败");
+  assert.equal(partial.title, "本时段已执行 3 次，最多 3 次（含首次）");
+  assert.equal(scheduleCard("21:00").children[0].children[1].textContent, "下一次");
   const switches = all(nodes.get("board"), "wb-switch");
   assert.deepEqual(switches.map(b => [b.attributes["aria-label"], b.attributes["aria-checked"]]), [["国内版定时", "true"], ["国际版定时", "false"]]);
   assert.equal(nodes.get("cn-state").textContent, "· 定时已暂停", "the settings card follows the saved config");
@@ -1372,8 +1381,10 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
   for (const id of ["settings", "request-status", "note", "github-fallback"]) pageNodes.get(id).hidden = true;
   pageNodes.get("settings-form").elements = new Proxy({}, { get: () => ({ value: "", checked: false, readOnly: false }) });
   pageNodes.get("settings-form").reportValidity = () => true;
+  const navigations = [];
   const pageCtx = vm.createContext({
-    Date: FakeDate, URL, location: { href: "http://localhost/page/index.html", hash: "", protocol: "http:", hostname: "localhost", reload() {}, replace() {} },
+    Date: FakeDate, URL, location: { href: "wails://localhost/page/index.html?_o=fixture#wb-tab=schedule", hash: "#wb-tab=schedule", protocol: "wails:", hostname: "localhost",
+      reload() { navigations.push("same URL"); }, replace(url) { navigations.push(url); } },
     WBPLUS: makeView(), crypto,
     magpie: { options: { get: async () => ({}), set: async () => {} } },
     document: { head: new Element("head"), body: new Element("body"), getElementById: id => pageNodes.get(id), createElement: tag => new Element(tag), createElementNS: (ns, tag) => new Element(tag), querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
@@ -1412,6 +1423,20 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
   pageCtx.WBPLUS.accounts[0].balance.balance = 25;
   vm.runInContext("paint()", pageCtx);
   assert.equal(pageRenders, 5);
+
+  // The open Magpie frame has old code, even when a new snapshot arrives.
+  // Don't navigate while a manual status check forbids upgrades.
+  await setImmediate();
+  for (const allowUpgrade of [false, true]) {
+    vm.runInContext(`reload(${allowUpgrade})`, pageCtx);
+    const node = pageCtx.document.head.lastChild;
+    node.isConnected = true;
+    pageCtx.WBPLUS = makeView({ build: "0123456789ab" });
+    node.onload();
+    assert.deepEqual(navigations, allowUpgrade ? [
+      "wails://localhost/page/index.html?_o=fixture&wb-build=0123456789ab#wb-tab=schedule"
+    ] : [], "only an allowed upgrade navigates to the new build URL without dropping the tab");
+  }
 
   // 2. Local panel (public/app.js)
   clock = baseNow;
