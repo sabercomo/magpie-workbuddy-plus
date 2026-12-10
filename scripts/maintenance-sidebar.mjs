@@ -192,14 +192,15 @@ async function visitPolling(chromium, chrome, web, panel, key, control, logs) {
     const old = await board(2);
     await checkSurfaces(true);
 
-    const beforeOff = reads().length;
     control("balance");
+    let beforeOff;
     await standalone.locator("#board-refresh").click();
     try {
       await pollUntil(() => control("entered") === "yes", "mock request to reach barrier");
+      beforeOff = reads().length;
       control("off");
     } finally { control("release"); }
-    const off = await board(1, old.at);
+    await board(1, old.at);
     assert.deepEqual(reads().slice(beforeOff).filter(([id]) => id === "other"), [],
       "the disabled queued account must not start any request");
     await checkSurfaces(false);
@@ -208,9 +209,11 @@ async function visitPolling(chromium, chrome, web, panel, key, control, logs) {
     control("plan");
     const response = await ctx.request.post(panel + "/api/board", { headers: { "X-WorkBuddy-Plus": "1" }, data: {} });
     assert.equal(response.status(), 202);
-    let stoppedAt;
+    let stoppedAt, previous;
     try {
       await pollUntil(() => control("entered") === "yes", "mock request to reach barrier");
+      previous = await state();
+      assert.equal(previous.refreshing, true, "read the live snapshot while the mock request is blocked");
       control("broken");
       stoppedAt = reads().length;
     } finally { control("release"); }
@@ -218,8 +221,8 @@ async function visitPolling(chromium, chrome, web, panel, key, control, logs) {
       const current = await state();
       return !current.refreshing && current;
     }, "settled refresh after switch read failure");
-    assert.equal(stale.at, off.at, "preserve the old snapshot timestamp");
-    assert.deepEqual(stale.accounts.map(a => a.id), off.accounts.map(a => a.id));
+    assert.equal(stale.at, previous.at, "preserve the old snapshot timestamp");
+    assert.deepEqual(stale.accounts.map(a => a.id), previous.accounts.map(a => a.id));
     assert.equal(reads().length, stoppedAt, "no new reads after the switch becomes unreadable");
     assert.doesNotMatch(logs(), /无法读取 Magpie 账号开关|Magpie 账号开关格式无效/);
     await checkSurfaces(false);
