@@ -370,15 +370,38 @@ export class Runner {
     const output = { stdout: "", stderr: "" };
     let confirmed = false;
     const child = this.spawner(bin, ["plugin", "login", realm === "intl" ? "workbuddy-ai" : "workbuddy", "1"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-    for (const stream of ["stdout", "stderr"]) child[stream]?.on("data", data => {
-      output[stream] = (output[stream] + data).replace(/\x1b\[[0-9;]*m/g, "").slice(-4000);
-      if (stream === "stdout" && !confirmed && /^Sign in anyway\? \[y\/N\] *$/m.test(output.stdout)) {
-        confirmed = true;
-        child.stdin.end("y\n");
-      }
-      const url = output[stream].match(/https:\/\/\S+/)?.[0];
-      if (url && this.signin?.status === "waiting" && !this.signin.url) { this.signin.url = url; this.publish(); }
-    });
+    // Pipe chunks are not lines. Keep unfinished lines separately from the
+    // diagnostic tail, and never publish a URL before its line is complete.
+    const pending = { stdout: "", stderr: "" }, discarding = { stdout: false, stderr: false };
+    const maxLine = 64 * 1024;
+    for (const stream of ["stdout", "stderr"]) {
+      child[stream]?.setEncoding?.("utf8");
+      child[stream]?.on("data", data => {
+        output[stream] = (output[stream] + data).replace(/\x1b\[[0-9;]*m/g, "").slice(-4000);
+        if (stream === "stdout" && !confirmed && /^Sign in anyway\? \[y\/N\] *$/m.test(output.stdout)) {
+          confirmed = true;
+          child.stdin.end("y\n");
+        }
+        if (this.signin?.started !== started || this.signin.status !== "waiting" || this.signin.url) return;
+        const lines = (pending[stream] + data).split("\n");
+        pending[stream] = lines.pop();
+        // An oversized unterminated line is discarded in its entirety, not
+        // treated as a fresh URL when more of that line arrives.
+        if (discarding[stream] && lines.length) {
+          lines.shift();
+          discarding[stream] = false;
+        }
+        if (pending[stream].length > maxLine) {
+          pending[stream] = "";
+          discarding[stream] = true;
+        }
+        for (const line of lines) {
+          if (line.length > maxLine) continue;
+          const url = line.replace(/\x1b\[[0-9;]*m/g, "").match(/https:\/\/\S+/)?.[0];
+          if (url) { this.signin.url = url; this.publish(); break; }
+        }
+      });
+    }
     const end = (ok, message) => {
       if (this.signin?.started !== started || this.signin.status !== "waiting") return;
       this.signin = { status: ok ? "done" : "failed", realm, started, finished: new Date().toISOString(), ...(message ? { message } : {}) };
