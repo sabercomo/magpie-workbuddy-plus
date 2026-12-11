@@ -692,8 +692,9 @@
     ["network_failed", "网络失败"],
     ["save_failed", "续期成功，但新登录未保存，请检查 Magpie"]
   ]);
+  const loginUnauthorized = message => /^(?:[^:\n]+: )?HTTP 401(?:[，,]|$)/.test(message);
   const renewalNote = (a, errors) => renewalNotes.get(a.renewalIssue)
-    ?? (errors.some(message => /^(?:[^:\n]+: )?HTTP 401(?:[，,]|$)/.test(message)) ? "登录可能已失效，请到 Magpie官方插件检查" : null);
+    ?? (errors.some(loginUnauthorized) ? "登录可能已失效，请到 Magpie官方插件检查" : null);
   const accountHealthGroup = state => state === "normal" ? "normal" : ["paused", "disabled"].includes(state) ? "paused" : state === "failed" ? "failed" : "attention";
   const accountHealthTone = state => state === "normal" ? "ok" : ["failed", "expired"].includes(state) ? "urgent" : ["paused", "disabled"].includes(state) ? "neutral" : "warn";
   const accountState = (a, now) => a.health?.state || (a.enabled === false ? "disabled" : a.paused ? "paused" : a.expires && a.expires <= now ? "expired" : "normal");
@@ -717,14 +718,16 @@
 
   // Select a backend-issued identity, not a nickname or display ID.
   let reloginChoice = "", reloginSending = false, reloginNotice = "", reloginBad = false;
-  function reloginControl(a, view) {
-    if (!hooks.onRelogin || !/^[a-f0-9]{64}$/.test(a.reloginTarget || "")) return null;
+  function reloginControl(a, view, now, inline = false) {
+    const signedOut = (a.expires > 0 && a.expires <= now) || (!a.balance && loginUnauthorized(a.errors?.balance));
+    if (!signedOut || !hooks.onRelogin || !/^[a-f0-9]{64}$/.test(a.reloginTarget || "")) return null;
     const target = a.reloginTarget;
     const disabled = () => reloginSending || view.signin?.status === "waiting" || hooks.requestLocked?.() === true;
     const wrap = el("div", "wb-relogin"), button = el("button", "wb-account-detail-action wb-relogin-open", "重新登录");
     button.type = "button"; button.disabled = disabled();
     button.setAttribute("aria-label", `重新登录 ${a.name}（${a.enterprise ? "企业账号" : a.realm === "intl" ? "国际个人" : "国内个人"}）`);
     button.setAttribute("aria-expanded", String(reloginChoice === target));
+    if (inline) button.dataset.usageControl = "relogin:" + target;
     button.onclick = () => {
       if (disabled()) return;
       reloginChoice = reloginChoice === target ? "" : target;
@@ -753,6 +756,13 @@
       wrap.append(pick);
     }
     return wrap;
+  }
+
+  function reloginFeedback() {
+    if (!reloginNotice) return null;
+    const feedback = el("p", `wb-sub wb-relogin-feedback${reloginBad ? " urgent" : ""}`, reloginNotice);
+    feedback.setAttribute("role", "status");
+    return feedback;
   }
 
   function accountsView(rows, view, now) {
@@ -797,10 +807,8 @@
     const toolbar = el("div", "wb-account-toolbar");
     toolbar.append(summary, scopes);
     box.append(intro, toolbar);
-    if (reloginNotice) {
-      const feedback = el("p", `wb-sub wb-relogin-feedback${reloginBad ? " urgent" : ""}`, reloginNotice);
-      feedback.setAttribute("role", "status"); box.append(feedback);
-    }
+    const reloginStatus = reloginFeedback();
+    if (reloginStatus) box.append(reloginStatus);
 
     const selectedIds = [...accountSelection].filter(id => rows.some(a => a.id === id && a.enabled !== false));
     for (const id of [...accountSelection]) if (!rows.some(a => a.id === id && a.enabled !== false)) accountSelection.delete(id);
@@ -866,7 +874,7 @@
         actionCell.append(pause);
       }
 
-      const relogin = reloginControl(a, view);
+      const relogin = reloginControl(a, view, now);
       if (relogin) actionCell.append(relogin);
       row.append(pick, who, healthCell, actionCell);
       body.append(row);
@@ -1404,21 +1412,34 @@
     return box;
   }
 
-  function account(a, now, earnings, spending) {
-    const wrap = el("div", "wb-acct"), row = el("button", "wb-row"), panel = el("div", "wb-detail"), inner = el("div", "wb-detail-in");
+  function account(a, view, now, earnings, spending) {
+    const relogin = reloginControl(a, view, now, true);
+    const wrap = el("div", "wb-acct"), row = el(relogin ? "div" : "button", relogin ? "wb-row wb-row-with-relogin" : "wb-row");
+    const panel = el("div", "wb-detail"), inner = el("div", "wb-detail-in");
     const id = `wb-detail-${String(a.id).replace(/[^\w-]/g, "_")}`, open = expanded.has(a.id);
-    row.type = "button";
-    row.setAttribute("aria-expanded", String(open));
-    row.setAttribute("aria-controls", id);
+    // Keep the existing full-row disclosure and the re-login control as siblings.
+    const toggle = relogin ? el("button", "wb-board-row-toggle") : row;
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.setAttribute("aria-controls", id);
+    if (relogin) {
+      toggle.setAttribute("aria-label", `${a.name} · 账号详情`);
+      row.append(toggle);
+    }
     panel.id = id;
     if (open) panel.className = "wb-detail open";
     else panel.setAttribute("aria-hidden", "true");
 
     const who = el("span", "wb-who");
     who.append(el("strong", undefined, a.name), el("span", "wb-sub", a.enterprise ? `企业${a.balance?.size ? ` · 每月 ${num(a.balance.size)} 积分` : ""}` : `${a.realm === "intl" && !both ? "国际版" : "个人"}${a.streak ? ` · 连登 ${a.streak.days} 天` : ""}${checked(a) ? ` · ${checked(a).label}` : ""}${a.intlOff ? " · 自动任务已关闭" : ""}`));
-    const money = el("span", "wb-money");
+    const money = el(relogin ? "div" : "span", "wb-money");
     if (a.balance?.size) { const n = line(el("strong", undefined, num(a.balance.balance)), el("span", "wb-sub", `/ ${num(a.balance.size)}`)); n.className = "wb-line wb-amount"; money.append(n, meter(a.balance, now)); }
-    else money.append(el("span", "wb-sub", renewalNote(a, [a.errors.balance]) ?? (a.errors.balance ? "积分读取失败" : a.enterprise ? "没有企业额度" : "没有积分包")));
+    if (relogin) {
+      const message = renewalNote(a, [a.errors.balance]) ?? "登录已过期";
+      const note = el("span", "wb-sub", message), actions = el("div", "wb-board-login-line");
+      note.title = message;
+      actions.append(note, relogin); money.append(actions);
+    } else if (!a.balance?.size) money.append(el("span", "wb-sub", renewalNote(a, [a.errors.balance]) ?? (a.errors.balance ? "积分读取失败" : a.enterprise ? "没有企业额度" : "没有积分包")));
     const glance = el("span", "wb-glance"), r = today(a, now);
     if (r) { const holder = el("span", "wb-rings-box"); holder.title = `今日活跃${r.active ? "✓" : "✗"}${r.trip === null ? "" : ` · 猫猫旅行 ${Math.round(r.trip * 100)}%`} · 成长任务 ${a.tasks ? `${a.tasks.claimed}/${a.tasks.total}` : "—"}`; holder.append(rings(r)); glance.append(holder); }
     else glance.append(el("span", "wb-rings-box"));
@@ -1451,10 +1472,10 @@
     }
     inner.append(detail(a, now));
     panel.append(inner);
-    row.onclick = () => {
+    toggle.onclick = () => {
       const next = !expanded.has(a.id);
       if (next) expanded.add(a.id); else expanded.delete(a.id);
-      row.setAttribute("aria-expanded", String(next));
+      toggle.setAttribute("aria-expanded", String(next));
       panel.className = next ? "wb-detail open" : "wb-detail";
       if (next) panel.removeAttribute("aria-hidden"); else panel.setAttribute("aria-hidden", "true");
     };
@@ -1462,8 +1483,10 @@
     return wrap;
   }
 
-  function listView(rows, now) {
+  function listView(rows, view, now) {
     const box = el("div", "wb-view-list"), day = earnedDay.format(now), spending = boardSpending(now);
+    const reloginStatus = reloginFeedback();
+    if (reloginStatus) box.append(reloginStatus);
     builds(rows).forEach(([kind, mine], i) => {
       const group = el("section", "wb-group"), list = el("div", "wb-list");
       group.setAttribute("aria-label", kind === "intl" ? "国际版" : "国内版");
@@ -1485,7 +1508,7 @@
       }
       const ordered = spending && spendSort ? [...mine].sort((a,b) => +a.enterprise - +b.enterprise ||
         (debit(b, spending.selected).credit ?? -Infinity) - (debit(a, spending.selected).credit ?? -Infinity)) : mine;
-      for (const a of ordered) list.append(account(a, now, earned.card ? { day, filter: earned.filter } : null, spending));
+      for (const a of ordered) list.append(account(a, view, now, earned.card ? { day, filter: earned.filter } : null, spending));
       group.append(groupHead(kind, mine, now, i === 0));
       if (spending) group.append(spendStrip(kind, mine, earned.card, spending));
       else if (earned.card) group.append(earned.card);
@@ -1917,7 +1940,7 @@
     toolbar.append(leftControls, rightControls);
     box.append(toolbar);
 
-    const viewNode = mode === "rings" ? ringsView(shownRows, now) : mode === "widgets" ? widgetsView(shownRows, now) : listView(shownRows, now);
+    const viewNode = mode === "rings" ? ringsView(shownRows, now) : mode === "widgets" ? widgetsView(shownRows, now) : listView(shownRows, view, now);
     box.append(viewNode);
     const bridge = scheduleBridge(view);
     if (bridge) box.append(bridge);
