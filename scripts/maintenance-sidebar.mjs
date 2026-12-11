@@ -158,6 +158,9 @@ async function visit(chromium, chrome, web, panel, key, upgrade) {
     await frame.locator("body[data-wb-tab=tasks]").waitFor({ timeout: 25_000 });
     const loaded = () => body.evaluate(() => ({
       script: globalThis.wbUpgradeFixture,
+      bootstrap: globalThis.wbBootstrapFixture,
+      dependency: globalThis.wbExtraFixture,
+      dependencyBeforeApp: globalThis.wbExtraBeforeApp,
       css: getComputedStyle(document.body).getPropertyValue("--wb-upgrade-fixture").trim(),
       build: new URL(location.href).searchParams.get("wb-build")
     }));
@@ -192,13 +195,39 @@ async function visit(chromium, chrome, web, panel, key, upgrade) {
     assert.notEqual(last, next);
     await checkUpgrade(last, "fixture-c");
 
+    // The next two releases leave app.js and CSS untouched. A fresh build
+    // marker alone is not evidence that the new entry script ran.
+    const checkBootstrap = async (build, mark, extra) => {
+      await pollUntil(async () => {
+        try {
+          const value = await loaded();
+          return value.build === build && value.bootstrap === mark
+            && value.script === "fixture-c" && value.css === "fixture-c"
+            && value.dependency === extra && (extra === undefined || value.dependencyBeforeApp === true);
+        } catch (e) {
+          if (!/execution context was destroyed|cannot find context/i.test(e.message)) throw e;
+          return false;
+        }
+      }, "actual bootstrap/dependency " + mark, 35_000);
+      await frame.locator("body[data-wb-tab=tasks]").waitFor({ timeout: 25_000 });
+      assert.equal(await body.getAttribute("data-wb-tab"), "tasks");
+    };
+    const bootOnly = upgrade("fixture-d");
+    assert.notEqual(bootOnly, last);
+    await checkBootstrap(bootOnly, "fixture-d", undefined);
+    const withDependency = upgrade("fixture-e");
+    assert.notEqual(withDependency, bootOnly);
+    await checkBootstrap(withDependency, "fixture-e", "fixture-e");
+    assert.equal((await status()).config.spread, 14);
+    assert.equal((await status()).jobs.filter(j => j.actions.includes("sweep")).length, 1);
+
     const standalone = await ctx.newPage();
     await standalone.goto(panel, { waitUntil: "domcontentloaded", timeout: 20_000 });
     await standalone.locator(".wb-top-nav [data-tab=tasks]").click({ timeout: 15_000 });
     await standalone.reload({ waitUntil: "domcontentloaded" });
     await standalone.locator("body[data-wb-tab=tasks]").waitFor({ timeout: 20_000 });
     assert.deepEqual(errors, []);
-    return ["save-in-settings", "task-reload", "standalone-tab", "settings-during-upgrade", "two-asset-upgrades"];
+    return ["save-in-settings", "task-reload", "standalone-tab", "settings-during-upgrade", "two-asset-upgrades", "bootstrap-only-upgrade", "bootstrap-new-dependency"];
   } finally {
     await browser.close();
   }
@@ -348,14 +377,33 @@ async function main([source, dir, mode]) {
 
 // Only invoked inside the isolated Magpie fixture, with synthetic state.
 async function upgradeFixture(mark) {
-  assert.match(mark, /^fixture-[bc]$/);
+  assert.match(mark, /^fixture-[bcde]$/);
   const root = "/tmp/magpie-workbuddy-plus/page";
   const file = join(root, "data.js");
   const { writePage, pageBuild } = await import("/tmp/magpie-workbuddy-plus/board.mjs");
   const view = JSON.parse(readFileSync(file, "utf8").match(/^globalThis\.WBPLUS = (.*);$/m)[1]);
-  const app = join(root, "app.js"), css = join(root, "style.css");
-  replaceFixture(app, readFileSync(app, "utf8") + `\nglobalThis.wbUpgradeFixture = ${JSON.stringify(mark)};\n`);
-  replaceFixture(css, readFileSync(css, "utf8") + `\nbody { --wb-upgrade-fixture: ${mark}; }\n`);
+  if (mark === "fixture-b" || mark === "fixture-c") {
+    const app = join(root, "app.js"), css = join(root, "style.css");
+    replaceFixture(app, readFileSync(app, "utf8") + `\nglobalThis.wbUpgradeFixture = ${JSON.stringify(mark)};\n`);
+    replaceFixture(css, readFileSync(css, "utf8") + `\nbody { --wb-upgrade-fixture: ${mark}; }\n`);
+  } else {
+    const index = join(root, "index.html"), document = readFileSync(index, "utf8");
+    const match = document.match(/<script src="(bootstrap-[a-f0-9]{12}\.js)" defer><\/script>/);
+    assert.ok(match, "missing versioned bootstrap");
+    const old = match[1];
+    let loader = readFileSync(join(root, old), "utf8").replace(/^globalThis\.wbBootstrapFixture = .*;\n/m, "");
+    loader = `globalThis.wbBootstrapFixture = ${JSON.stringify(mark)};\n` + loader;
+    if (mark === "fixture-e") {
+      const before = '"requests.js", "app.js"';
+      assert.ok(loader.includes(before));
+      loader = loader.replace(before, '"requests.js", "fixture-extra.js", "app.js"');
+      replaceFixture(join(root, "fixture-extra.js"), `globalThis.wbExtraFixture = ${JSON.stringify(mark)};\nglobalThis.wbExtraBeforeApp = globalThis.wbUpgradeFixture === undefined;\n`);
+    }
+    const name = `bootstrap-${createHash("sha256").update(loader).digest("hex").slice(0, 12)}.js`;
+    assert.notEqual(name, old);
+    replaceFixture(join(root, name), loader);
+    replaceFixture(index, document.replace(`src="${old}"`, `src="${name}"`));
+  }
   writePage(file, view);
   process.stdout.write(pageBuild(root, "data.js"));
 }

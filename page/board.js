@@ -220,7 +220,7 @@
   const setMode = next => { mode = next; savedView.set(next); if (next !== "rings") focus = null; again(); };
 
   const kinds = { daily: "活跃 · 旅行 · 福利", tasks: "成长任务", sweep: "补领清扫", night: "夜猫子", "intl-daily": "活跃 · 签到 · 福利", "intl-web": "网页会话" };
-  const slotStates = { succeeded: ["完成", "ok"], partial: ["部分失败", "warn"], failed: ["失败", "urgent"], deferred: ["稍后重试", "warn"], running: ["执行中", "go"], queued: ["排队中", "go"], interrupted: ["中断", "warn"], cancelled: ["已停止", ""], upcoming: ["待执行", ""], pending: ["等待补跑", "warn"], missed: ["已错过", ""] };
+  const slotStates = { succeeded: ["完成", "ok"], partial: ["部分失败", "warn"], failed: ["失败", "urgent"], deferred: ["稍后重试", "warn"], running: ["执行中", "go"], queued: ["排队中", "go"], interrupted: ["中断", "warn"], cancelled: ["已停止", ""], skipped: ["已跳过", ""], upcoming: ["待执行", ""], pending: ["等待补跑", "warn"], missed: ["已错过", ""] };
 
   function scheduleSwitch(name, intl, on, pausedBySync) {
     const b = el("button", "wb-switch"), state = el("span", "wb-switch-state", on ? "运行中" : "已暂停");
@@ -364,7 +364,7 @@
     detail.ontoggle = () => detail.open ? recordsOpen.add(job.id) : recordsOpen.delete(job.id);
     const [state, tone] = slotStates[job.status] || [job.status, ""], channels = jobChannels(job);
     const channel = channels.length === 1 ? channelNames.find(([k]) => k === channels[0])[1] : "混合";
-    const counts = job.counts?.total ? `成功 ${job.counts.succeeded} / 失败 ${job.counts.failed}` : `${job.accounts?.length || 0} 个账号`;
+    const counts = job.counts?.total ? `成功 ${job.counts.succeeded} / 失败 ${job.counts.failed}${job.counts.skipped ? ` / 跳过 ${job.counts.skipped}` : ""}` : `${job.accounts?.length || 0} 个账号`;
     body.append(el("span", "wb-record-channel", channel), el("strong", undefined, jobLabel(job)), el("span", "wb-sub", counts));
     summary.append(el("span", `wb-record-state ${tone}`, state), body, el("time", "wb-record-time", when(Date.parse(job.finished || job.started || job.created))));
     if (job.retryOf || job.attempt) content.append(el("p", "wb-sub", job.attempt ? `定时第 ${job.attempt}/3 次执行 · 失败后至少等待 15 分钟补跑` : "本次由失败记录手动重试"));

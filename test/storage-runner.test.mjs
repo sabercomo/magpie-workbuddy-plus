@@ -417,7 +417,9 @@ test("Magpie task execution stops a 429 retry during backoff without reporting s
   assert.equal(job.results[0]?.ok, false);
   assert.equal(job.results[0]?.skipped, true);
   assert.equal(job.retries.length, 1);
-  assert.notEqual(job.status, "succeeded");
+  assert.equal(job.status, "skipped");
+  assert.deepEqual(job.counts, { succeeded: 0, failed: 0, limited: 0, total: 1, skipped: 1 });
+  assert.throws(() => f.runner.retry(job.id), /没有需要重试的操作/);
   assert.deepEqual(f.runner.state.networkByRoute || {}, {});
   f.set("u3", true); f.seen.length = 0;
   f.request = null;
@@ -439,7 +441,8 @@ test("Magpie task execution lets an in-flight response finish but blocks the nex
   assert.deepEqual(f.forUid("u4"), [path, "/activity/growth/streak", "/v2/activity/growth/energy"]);
   assert.equal(job.queue.find(r => r.account === "intl:u3").status, "skipped");
   assert.equal(job.queue.find(r => r.account === "intl:u4").status, "succeeded");
-  assert.equal(job.status, "partial");
+  assert.equal(job.status, "succeeded");
+  assert.deepEqual(job.counts, { succeeded: 1, failed: 0, limited: 0, total: 2, skipped: 1 });
   f.assertAuth();
 });
 
@@ -2439,5 +2442,36 @@ test("queued task with unreadable Magpie switches settles without rejecting the 
   await settled(r);
   assert.equal(next.status, "succeeded");
   assert.deepEqual(f.forUid("u3"), ["/v2/activity/growth/tasks"]);
+  f.assertAuth();
+});
+
+test("final task records count only real failures and keep unreadable switches retryable", () => {
+  const intentional = { ok: false, skipped: true, skipReason: "disabled" };
+  const unavailable = { ok: false, skipped: true, skipReason: "switch-unreadable" };
+  assert.deepEqual(jobOutcome([{ ok: false }, intentional]), {
+    status: "failed", counts: { succeeded: 0, failed: 1, limited: 0, total: 2, skipped: 1 }
+  });
+  assert.equal(jobOutcome([unavailable]).status, "failed");
+  assert.equal(jobOutcome([intentional], true).status, "cancelled");
+});
+
+test("manual retry targets real task failures, not a deliberately skipped login", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t), path = "/v2/activity/growth/tasks", b = f.block("u3", path);
+  f.request = (uid, requestPath) => uid === "u4" && requestPath === path
+    ? Response.json({ code: 400, message: "fixture failure" }, { status: 400 })
+    : f.respond("https://fixture.test" + requestPath);
+  const job = f.runner.submit(["inspect"], ["intl:u3", "intl:u4"]);
+  await b.entered.promise;
+  try { f.set("u3", false); } finally { b.gate.resolve(); }
+  await settled(f.runner);
+  assert.equal(job.status, "failed");
+  assert.deepEqual(job.counts, { succeeded: 0, failed: 1, limited: 0, total: 2, skipped: 1 });
+  assert.equal(f.runner.boardView().jobs.find(j => j.id === job.id).counts.skipped, 1);
+  f.set("u3", true); f.seen.length = 0; f.request = null;
+  const retry = f.runner.retry(job.id);
+  await settled(f.runner);
+  assert.deepEqual(retry.accounts, ["intl:u4"]);
+  assert.deepEqual(f.forUid("u3"), []);
+  assert.equal(retry.status, "succeeded");
   f.assertAuth();
 });
