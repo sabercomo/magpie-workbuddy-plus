@@ -1566,16 +1566,41 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
     [pubCtx, pubNodes, async view => { pubBoard = view; await polls.get(15000)(); }, false]
   ]) {
     const view = makeView(), person = view.accounts[0];
-    Object.assign(person, { name: "Same", reloginTarget: "a".repeat(64) });
-    const enterprise = { ...person, id: "cn:u1:enterprise:fixture", enterprise: true, reloginTarget: "b".repeat(64) };
+    Object.assign(person, { name: "Same", expires: clock - 1, reloginTarget: "a".repeat(64) });
+    const enterprise = { ...person, id: "cn:u1:enterprise:fixture", enterprise: true, expires: clock + 60_000, balance: undefined,
+      errors: { balance: "/billing/meter: HTTP 401，Unauthorized" }, reloginTarget: "b".repeat(64) };
     const old = { ...person, id: "cn:old", reloginTarget: undefined };
-    view.accounts.push(enterprise, old);
-    await repaint(view); context.WBBoard.goTab("accounts");
+    const healthy = { ...person, id: "cn:healthy", expires: clock + 60_000, health: { state: "normal" }, errors: { usage: "/usage: HTTP 401，Unauthorized" } };
+    const network = { ...healthy, id: "cn:network", balance: undefined, errors: { balance: "fetch failed" }, renewalIssue: "network_failed" };
+    const paused = { ...healthy, id: "cn:paused", paused: true, health: { state: "paused" }, errors: {} };
+    view.accounts.push(enterprise, old, healthy, network, paused);
+    await repaint(view); context.WBBoard.setMode("list"); context.WBBoard.goTab("board");
     const root = nodes.get("board");
+    const boardRow = id => walk(root, node => node.className === "wb-acct" && node.children[1]?.id === `wb-detail-${id.replace(/[^\w-]/g, "_")}`);
+    const boardOpen = id => walk(boardRow(id), node => node.className === "wb-account-detail-action wb-relogin-open");
+    for (const account of [old, healthy, network, paused]) assert.equal(boardOpen(account.id), undefined);
+    assert.ok(boardOpen(person.id), "the board shows re-login when credentials expire");
+    const notice = walk(boardRow(enterprise.id), node => node.className === "wb-board-login-line");
+    assert.match(textOf(notice), /登录可能已失效.*重新登录/);
+    const rowToggle = walk(boardRow(enterprise.id), node => node.className === "wb-board-row-toggle");
+    assert.equal(rowToggle.getAttribute("aria-expanded"), "false");
+    boardOpen(enterprise.id).onclick();
+    const menu = walk(boardRow(enterprise.id), node => node.className === "wb-relogin-choices");
+    assert.match(textOf(menu), /手动打开登录地址.*使用 Magpie 浏览器配置/);
+    assert.equal(walk(boardRow(enterprise.id), node => node.className === "wb-board-row-toggle").getAttribute("aria-expanded"), "false");
+    boardOpen(enterprise.id).onclick();
+    walk(boardRow(enterprise.id), node => node.className === "wb-board-row-toggle").onclick();
+    assert.equal(boardRow(enterprise.id).children[1].className, "wb-detail open", "clicking the row still expands account details");
+
+    context.WBBoard.goTab("accounts");
     const row = id => walk(root, node => node.dataset?.account === id);
     const open = id => walk(row(id), node => node.className === "wb-account-detail-action wb-relogin-open");
     assert.equal(open(old.id), undefined, "old backend without a selector offers no re-login");
-    assert.ok(open(person.id)); assert.ok(open(enterprise.id));
+    assert.equal(open(healthy.id), undefined, "a healthy account with an unrelated read error offers no re-login");
+    assert.equal(open(network.id), undefined, "a network failure does not imply a signed-out account");
+    assert.equal(open(paused.id), undefined, "pausing tasks does not sign the account out");
+    assert.ok(open(person.id), "expired credentials need re-login");
+    assert.ok(open(enterprise.id), "a current balance 401 needs re-login even before the recorded expiration");
     open(enterprise.id).onclick();
     const choice = walk(row(enterprise.id), node => node.className === "wb-account-detail-action wb-relogin-option" && node.textContent === (noOpen ? "手动打开登录地址（推荐）" : "使用 Magpie 浏览器配置"));
     assert.ok(choice); await choice.onclick();
@@ -1591,6 +1616,10 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
     await repaint({ ...view, signin: { ...waiting, status: "failed", url: undefined, finished: new Date(clock).toISOString(), message: "浏览器登录了其他账号" }, ...receipt });
     assert.match(textOf(root), /重新登录未完成.*其他账号/);
     assert.equal(open(enterprise.id).disabled, false);
+    await repaint({ ...view, accounts: view.accounts.map(a => a.id === enterprise.id ? { ...a, errors: {}, balance: { balance: 12, size: 25, packages: [] } } : a), ...receipt });
+    assert.equal(open(enterprise.id), undefined, "recovery removes the re-login control on the next snapshot");
+    context.WBBoard.goTab("board");
+    assert.equal(boardOpen(enterprise.id), undefined, "recovery also removes the board action");
   }
   assert.equal(pageWrites.length, 1);
   assert.equal(panelWrites.length, 1);
