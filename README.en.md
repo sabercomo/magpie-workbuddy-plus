@@ -565,6 +565,12 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.43 changes**
+
+- Fixed the fallback link for “Add account”: Plus now waits for a complete line before showing the URL, even if Magpie writes it in chunks. This applies to both China and international accounts ([#74](https://github.com/sabercomo/magpie-workbuddy-plus/pull/74)).
+- Fixed the Magpie sidebar loading stale scripts or styles after an update. The sidebar defers the upgrade reload while Settings is open or an operation is awaiting confirmation ([#73](https://github.com/sabercomo/magpie-workbuddy-plus/pull/73)).
+- If npm publishing is interrupted, rerunning the workflow checks any existing package and resumes install verification without uploading the same version again ([#72](https://github.com/sabercomo/magpie-workbuddy-plus/pull/72)).
+
 **v0.8.42 changes**
 
 - When an account is disabled in Magpie, Plus no longer starts queued polling, rate-limit retries, or later model reads for that account. Requests already sent can finish.

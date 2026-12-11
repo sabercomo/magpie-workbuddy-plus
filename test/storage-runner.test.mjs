@@ -8,6 +8,7 @@ import { defaults, navigationTabs, accounts, calendar, initialize, intlSchedules
 import { WorkBuddyClient, isRestricted } from "../client.mjs";
 import { dropped } from "../network.mjs";
 import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { createHash } from "node:crypto";
 import { Runner, jobOutcome, magpieBin, repositoryCommand, shifted } from "../runner.mjs";
 import { createService, answering, claimMarker, portTaken, windowsProcessStart } from "../server.mjs";
@@ -1254,6 +1255,67 @@ test("add account continues only the official Magpie login prompt, once per clic
     assert.deepEqual([runner.signin.status, runner.signin.message], ["failed", "Error: sign-in timed out"]);
   }
   assert.equal(calls.length, 2, "never retries login on its own");
+});
+
+test("add account publishes a complete backup URL across pipe chunks only", t => {
+  const p = fixture(t);
+  for (const [realm, host] of [["cn", "www.workbuddy.cn"], ["intl", "www.workbuddy.ai"]]) {
+    for (const stream of ["stdout", "stderr"]) {
+      const url = `https://${host}/login?state=fixture%2Babc&code_challenge=xyz`;
+      const line = `\x1b[2m${url}\x1b[0m\r\n`;
+      for (const split of [1, 3, 4, 8, 13, line.indexOf("fixture") + 3, line.indexOf("%2B") + 2, line.indexOf("&") + 1, line.length - 4, line.length - 1]) {
+        const child = new EventEmitter(), answers = [];
+        child.stdout = new PassThrough(); child.stderr = new PassThrough();
+        child.stdin = new EventEmitter(); child.stdin.end = value => answers.push(value);
+        const runner = new Runner(p.dir, {}, { spawner: () => child, magpie: () => "/fake/magpie" });
+        runner.login(realm);
+        child.stderr.write("Sign in anyway? [y/N] \n");
+        child.stdout.write("Sign in any");
+        assert.deepEqual(answers, []);
+        child.stdout.write("way? [y/N] ");
+        assert.deepEqual(answers, ["y\n"]);
+        child.stdout.write("\nSign in anyway? [y/N] \n");
+        assert.deepEqual(answers, ["y\n"], "confirmation is sent only once");
+        child[stream].write(line.slice(0, split));
+        assert.equal(runner.boardView().signin.url, undefined, `partial ${realm}/${stream} at ${split}`);
+        child.emit("exit", 1);
+        child[stream === "stdout" ? "stderr" : "stdout"].write("unrelated output\n");
+        child[stream].write(line.slice(split));
+        assert.equal(runner.boardView().signin.url, url);
+        child[stream].write("https://example.test/not-the-first-link\n");
+        assert.equal(runner.boardView().signin.url, url);
+        child.stderr.write("Error: sign-in timed out\n");
+        child.emit("close", 1);
+        assert.deepEqual([runner.signin.status, runner.signin.message], ["failed", "Error: sign-in timed out"]);
+        child.stdout.destroy(); child.stderr.destroy();
+      }
+    }
+  }
+});
+
+test("add account keeps long backup URLs separate from diagnostics and drops oversized lines", t => {
+  const p = fixture(t), child = new EventEmitter();
+  child.stdout = new PassThrough(); child.stderr = new PassThrough();
+  const runner = new Runner(p.dir, {}, { spawner: () => child, magpie: () => "/fake/magpie" });
+  runner.login();
+  child.stdout.write("x".repeat(70000));
+  child.stdout.write("https://example.test/oversized-line\n");
+  assert.equal(runner.boardView().signin.url, undefined);
+  const url = `https://www.workbuddy.cn/login?state=${"a".repeat(6000)}&code_challenge=fixture`;
+  child.stderr.write(url.slice(0, 4500));
+  child.stdout.write("independent output\n");
+  assert.equal(runner.boardView().signin.url, undefined);
+  child.stderr.write(url.slice(4500));
+  assert.equal(runner.boardView().signin.url, undefined);
+  child.stderr.write("\n");
+  assert.equal(runner.boardView().signin.url, url);
+  const error = Buffer.from("Error: 登录超时\n");
+  const split = error.indexOf(Buffer.from("登")) + 1;
+  child.stderr.write(error.subarray(0, split));
+  child.stderr.write(error.subarray(split));
+  child.emit("close", 1);
+  assert.deepEqual([runner.signin.status, runner.signin.message], ["failed", "Error: 登录超时"]);
+  child.stdout.destroy(); child.stderr.destroy();
 });
 
 test("the GitHub sidebar request opens only the fixed repository and is not replayed", { timeout: 5000 }, async t => {
