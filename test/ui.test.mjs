@@ -1561,10 +1561,11 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
     if (predicate(node)) return node;
     return node.children?.map(child => walk(child, predicate)).find(Boolean);
   };
-  for (const [context, nodes, repaint, noOpen] of [
+  for (const [context, nodes, repaint, sandbox] of [
     [pageCtx, pageNodes, async view => { pageCtx.WBPLUS = view; vm.runInContext("paint()", pageCtx); }, true],
     [pubCtx, pubNodes, async view => { pubBoard = view; await polls.get(15000)(); }, false]
   ]) {
+    const noOpen = !sandbox; // Use the official flow in Magpie and exercise the fallback in the panel.
     const view = makeView(), person = view.accounts[0];
     Object.assign(person, { name: "Same", expires: clock - 1, reloginTarget: "a".repeat(64) });
     const enterprise = { ...person, id: "cn:u1:enterprise:fixture", enterprise: true, expires: clock + 60_000, balance: undefined,
@@ -1586,7 +1587,11 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
     assert.equal(rowToggle.getAttribute("aria-expanded"), "false");
     boardOpen(enterprise.id).onclick();
     const menu = walk(boardRow(enterprise.id), node => node.className === "wb-relogin-choices");
-    assert.match(textOf(menu), /手动打开登录地址.*使用 Magpie 浏览器配置/);
+    const assertChoices = menu => {
+      assert.deepEqual(menu.children.map(option => option.textContent), ["通过 WorkBuddy 插件登录", "手动打开登录地址"]);
+      assert.deepEqual(menu.children.map(option => option.children.map(child => child.textContent)), [["推荐"], []]);
+    };
+    assertChoices(menu);
     assert.equal(walk(boardRow(enterprise.id), node => node.className === "wb-board-row-toggle").getAttribute("aria-expanded"), "false");
     boardOpen(enterprise.id).onclick();
     walk(boardRow(enterprise.id), node => node.className === "wb-board-row-toggle").onclick();
@@ -1602,13 +1607,15 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
     assert.ok(open(person.id), "expired credentials need re-login");
     assert.ok(open(enterprise.id), "a current balance 401 needs re-login even before the recorded expiration");
     open(enterprise.id).onclick();
-    const choice = walk(row(enterprise.id), node => node.className === "wb-account-detail-action wb-relogin-option" && node.textContent === (noOpen ? "手动打开登录地址（推荐）" : "使用 Magpie 浏览器配置"));
+    const accountMenu = walk(row(enterprise.id), node => node.className === "wb-relogin-choices");
+    assertChoices(accountMenu);
+    const choice = accountMenu.children[noOpen ? 1 : 0];
     assert.ok(choice); await choice.onclick();
-    const payload = noOpen ? pageWrites.at(-1) : panelWrites.at(-1);
+    const payload = sandbox ? pageWrites.at(-1) : panelWrites.at(-1);
     assert.equal(payload.realm, "cn"); assert.equal(payload.account, enterprise.reloginTarget); assert.equal(payload.noOpen, noOpen);
-    if (noOpen) assert.equal(payload.action, "relogin");
+    if (sandbox) assert.equal(payload.action, "relogin");
     const waiting = { status: "waiting", realm: "cn", account: enterprise.reloginTarget, accountName: enterprise.name, enterprise: true, noOpen, started: new Date(clock).toISOString(), url: "https://example.test/fixture" };
-    const receipt = noOpen ? { request: { id: payload.id, action: "relogin", ok: true } } : {};
+    const receipt = sandbox ? { request: { id: payload.id, action: "relogin", ok: true } } : {};
     await repaint({ ...view, signin: waiting, ...receipt });
     assert.equal(open(person.id).disabled, true); assert.equal(open(enterprise.id).disabled, true);
     assert.ok(textOf(root).includes("Same（企业账号）"));
@@ -1616,7 +1623,20 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
     await repaint({ ...view, signin: { ...waiting, status: "failed", url: undefined, finished: new Date(clock).toISOString(), message: "浏览器登录了其他账号" }, ...receipt });
     assert.match(textOf(root), /重新登录未完成.*其他账号/);
     assert.equal(open(enterprise.id).disabled, false);
-    await repaint({ ...view, accounts: view.accounts.map(a => a.id === enterprise.id ? { ...a, errors: {}, balance: { balance: 12, size: 25, packages: [] } } : a), ...receipt });
+    const done = { ...waiting, status: "done", url: undefined, finished: new Date(clock).toISOString() };
+    for (const sync of ["checking", "unverified"]) {
+      await repaint({ ...view, signin: { ...done, sync }, accounts: view.accounts.map(a => a.id === enterprise.id ? { ...a, loginSync: sync } : a), ...receipt });
+      assert.equal(open(enterprise.id).disabled, true, "saved credentials with a stale snapshot cannot start another login");
+      assert.equal(open(person.id).disabled, false, "verification only locks the selected account");
+      assert.match(textOf(row(enterprise.id)), /正在同步|待核验/);
+      context.WBBoard.goTab("board");
+      assert.equal(boardOpen(enterprise.id).disabled, true);
+      context.WBBoard.goTab("accounts");
+    }
+    await repaint({ ...view, signin: { ...done, sync: "rejected" }, ...receipt });
+    assert.equal(open(enterprise.id).disabled, false, "a fresh 401 allows retry");
+    await repaint({ ...view, signin: { ...done, sync: "verified" }, accounts: view.accounts.map(a => a.id === enterprise.id ? { ...a, errors: {}, balance: { balance: 12, size: 25, packages: [] } } : a), ...receipt });
+    assert.match(textOf(root), /登录状态已恢复，看板已更新/);
     assert.equal(open(enterprise.id), undefined, "recovery removes the re-login control on the next snapshot");
     context.WBBoard.goTab("board");
     assert.equal(boardOpen(enterprise.id), undefined, "recovery also removes the board action");

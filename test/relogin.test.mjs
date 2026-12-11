@@ -9,7 +9,7 @@ import { Runner, magpieDataDir } from "../runner.mjs";
 import { createService } from "../server.mjs";
 import { defaults, readJSON, writeJSON, initialize } from "../storage.mjs";
 
-function setup(t, options = {}) {
+function setup(t, options = {}, clientOptions = null) {
   const dir = mkdtempSync(join(tmpdir(), "wb-relogin-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   initialize(dir);
@@ -22,7 +22,7 @@ function setup(t, options = {}) {
   const config = { ...defaults, magpieDir, disabledAccounts: ["cn:u1"], pausedAccounts: ["cn:u1"], enabled: false, intlEnabled: false };
   writeJSON(configFile, config);
   const calls = [], refreshed = [];
-  const runner = new Runner(dir, { fetcher: () => { throw new Error("network is forbidden"); } }, { magpie: () => "/fake/magpie", magpieData: () => magpieDir, spawner: (bin, args, opts) => {
+  const runner = new Runner(dir, clientOptions || { fetcher: () => { throw new Error("network is forbidden"); } }, { magpie: () => "/fake/magpie", magpieData: () => magpieDir, spawner: (bin, args, opts) => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.stdin = new EventEmitter();
     child.stdin.end = () => {};
@@ -30,7 +30,7 @@ function setup(t, options = {}) {
     return child;
   }, ...options });
   // A spy at the read-only refresh boundary; no vendor requests are allowed.
-  runner.refreshBoard = () => { refreshed.push({ stale: runner.boardStale, snapshot: runner.modelSnapshot, auth: readJSON(file) }); return Promise.resolve(runner.board); };
+  if (!clientOptions) runner.refreshBoard = () => { refreshed.push({ stale: runner.boardStale, snapshot: runner.modelSnapshot, auth: readJSON(file) }); return Promise.resolve(runner.board); };
   const target = (realm, enterprise = false) => runner.status().accounts.find(a => a.realm === realm && a.enterprise === enterprise)?.reloginTarget;
   const update = (key, changes) => { const saved = readJSON(file); saved[key] = { ...saved[key], ...changes }; writeJSON(file, saved); return saved; };
   const finish = (code = 1) => calls.at(-1).child.emit("close", code);
@@ -224,4 +224,66 @@ test("official data where preflight checks the real child profile on POSIX", { s
   await once(child,"close");
   assert.equal(f.runner.signin.status,"done");
   assert.deepEqual(readJSON(join(f.dir,"preflight-argv.json")),["plugin","login","workbuddy","1","--account","workbuddy#person","--no-open"]);
+});
+
+// Exercise actual collection and publication rather than a refresh spy.
+for (const finalCode of [200, 401]) test(`relogin verifies the current credential generation, then handles a fresh ${finalCode}`, { timeout: 15000 }, async t => {
+  const old = Promise.withResolvers(), oldEntered = Promise.withResolvers();
+  const fresh = Promise.withResolvers(), freshEntered = Promise.withResolvers();
+  t.after(() => { old.resolve(); fresh.resolve(); });
+  let blockOld = false, blockFresh = true, result = 503;
+  const f = setup(t, {}, { gap: 0, fetcher: async (url, init) => {
+    const path = new URL(url).pathname, token = new Headers(init.headers).get("authorization");
+    if (path === "/billing/meter/get-enterprise-user-usage") {
+      if (token === "Bearer fixture-ent") {
+        if (blockOld) { oldEntered.resolve(); await old.promise; }
+        return Response.json({}, { status: 401 });
+      }
+      assert.equal(token, "Bearer fixture-ent-new");
+      if (blockFresh) { freshEntered.resolve(); await fresh.promise; }
+      return result === 200 ? Response.json({ code: 0, data: { limitNum: 25, credit: 13 } }) : Response.json({}, { status: result });
+    }
+    return Response.json({ code: 0, data: { Accounts: [], tasks: [], data: [] } });
+  } });
+  const r = f.runner, target = f.target("cn", true);
+  // Keep the expiry unchanged: a newer timestamp alone cannot establish recovery.
+  const expiry = Date.now() + 3600_000;
+  f.update("workbuddy#ent", { expires: expiry });
+  const current = () => r.boardView().accounts.find(a => a.reloginTarget === target);
+  await r.refreshBoard();
+  assert.match(current().errors.balance, /HTTP 401/);
+  blockOld = true;
+  const reading = r.refreshBoard(); await oldEntered.promise;
+  r.relogin("cn", target);
+  const saved = f.update("workbuddy#ent", { access: "fixture-ent-new" });
+  f.finish(0);
+  assert.equal(r.signin.status, "done");
+  assert.equal(current().loginSync, "checking");
+  assert.throws(() => r.relogin("cn", target), /先刷新看板/);
+  assert.equal(f.calls.length, 1);
+  old.resolve(); await reading; await freshEntered.promise;
+  assert.equal(current().loginSync, "checking");
+  assert.match(current().errors.balance, /HTTP 401/);
+  assert.ok(r.boardView().accounts.some(a => a.reloginTarget !== target && !a.loginSync));
+  assert.throws(() => r.relogin("cn", target), /先刷新看板/);
+  const pending = r.boarding;
+  fresh.resolve(); await pending;
+  assert.equal(current().loginSync, "unverified");
+  assert.equal(r.signin.sync, "unverified");
+  assert.throws(() => r.relogin("cn", target), /先刷新看板/);
+  result = finalCode; blockFresh = false;
+  await r.refreshBoard();
+  assert.equal(current().loginSync, undefined);
+  assert.equal(r.signin.sync, finalCode === 200 ? "verified" : "rejected");
+  assert.equal(current().expires, expiry);
+  if (finalCode === 200) assert.equal(current().balance.balance, 12);
+  else {
+    assert.match(current().errors.balance, /HTTP 401/);
+    assert.equal(r.relogin("cn", target).status, "waiting");
+    assert.equal(f.calls.length, 2);
+    f.finish(1); if (r.boarding) await r.boarding;
+  }
+  assert.deepEqual(readJSON(f.file), saved);
+  assert.deepEqual(readJSON(f.configFile), f.config);
+  assert.doesNotMatch(JSON.stringify(r.boardView()), /fixture-ent-new|fixture-refresh|loginGeneration/);
 });
