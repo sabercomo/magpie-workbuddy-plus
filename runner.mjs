@@ -190,6 +190,8 @@ export class Runner {
     this.magpieData = magpieData;
     this.signin = null;
     this.signinRun = null;
+    // A saved login is not a verified login until a current-generation read completes.
+    this.reloginChecks = new Map();
     this.dir = dir;
     this.clientOptions = clientOptions;
     this.hostConfig = hostConfig;
@@ -283,9 +285,9 @@ export class Runner {
   // between board refreshes.
   boardView() {
     const config = this.config(), found = checkins(config), at = new Date(), now = +at, { day } = calendar(at, config.timezone);
-    let usageHistory = {}, logins = [];
+    let usageHistory = {}, logins = [], loginsKnown = false;
     try {
-      logins = this.list(config);
+      logins = this.list(config); loginsKnown = true;
       usageHistory = this.usageHistory.public(config, logins.filter(a => !a.magpieOff));
     } catch {}
     const renewals = workbuddyRenewalIssues(config, logins);
@@ -322,15 +324,17 @@ export class Runner {
       accounts: rows.map(({ key, reloginTarget: selected, ...a }) => {
         const row = this.withLedger(a, key, found, day, config.timezone, now);
         const live = selected && logins.find(login => login.id === a.id && login.key === key && reloginTarget(config, login) === selected);
+        const loginSync = (live || !loginsKnown) && this.reloginChecks.get(selected);
         // A successful portal read can still list tasks whose writes were refused as closed.
         const closed = this.campaignClosures.get(a.id);
         const restricted = this.state.restricted?.[a.id], webPaused = this.state.webPaused?.[a.id];
         return {
           ...row,
           ...(live ? { reloginTarget: reloginTarget(config, live) } : {}),
+          ...(loginSync ? { loginSync, expires: live?.auth.expires ?? a.expires } : {}),
           ...(closed && row.campaigns ? { campaigns: row.campaigns.filter(c => !(closed.get(c.code) > now)) } : {}),
           enabled: !config.disabledAccounts.includes(a.id),
-          health: this.accountHealth(a, config, day, today, now),
+          health: this.accountHealth(loginSync && live ? { ...a, expires: live.auth.expires } : a, config, day, today, now),
           ...(renewals.has(a.id) ? { renewalIssue: renewals.get(a.id) } : {}),
           paused: (config.pausedAccounts || []).includes(a.id),
           ...(restricted?.day === day ? { restricted: { at: restricted.at, message: restricted.message } } : {}),
@@ -377,6 +381,11 @@ export class Runner {
     if (typeof account !== "string" || !/^[a-f0-9]{64}$/.test(account)) throw new PageRejection("请选择有效的重登账号");
     return this.login(realm, { account, noOpen });
   }
+  setReloginCheck(account, state) {
+    if (state === "checking" || state === "unverified") this.reloginChecks.set(account, state);
+    else this.reloginChecks.delete(account);
+    if (this.signin?.status === "done" && this.signin.account === account) this.signin = { ...this.signin, sync: state };
+  }
   login(realm = "cn", { account, noOpen = account !== undefined } = {}) {
     if (!["cn", "intl"].includes(realm)) throw new PageRejection("未知的登录版本");
     if (typeof noOpen !== "boolean") throw new PageRejection("无效的浏览器选择");
@@ -394,6 +403,7 @@ export class Runner {
       try { target = this.list(config).find(a => a.realm === realm && reloginTarget(config, a) === account); }
       catch { throw new PageRejection("无法读取 Magpie 账号列表，请在供应商页检查"); }
       if (!target || target.magpieOff) throw new PageRejection("账号不存在、已被 Magpie 停用或版本不匹配，请刷新账号列表");
+      if (this.reloginChecks.has(account)) throw new PageRejection("新登录凭据已保存，请先刷新看板核验登录状态，或到 Magpie 供应商页检查");
       // The same slot name can exist in a second profile. Check the CLI's
       // actual directory before invoking a login, including portable installs.
       try {
@@ -470,6 +480,7 @@ export class Runner {
       }
       this.signinRun = null;
       this.signin = { status: ok ? "done" : "failed", realm, started, ...details, finished: new Date().toISOString(), ...(message ? { message } : {}) };
+      if (ok && target) this.setReloginCheck(account, "checking");
       if (ok || target) {
         // The previous board round may have captured the old credentials.
         // Refresh after it, even on targeted failure, without enabling jobs.
@@ -478,7 +489,12 @@ export class Runner {
           try { return Promise.resolve(this.refreshBoard()); } catch (e) { return Promise.reject(e); }
         };
         const reading = this.boarding;
-        (reading ? Promise.resolve(reading).then(refresh, refresh) : refresh()).catch(e => console.error(e));
+        (reading ? Promise.resolve(reading).then(refresh, refresh) : refresh()).catch(e => {
+          if (ok && target && this.reloginChecks.get(account) === "checking") {
+            this.setReloginCheck(account, "unverified"); this.publish();
+          }
+          console.error(e);
+        });
       }
       this.publish();
     });
@@ -580,6 +596,7 @@ export class Runner {
       // snapshot without advancing its age; the next refresh must try again.
       this.boardStale = true;
       this.modelSnapshot = null;
+      for (const [account, state] of this.reloginChecks) if (state === "checking") this.setReloginCheck(account, "unverified");
       return this.board;
     };
     const config = this.config();
@@ -587,6 +604,7 @@ export class Runner {
     try { list = this.list(config); }
     catch (e) {
       const previous = keepBoard(e);
+      this.publish();
       return this.boarding || Promise.resolve(previous);
     }
     const active = list.filter(a => !a.magpieOff);
@@ -621,6 +639,8 @@ export class Runner {
         }
       }
       const targets = active.filter(a => !ids?.length || ids.includes(a.id));
+      const checking = new Set(targets.map(a => reloginTarget(config, a)).filter(account => this.reloginChecks.has(account)));
+      for (const account of checking) this.setReloginCheck(account, "checking");
       const collected = new Array(targets.length);
       const limit = Math.max(1, Math.min(3, Number(config.concurrency) || 1, targets.length || 1));
       let cursor = 0;
@@ -629,6 +649,7 @@ export class Runner {
           const index = cursor++, account = targets[index];
           const guard = this.pollGuard(config, account, round);
           try { guard.beforeSend(); } catch { this.boardStale = true; continue; }
+          const generation = loginGeneration(account);
           const at = Date.now(), day = calendar(new Date(at), config.timezone).day;
           const saved = samples.get(account.id), history = saved?.day !== day || at - saved.at >= HISTORY_MAX_AGE;
           const row = await collect(account, new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions, taskCache: this.taskCache, beforeSend: guard.beforeSend }), config, memory[account.id] ||= {}, undefined, { history, usageIds: true });
@@ -642,7 +663,7 @@ export class Runner {
           else if (row.errors.tasks && snapshots[account.id] && Date.now() - snapshots[account.id].at < config.progressCacheHours * 3600_000) {
             row.tasks = { ...snapshots[account.id].tasks, cachedAt: snapshots[account.id].at };
           }
-          collected[index] = { row, key: account.key, selected: reloginTarget(config, account), saved, history, at, day };
+          collected[index] = { row, key: account.key, selected: reloginTarget(config, account), generation, saved, history, at, day };
         }
       }));
       this.flushUsageHistory();
@@ -674,8 +695,20 @@ export class Runner {
       const visibleRows = rows.filter(row => latest.get(row.id)?.key === row.key);
       if (visibleRows.length !== rows.length) this.boardStale = true;
       this.board = { at: Date.now(), accounts: visibleRows, models };
+      for (const { row, selected, generation } of collected.filter(Boolean)) {
+        const live = latest.get(row.id);
+        // An old round can have a newer board timestamp. Compare credential generations instead.
+        // Never publish the hashes or use them as account selectors.
+        if (!this.reloginChecks.has(selected) || !live || reloginTarget(config, live) !== selected || loginGeneration(live) !== generation) continue;
+        const signedOut = (row.expires > 0 && row.expires <= Date.now()) || (!row.balance && /^(?:[^:\n]+: )?HTTP 401(?:[，,]|$)/.test(row.errors.balance));
+        this.setReloginCheck(selected, signedOut ? "rejected" : row.balance && !row.errors.balance ? "verified" : "unverified");
+      }
       return this.board;
-    })().catch(keepBoard).finally(() => { this.boarding = null; this.publish(); });
+    })().catch(keepBoard).finally(() => {
+      this.boarding = null;
+      for (const [account, state] of this.reloginChecks) if (state === "checking") this.setReloginCheck(account, "unverified");
+      this.publish();
+    });
     this.publish();
     return this.boarding;
   }

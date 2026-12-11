@@ -496,7 +496,10 @@
       if (s.status === "waiting") {
         box.append(el("div", undefined, `正在等待 ${target} 重新登录。${s.noOpen ? "请将登录地址复制到对应账号的浏览器或无痕窗口。" : "请在 Magpie 打开的浏览器中完成登录。"}`));
         if (s.url) box.append(el("div", "wb-sub wb-url", `登录地址：${s.url}`));
-      } else box.append(el("div", undefined, s.status === "done" ? `${target}：已确认新的登录凭据，正在更新看板。` : `${target}：重新登录未完成：${s.message || "未知原因"}`));
+      } else {
+        const sync = { checking: "已确认新的登录凭据，正在更新看板。", unverified: "已保存新凭据，但登录状态尚未确认，请刷新看板。", verified: "登录状态已恢复，看板已更新。", rejected: "新凭据仍显示登录失效，请重新登录或检查 Magpie 供应商页。" };
+        box.append(el("div", undefined, s.status === "done" ? `${target}：${sync[s.sync] || sync.checking}` : `${target}：重新登录未完成：${s.message || "未知原因"}`));
+      }
       return box;
     }
     if (s.status === "waiting") {
@@ -552,8 +555,12 @@
         // plugin can do, so they do not raise reminders here.
         if (c.error) items.push({ tone: "soon", text: `${a.name}：${c.label}读取失败`, aside: c.error, order: 0.5 });
       }
-      for (const [part, message] of Object.entries(a.errors || {})) items.push({ tone: "urgent", text: `${a.name}：${parts[part] || part}读取失败`, aside: message, order: 0 });
-      if (a.expires && a.expires <= now) items.push({ tone: "urgent", text: `${a.name} 的登录已过期`, aside: "请在 Magpie「供应商」确认登录状态", order: 0 });
+      for (const [part, message] of Object.entries(a.errors || {})) {
+        if (a.loginSync && loginUnauthorized(message)) continue;
+        items.push({ tone: "urgent", text: `${a.name}：${parts[part] || part}读取失败`, aside: message, order: 0 });
+      }
+      if (a.loginSync) items.push({ tone: "soon", text: `${a.name}：${loginSyncNote(a)}`, order: 0 });
+      else if (a.expires && a.expires <= now) items.push({ tone: "urgent", text: `${a.name} 的登录已过期`, aside: "请在 Magpie「供应商」确认登录状态", order: 0 });
     }
     const unsigned = rows.map(a => [a, checked(a)]).filter(([, c]) => c && ["warn", "urgent"].includes(c.tone));
     if (unsigned.some(([a]) => a.checkin.outcome === "off")) items.push({ tone: "soon", text: "Magpie 的 WorkBuddy 每日签到没有开启", aside: "设置 › 用量 › 插件", order: 1 });
@@ -686,18 +693,19 @@
     abnormal: ["仅看异常", "异常", "暂无异常账号"]
   };
   let accountScope = "all";
-  const accountHealthLabels = { normal: "正常", disabled: "已停用", paused: "任务已暂停", expired: "登录已过期", restricted: "账号受限", limited: "请求退避", quota: "模型额度用完", failed: "连续失败", attention: "执行失败" };
+  const accountHealthLabels = { normal: "正常", disabled: "已停用", paused: "任务已暂停", expired: "登录已过期", checking: "登录待核验", restricted: "账号受限", limited: "请求退避", quota: "模型额度用完", failed: "连续失败", attention: "执行失败" };
   const renewalNotes = new Map([
     ["server_rejected", "服务器拒绝续期，请到 Magpie官方插件重新登录"],
     ["network_failed", "网络失败"],
     ["save_failed", "续期成功，但新登录未保存，请检查 Magpie"]
   ]);
   const loginUnauthorized = message => /^(?:[^:\n]+: )?HTTP 401(?:[，,]|$)/.test(message);
-  const renewalNote = (a, errors) => renewalNotes.get(a.renewalIssue)
+  const loginSyncNote = a => a.loginSync === "checking" ? "新凭据已保存，正在同步" : a.loginSync === "unverified" ? "登录状态待确认，请刷新看板" : null;
+  const renewalNote = (a, errors) => loginSyncNote(a) ?? renewalNotes.get(a.renewalIssue)
     ?? (errors.some(loginUnauthorized) ? "登录可能已失效，请到 Magpie官方插件检查" : null);
   const accountHealthGroup = state => state === "normal" ? "normal" : ["paused", "disabled"].includes(state) ? "paused" : state === "failed" ? "failed" : "attention";
   const accountHealthTone = state => state === "normal" ? "ok" : ["failed", "expired"].includes(state) ? "urgent" : ["paused", "disabled"].includes(state) ? "neutral" : "warn";
-  const accountState = (a, now) => a.health?.state || (a.enabled === false ? "disabled" : a.paused ? "paused" : a.expires && a.expires <= now ? "expired" : "normal");
+  const accountState = (a, now) => a.loginSync && a.enabled !== false && !a.paused && !["paused", "disabled"].includes(a.health?.state) ? "checking" : a.health?.state || (a.enabled === false ? "disabled" : a.paused ? "paused" : a.expires && a.expires <= now ? "expired" : "normal");
   const accountKind = a => a.enterprise ? "enterprise" : abroad(a) ? "international" : "domestic";
 
   function accountNextExpiry(a, now) {
@@ -720,10 +728,11 @@
   let reloginChoice = "", reloginSending = false, reloginNotice = "", reloginBad = false;
   function reloginControl(a, view, now, inline = false) {
     const signedOut = (a.expires > 0 && a.expires <= now) || (!a.balance && loginUnauthorized(a.errors?.balance));
-    if (!signedOut || !hooks.onRelogin || !/^[a-f0-9]{64}$/.test(a.reloginTarget || "")) return null;
+    if ((!signedOut && !a.loginSync) || !hooks.onRelogin || !/^[a-f0-9]{64}$/.test(a.reloginTarget || "")) return null;
     const target = a.reloginTarget;
-    const disabled = () => reloginSending || view.signin?.status === "waiting" || hooks.requestLocked?.() === true;
-    const wrap = el("div", "wb-relogin"), button = el("button", "wb-account-detail-action wb-relogin-open", "重新登录");
+    const disabled = () => !!a.loginSync || reloginSending || view.signin?.status === "waiting" || hooks.requestLocked?.() === true;
+    const wrap = el("div", "wb-relogin"), button = el("button", "wb-account-detail-action wb-relogin-open", a.loginSync === "checking" ? "正在同步…" : a.loginSync === "unverified" ? "待核验" : "重新登录");
+    if (a.loginSync) button.title = loginSyncNote(a);
     button.type = "button"; button.disabled = disabled();
     button.setAttribute("aria-label", `重新登录 ${a.name}（${a.enterprise ? "企业账号" : a.realm === "intl" ? "国际个人" : "国内个人"}）`);
     button.setAttribute("aria-expanded", String(reloginChoice === target));
@@ -1439,7 +1448,7 @@
       const note = el("span", "wb-sub", message), actions = el("div", "wb-board-login-line");
       note.title = message;
       actions.append(note, relogin); money.append(actions);
-    } else if (!a.balance?.size) money.append(el("span", "wb-sub", renewalNote(a, [a.errors.balance]) ?? (a.errors.balance ? "积分读取失败" : a.enterprise ? "没有企业额度" : "没有积分包")));
+    } else if (a.loginSync || !a.balance?.size) money.append(el("span", "wb-sub", renewalNote(a, [a.errors.balance]) ?? (a.errors.balance ? "积分读取失败" : a.enterprise ? "没有企业额度" : "没有积分包")));
     const glance = el("span", "wb-glance"), r = today(a, now);
     if (r) { const holder = el("span", "wb-rings-box"); holder.title = `今日活跃${r.active ? "✓" : "✗"}${r.trip === null ? "" : ` · 猫猫旅行 ${Math.round(r.trip * 100)}%`} · 成长任务 ${a.tasks ? `${a.tasks.claimed}/${a.tasks.total}` : "—"}`; holder.append(rings(r)); glance.append(holder); }
     else glance.append(el("span", "wb-rings-box"));

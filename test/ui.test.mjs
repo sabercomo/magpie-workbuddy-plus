@@ -1616,7 +1616,20 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
     await repaint({ ...view, signin: { ...waiting, status: "failed", url: undefined, finished: new Date(clock).toISOString(), message: "浏览器登录了其他账号" }, ...receipt });
     assert.match(textOf(root), /重新登录未完成.*其他账号/);
     assert.equal(open(enterprise.id).disabled, false);
-    await repaint({ ...view, accounts: view.accounts.map(a => a.id === enterprise.id ? { ...a, errors: {}, balance: { balance: 12, size: 25, packages: [] } } : a), ...receipt });
+    const done = { ...waiting, status: "done", url: undefined, finished: new Date(clock).toISOString() };
+    for (const sync of ["checking", "unverified"]) {
+      await repaint({ ...view, signin: { ...done, sync }, accounts: view.accounts.map(a => a.id === enterprise.id ? { ...a, loginSync: sync } : a), ...receipt });
+      assert.equal(open(enterprise.id).disabled, true, "saved credentials with a stale snapshot cannot start another login");
+      assert.equal(open(person.id).disabled, false, "verification only locks the selected account");
+      assert.match(textOf(row(enterprise.id)), /正在同步|待核验/);
+      context.WBBoard.goTab("board");
+      assert.equal(boardOpen(enterprise.id).disabled, true);
+      context.WBBoard.goTab("accounts");
+    }
+    await repaint({ ...view, signin: { ...done, sync: "rejected" }, ...receipt });
+    assert.equal(open(enterprise.id).disabled, false, "a fresh 401 allows retry");
+    await repaint({ ...view, signin: { ...done, sync: "verified" }, accounts: view.accounts.map(a => a.id === enterprise.id ? { ...a, errors: {}, balance: { balance: 12, size: 25, packages: [] } } : a), ...receipt });
+    assert.match(textOf(root), /登录状态已恢复，看板已更新/);
     assert.equal(open(enterprise.id), undefined, "recovery removes the re-login control on the next snapshot");
     context.WBBoard.goTab("board");
     assert.equal(boardOpen(enterprise.id), undefined, "recovery also removes the board action");
