@@ -905,7 +905,21 @@ export class Runner {
       job.started ||= row.started;
       // Real refusals during this run are remembered for the board.
       const remembered = (this.state.limits ||= {})[account.id] ||= {};
-      const client = new WorkBuddyClient(account, config, { ...this.clientOptions, signal: controller.signal, limits: remembered, taskCache: this.taskCache, onRetry: event => {
+      // Latch the first observed stop for this account's current round. Do not
+      // cancel in-flight requests or let re-enabling resume the old operation.
+      const guard = { error: null, beforeSend: () => {
+        if (guard.error) throw guard.error;
+        let latest;
+        try {
+          const current = this.config();
+          if (current.magpieDir === config.magpieDir) latest = this.list(current).find(a => a.id === account.id && a.key === account.key);
+        } catch {
+          throw guard.error = new Error("无法读取 Magpie 账号开关，停止后续操作");
+        }
+        if (!latest?.enabled) throw guard.error = new Error("账号已停用或登录已变更，停止后续操作");
+        return latest;
+      } };
+      const client = new WorkBuddyClient(account, config, { ...this.clientOptions, signal: controller.signal, limits: remembered, taskCache: this.taskCache, beforeSend: guard.beforeSend, onRetry: event => {
         job.retries.push({ ...event, account: account.id, action: row.action });
         job.retries = job.retries.slice(-500);
         row.retryAt = event.waitMs ? Date.parse(event.at) + event.waitMs : 0;
@@ -926,8 +940,9 @@ export class Runner {
       for (const [index, action] of row.actions.entries()) {
         if (controller.signal.aborted) break;
         if (scheduled && syncView(config.magpieDir)?.paused) { row.status = "paused"; appendLog("账号同步已暂停定时，跳过后续操作"); break; }
-        const latest = this.list().find(a => a.id === account.id);
-        if (!latest?.enabled) { row.status = "skipped"; appendLog("账号已停用，跳过后续操作"); break; }
+        let latest;
+        try { latest = guard.beforeSend(); }
+        catch (e) { row.status = "skipped"; appendLog(e.message); break; }
         if (latest.paused) { row.status = "paused"; appendLog("任务已暂停，跳过后续操作"); break; }
         row.action = action; row.retryAt = 0;
         log(`开始${actionNames[action]}`);
@@ -936,6 +951,9 @@ export class Runner {
         let stop = false;
         try {
           result.data = await perform(action, client, context);
+          // Some action helpers catch individual request errors. A latched stop
+          // is still a stopped action, not a successful task or network fault.
+          if (guard.error) throw guard.error;
           result.ok = true;
           if (job.trigger === "manual" && this.state.restricted?.[account.id]) {
             delete this.state.restricted[account.id];
@@ -948,6 +966,15 @@ export class Runner {
           }
         } catch (e) {
           if (controller.signal.aborted) break;
+          if (guard.error) {
+            row.status = "skipped";
+            appendLog(guard.error.message);
+            result.error = guard.error.message;
+            result.skipped = true;
+            result.at = new Date().toISOString();
+            job.results.push(result);
+            break;
+          }
           result.error = e.message;
           result.limited = !!e.limited;
           if (e.partial) { result.partial = true; result.counts = e.counts; }
