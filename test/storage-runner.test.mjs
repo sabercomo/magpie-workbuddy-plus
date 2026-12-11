@@ -2378,3 +2378,26 @@ test("runAccount merges same-tick save and publish calls on success and terminal
   assert.deepEqual([restrictedRun.saves, restrictedRun.publishes], [4, 3]);
   assert.ok(restrictedRun.job.logs.some(l => l.message.includes("被上游限制")));
 });
+
+test("queued task with unreadable Magpie switches settles without rejecting the worker", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t), r = f.runner;
+  const account = r.list().find(a => a.id === "intl:u3");
+  const job = { trigger: "manual", queue: [{ account: account.id, status: "queued", actions: ["tasks"], completed: 0, retryAt: 0 }], results: [], logs: [] };
+  const blocked = new AbortController();
+  assert.equal(await r.acquire(blocked.signal), true);
+  const execution = r.runAccount(job, account, new AbortController(), new Set());
+  writeFileSync(f.logins, "{");
+  --r.active; r.wake();
+  await execution;
+  assert.equal(job.queue[0].status, "skipped");
+  assert.match(job.queue[0].message, /无法读取 Magpie 账号开关/);
+  assert.equal(job.results[0]?.skipped, true);
+  assert.deepEqual(f.forUid("u3"), []);
+  assert.equal(r.active, 0);
+  f.set("u3", true);
+  const next = r.submit(["tasks"], ["intl:u3"]);
+  await settled(r);
+  assert.equal(next.status, "succeeded");
+  assert.deepEqual(f.forUid("u3"), ["/v2/activity/growth/tasks"]);
+  f.assertAuth();
+});

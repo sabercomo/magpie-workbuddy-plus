@@ -896,7 +896,19 @@ export class Runner {
       if (stoppedRoutes.has(route)) { row.status = "interrupted"; return; }
       const scheduled = job.trigger.startsWith("schedule:");
       if (scheduled && syncView(config.magpieDir)?.paused) { row.status = "interrupted"; return; }
-      const account = this.list(config).find(a => a.id === snapshot.id);
+      let account;
+      try { account = this.list(config).find(a => a.id === snapshot.id); }
+      catch (e) {
+        if (!(e instanceof MagpieAccountSwitchError)) throw e;
+        const at = new Date().toISOString();
+        row.status = "skipped";
+        row.message = e.message;
+        row.finished = at;
+        job.logs.push({ at, account: snapshot.id, message: e.message, channel: logChannel(row.actions[0]), level: "info", action: row.actions[0] });
+        job.logs = job.logs.slice(-500);
+        job.results.push({ account: snapshot.id, action: row.actions[0], ok: false, skipped: true, error: e.message, at });
+        return;
+      }
       if (!account || !account.enabled || account.paused) { row.status = account?.paused ? "paused" : "skipped"; return; }
       if (this.state.taskSnapshots) delete this.state.taskSnapshots[account.id];
       row.status = "running";

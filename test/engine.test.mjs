@@ -1147,3 +1147,32 @@ test("international web tasks do not switch models on account refusals or after 
     assert.equal(p.seen.filter(x => x.body?.method === "session/prompt").length, reason === "turn" ? 1 : 0);
   }
 });
+
+test("disabled web account aborts the local stream without sending further ACP or cleanup", { timeout: 10000 }, async () => {
+  const { webActivity } = await import("../webagent.mjs");
+  const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+  const seen = [], stop = new Error("账号已停用");
+  let active = true, streamSignal;
+  const account = { id: "intl:fixture", realm: "intl", auth: { uid: "fixture", access: "fake-token" } };
+  const client = new WorkBuddyClient(account, defaults, { gap: 0,
+    beforeSend() { if (!active) throw stop; },
+    async fetcher(url, init) {
+      const path = new URL(url).pathname, body = init.body ? JSON.parse(init.body) : null;
+      seen.push(body?.method || path);
+      if (path === "/acp" && !body) streamSignal = init.signal;
+      if (body?.method === "session/load") { entered.resolve(); await gate.promise; }
+      return webApp()(path, { body });
+    }
+  });
+  const work = webActivity(client);
+  try {
+    await entered.promise;
+    active = false;
+    assert.equal(streamSignal.aborted, false);
+  } finally {
+    gate.resolve();
+  }
+  await assert.rejects(work, e => e === stop);
+  assert.equal(streamSignal.aborted, true);
+  assert.deepEqual(seen, ["/console/as/conversations/", "/console/as/conversations/c1/session", "/acp", "initialize", "session/load"]);
+});
