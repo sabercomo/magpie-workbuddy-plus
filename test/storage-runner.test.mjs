@@ -233,6 +233,46 @@ const pollingBalance = "/billing/meter/get-user-resource", pollingUsage = "/bill
 const pollingModel = "/v3/config", pollingPlan = "/billing/meter/get-user-resource-summary";
 const pollingIds = board => board.accounts.map(a => a.id).sort();
 
+test("completed web action remains successful when disable blocks only remote cleanup", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t), base = "/console/as/conversations/", path = base + "c1", b = f.block("u3", path);
+  const ok = data => Response.json({ code: 0, data });
+  const seen = [], remote = new Set();
+  let stream, streamSignal, cancelled = 0;
+  f.request = (uid, p, init) => {
+    seen.push(p === "/acp" && init.body ? JSON.parse(init.body).method : p);
+    if (p === base) { remote.add("c1"); return ok({ id: "c1" }); }
+    if (p === path + "/session") return ok({ link: "https://sandbox.test/acp", token: "fixture-sandbox", sessionId: "c1" });
+    if (p === "/acp" && !init.body) {
+      streamSignal = init.signal;
+      stream = new ReadableStream({ cancel() { cancelled++; } });
+      return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Acp-Connection-Id": "fixture-connection" } });
+    }
+    if (p === "/acp") return new Response("", { status: 202 });
+    if (p === path) return ok({ status: "completed" });
+    if (p === path + "/stop") { remote.delete("c1"); return ok({ id: "c1" }); }
+    throw new Error("unexpected fixture request: " + p);
+  };
+  const job = f.runner.submit(["web"], ["intl:u3"]);
+  const signal = await b.entered.promise;
+  try { f.set("u3", false); assert.equal(signal.aborted, false); } finally { b.gate.resolve(); }
+  await settled(f.runner);
+  assert.deepEqual(seen, [base, path + "/session", "/acp", "initialize", "session/load", "session/set_model", "session/prompt", path]);
+  assert.equal(streamSignal.aborted, true); assert.equal(stream.locked, false); assert.equal(cancelled, 1);
+  assert.deepEqual([...remote], ["c1"]);
+  assert.equal(job.queue[0].status, "succeeded"); assert.equal(job.queue[0].completed, 1);
+  assert.equal(job.status, "succeeded"); assert.equal(job.results[0].ok, true);
+  assert.deepEqual(job.results[0].data.cleanup, { stop: false, delete: null });
+  assert.ok(f.runner.state.daily["intl:u3:web"]);
+  assert.ok(job.logs.some(log => log.message.includes("远程清理未确认")));
+  assert.deepEqual(f.runner.state.networkByRoute || {}, {});
+  f.set("u3", true);
+  const next = f.runner.submit(["web"], ["intl:u3"]);
+  await settled(f.runner);
+  assert.equal(next.status, "succeeded"); assert.equal(next.results[0].data.skipped, true);
+  assert.equal(seen.length, 8); assert.deepEqual([...remote], ["c1"]);
+  f.assertAuth();
+});
+
 test("Magpie polling skips an account disabled while queued, keeps first and paused logins, and resumes", { timeout: 10000 }, async t => {
   const f = pollingFixture(t), b = f.block("u1", pollingBalance);
   const round = f.runner.refreshBoard();

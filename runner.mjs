@@ -963,9 +963,10 @@ export class Runner {
         let stop = false;
         try {
           result.data = await perform(action, client, context);
-          // Some action helpers catch individual request errors. A latched stop
-          // is still a stopped action, not a successful task or network fault.
-          if (guard.error) throw guard.error;
+          // A completed web turn can only latch a stop in its remote cleanup.
+          // Preserve the completed turn, but keep the guard latched for later actions.
+          const completedWeb = action === "web" ? result.data : action === "all" ? result.data?.web : null;
+          if (guard.error && completedWeb?.cleanup?.stop !== false) throw guard.error;
           result.ok = true;
           if (job.trigger === "manual" && this.state.restricted?.[account.id]) {
             delete this.state.restricted[account.id];

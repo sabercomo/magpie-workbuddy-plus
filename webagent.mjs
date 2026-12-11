@@ -72,6 +72,7 @@ export async function webActivity(client, { model = fallback, prompt = "只回�
   if (!id) throw new Error("网页会话：建会话没有返回 id");
   const stream = new AbortController();
   let done = false, chunks = 0;
+  let opened, reader, reading, result, failure;
   try {
     // The sandbox may take a moment to come up.
     let session;
@@ -82,12 +83,13 @@ export async function webActivity(client, { model = fallback, prompt = "只回�
     }
     if (!session?.link || !session?.token) throw new Error("网页会话：沙箱没有就绪");
     const sid = session.sessionId || id, auth = { Authorization: `Bearer ${session.token}`, "User-Agent": agent };
-    const opened = await client.fetcher(session.link, { headers: { ...auth, Accept: "text/event-stream" }, signal: stream.signal, proxy: client.proxy || false });
+    opened = await client.fetcher(session.link, { headers: { ...auth, Accept: "text/event-stream" }, signal: stream.signal, proxy: client.proxy || false });
     const connection = opened.headers.get("acp-connection-id");
     if (!opened.ok || !connection) throw new Error(`网页会话：沙箱事件流 HTTP ${opened.status}${connection ? "" : "，没有 Acp-Connection-Id"}`);
     // Read the stream so the sandbox can push its updates; count the reply's pieces.
-    (async () => {
-      const reader = opened.body.getReader(), decoder = new TextDecoder();
+    reader = opened.body.getReader();
+    reading = (async () => {
+      const decoder = new TextDecoder();
       let buffer = "";
       try {
         for (;;) {
@@ -100,6 +102,7 @@ export async function webActivity(client, { model = fallback, prompt = "只回�
           }
         }
       } catch {}
+      finally { reader.releaseLock(); }
     })();
     const rpc = async (n, method, params) => {
       const response = await client.fetcher(session.link, { method: "POST", headers: { ...auth, "Content-Type": "application/json", Accept: "application/json, text/event-stream", "Acp-Connection-Id": connection }, body: JSON.stringify({ jsonrpc: "2.0", id: n, method, params }), signal: AbortSignal.timeout(30_000), proxy: client.proxy || false });
@@ -123,11 +126,26 @@ export async function webActivity(client, { model = fallback, prompt = "只回�
       if (["failed", "error"].includes(status)) throw new Error(`网页会话：会话状态 ${status}`);
     }
     if (!done) throw new Error(`网页会话：${Math.round(wait / 1000)} 秒内没有跑完（状态 ${status || "未知"}）`);
-    return { conversation: id, model, chunks, ms: Date.now() - started };
+    result = { conversation: id, model, chunks, ms: Date.now() - started };
+    return result;
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     stream.abort();
-    // Always free the slot; a turn that didn't finish leaves nothing worth keeping.
-    await call(conversations + encodeURIComponent(id) + "/stop", {}).catch(() => {});
-    if (!done) await call(conversations + encodeURIComponent(id) + "/delete", {}).catch(() => {});
+    // Release local resources even if transport cancellation is not propagated.
+    // Do not wait for the underlying source's cancel promise.
+    if (reader) {
+      void reader.cancel().catch(() => {});
+      await reading;
+    } else if (opened?.body) void opened.body.cancel().catch(() => {});
+    // Cleanup uses the ordinary guarded client. A refusal is not a remote ack.
+    const stop = await call(conversations + encodeURIComponent(id) + "/stop", {}).then(() => true, () => false);
+    const deleted = done ? null : await call(conversations + encodeURIComponent(id) + "/delete", {}).then(() => true, () => false);
+    if (!stop || deleted === false) {
+      const cleanup = { stop, delete: deleted };
+      if (result) result.cleanup = cleanup;
+      else if (failure && typeof failure === "object") failure.webCleanup = cleanup;
+    }
   }
 }
