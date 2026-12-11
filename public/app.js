@@ -155,6 +155,7 @@ async function board(view) {
       onRunAction: (action, accounts) => action === "refresh" ? api("/api/board", { accounts: accounts || [...selected] }).then(() => refresh()) : api("/api/run", { action, accounts: accounts || [...selected] }).then(() => refresh()).catch(e => { failure(e); throw e; }),
       onRefresh: () => api("/api/board", {}).then(() => board()),
       onUsageHistory: range => api("/api/usage-history", range).then(() => board()),
+      onRelogin: (realm, account, noOpen) => api("/api/relogin", { realm, account, noOpen }).then(signin => board({ ...view, signin })),
       onPauseAccount: (account, paused) => {
         const list = current?.config?.pausedAccounts || [];
         const config = { pausedAccounts: paused ? [...list, account] : list.filter(id => id !== account) };

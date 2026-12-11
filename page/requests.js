@@ -1,7 +1,7 @@
 // The sidebar cannot call the service. Host options survive an iframe reload;
 // only read them on recovery. Never replay a request to discover its result.
 globalThis.WBRequests = function ({ options, receipt, changed, history, wake, restoreConfig, settingsSnapshotAt }) {
-  const jobs = new Set(["all", "activity", "tasks", "sweep", "task", "travel", "buddy", "bonus", "compensation", "night", "web", "inspect", "retry"]);
+  const jobs = new Set(["all", "activity", "tasks", "sweep", "task", "travel", "buddy", "bonus", "compensation", "night", "web", "inspect", "retry", "relogin"]);
   const maxAge = 10 * 60_000, receiptWait = 30_000; // The runner also rejects first deliveries at ten minutes.
   let active, sending = false, receiptTimer, expiryTimer, started = false, inspected = false;
   const locked = () => !!active && !active.expired;

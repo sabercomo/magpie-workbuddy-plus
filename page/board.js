@@ -489,6 +489,16 @@
     const s = view?.signin;
     if (!s || (s.status !== "waiting" && now - Date.parse(s.finished) > 10 * 60_000)) return null;
     const box = el("div", `wb-signin ${s.status}`);
+
+    if (s.account) {
+      const kind = s.enterprise ? "企业账号" : s.realm === "intl" ? "国际个人" : "国内个人";
+      const target = `${s.accountName || "所选账号"}（${kind}）`;
+      if (s.status === "waiting") {
+        box.append(el("div", undefined, `正在等待 ${target} 重新登录。${s.noOpen ? "请将登录地址复制到对应账号的浏览器或无痕窗口。" : "请在 Magpie 打开的浏览器中完成登录。"}`));
+        if (s.url) box.append(el("div", "wb-sub wb-url", `登录地址：${s.url}`));
+      } else box.append(el("div", undefined, s.status === "done" ? `${target}：已确认新的登录凭据，正在更新看板。` : `${target}：重新登录未完成：${s.message || "未知原因"}`));
+      return box;
+    }
     if (s.status === "waiting") {
       box.append(el("div", undefined, `正在等待${s.realm === "intl" ? "国际版 WorkBuddy AI" : "国内版 WorkBuddy"} 登录：请在打开的浏览器页面里完成登录，10 分钟内有效。登录由 Magpie 的 WorkBuddy 插件完成并保存。`));
       if (s.url) box.append(el("div", "wb-sub wb-url", `没有自动打开的话，把这个地址复制到浏览器：${s.url}`));
@@ -705,6 +715,46 @@
     });
   }
 
+  // Select a backend-issued identity, not a nickname or display ID.
+  let reloginChoice = "", reloginSending = false, reloginNotice = "", reloginBad = false;
+  function reloginControl(a, view) {
+    if (!hooks.onRelogin || !/^[a-f0-9]{64}$/.test(a.reloginTarget || "")) return null;
+    const target = a.reloginTarget;
+    const disabled = () => reloginSending || view.signin?.status === "waiting" || hooks.requestLocked?.() === true;
+    const wrap = el("div", "wb-relogin"), button = el("button", "wb-account-detail-action wb-relogin-open", "重新登录");
+    button.type = "button"; button.disabled = disabled();
+    button.setAttribute("aria-label", `重新登录 ${a.name}（${a.enterprise ? "企业账号" : a.realm === "intl" ? "国际个人" : "国内个人"}）`);
+    button.setAttribute("aria-expanded", String(reloginChoice === target));
+    button.onclick = () => {
+      if (disabled()) return;
+      reloginChoice = reloginChoice === target ? "" : target;
+      reloginNotice = ""; reloginBad = false; again();
+    };
+    wrap.append(button);
+    if (reloginChoice === target && !disabled()) {
+      const pick = el("div", "wb-relogin-choices");
+      pick.setAttribute("role", "group"); pick.setAttribute("aria-label", "选择登录浏览器");
+      for (const [noOpen, label] of [[true, "手动打开登录地址（推荐）"], [false, "使用 Magpie 浏览器配置"]]) {
+        const option = el("button", "wb-account-detail-action wb-relogin-option", label);
+        option.type = "button";
+        option.onclick = async () => {
+          if (disabled() || reloginChoice !== target) return;
+          reloginSending = true; reloginChoice = "";
+          reloginNotice = "正在提交重新登录…"; reloginBad = false; again();
+          try {
+            await hooks.onRelogin(a.realm, target, noOpen);
+            reloginNotice = "已提交重新登录，请查看登录状态。";
+          } catch (error) {
+            reloginNotice = error.message || "未能确认登录请求，请检查 Magpie 供应商页。"; reloginBad = true;
+          } finally { reloginSending = false; again(); }
+        };
+        pick.append(option);
+      }
+      wrap.append(pick);
+    }
+    return wrap;
+  }
+
   function accountsView(rows, view, now) {
     const box = el("div", "wb-accounts"), intro = el("div", "wb-accounts-intro"), introText = el("div");
     introText.append(el("h2", undefined, "账号与健康"), el("p", "wb-sub", "查看各号的健康状态与下一次定时。停用后只暂停任务，看板继续更新。"));
@@ -747,6 +797,10 @@
     const toolbar = el("div", "wb-account-toolbar");
     toolbar.append(summary, scopes);
     box.append(intro, toolbar);
+    if (reloginNotice) {
+      const feedback = el("p", `wb-sub wb-relogin-feedback${reloginBad ? " urgent" : ""}`, reloginNotice);
+      feedback.setAttribute("role", "status"); box.append(feedback);
+    }
 
     const selectedIds = [...accountSelection].filter(id => rows.some(a => a.id === id && a.enabled !== false));
     for (const id of [...accountSelection]) if (!rows.some(a => a.id === id && a.enabled !== false)) accountSelection.delete(id);
@@ -812,6 +866,8 @@
         actionCell.append(pause);
       }
 
+      const relogin = reloginControl(a, view);
+      if (relogin) actionCell.append(relogin);
       row.append(pick, who, healthCell, actionCell);
       body.append(row);
 

@@ -63,6 +63,7 @@ export function createService({ dir = dataDir, runner = new Runner(dir), stop = 
         runner.publish();
         return send(202, status);
       }
+      if (url.pathname === "/api/relogin") return send(202, runner.relogin(value.realm, value.account, value.noOpen));
       if (url.pathname === "/api/login") return send(202, runner.login(value.realm));
       if (url.pathname === "/api/page-target") return send(200, runner.addPageTarget(value.file));
       // A plugin updated to a newer version asks this service to step aside so

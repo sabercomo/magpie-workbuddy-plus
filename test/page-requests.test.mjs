@@ -295,3 +295,20 @@ test("an expired config still cannot be retried against a snapshot generated bef
   await ui.send({ request });
   assert.equal(writes.length, 1);
 });
+
+test("targeted sign-in receipt is protected from lost delivery and replay", async t => {
+  const { host, ui, open, writes, wakes } = page(t);
+  const request = { id: "relogin", action: "relogin", realm: "cn", account: "a".repeat(64), noOpen: true, at: Date.now() };
+  assert.equal(ui.isJob(request.action), true);
+  await ui.send({ request });
+  assert.equal(ui.locked(), true);
+  assert.deepEqual(writes[0].request, request);
+  const reopened = open(null); await reopened.restore();
+  assert.equal(reopened.locked(), true);
+  await assert.rejects(reopened.send(job("other")), /确认/);
+  reopened.receive(host.ack = { id: request.id, ok: true });
+  ui.receive(host.ack);
+  assert.equal(reopened.locked(), false);
+  assert.equal(writes.length, 1);
+  assert.equal(wakes.length, 1);
+});
