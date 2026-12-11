@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -41,6 +41,15 @@ function networkRoute(config, realm) {
   // Equivalent URLs share the route, but the key must never expose proxy credentials.
   try { proxy = new URL(proxy).href; } catch {}
   return `proxy:${createHash("sha256").update(proxy).digest("hex")}`;
+}
+
+// Stable, token-free selector: Plus display IDs may change when a personal
+// account and an enterprise account share a UID. Never resolve by name.
+const reloginTarget = (config, a) => createHash("sha256").update(JSON.stringify([config.magpieDir, a.realm, a.key, a.auth.uid, a.auth.enterpriseId || ""])).digest("hex");
+const loginGeneration = a => createHash("sha256").update(JSON.stringify([a.auth.access, a.auth.refresh, a.auth.expires, a.auth.refreshExpiresAt])).digest("hex");
+export function magpieDataDir(bin, query = spawnSync) {
+  const result = query(bin, ["data", "where"], { encoding: "utf8", timeout: 3000, windowsHide: true, maxBuffer: 65536 });
+  return result.status === 0 ? /^files: (.+)\r?$/m.exec(result.stdout || "")?.[1].trim() : undefined;
 }
 
 const boardSource = (config, a) => [config.magpieDir, a.id, a.key, a.auth.enterpriseId, a.auth.domain];
@@ -172,13 +181,15 @@ export function jobOutcome(results, aborted = false) {
 
 export class Runner {
   // pace: the wait between accounts in a scheduled run, 5–45 s.
-  constructor(dir, clientOptions = {}, { pageFile, panel = "", hostConfig = process.env.WORKBUDDY_PLUS_HOST_CONFIG, spawner = spawn, magpie = magpieBin, pace = () => 5000 + Math.random() * 40_000 } = {}) {
+  constructor(dir, clientOptions = {}, { pageFile, panel = "", hostConfig = process.env.WORKBUDDY_PLUS_HOST_CONFIG, spawner = spawn, magpie = magpieBin, magpieData = magpieDataDir, pace = () => 5000 + Math.random() * 40_000 } = {}) {
     this.pace = pace;
     this.panel = panel;
     initialize(dir);
     this.spawner = spawner;
     this.magpie = magpie;
+    this.magpieData = magpieData;
     this.signin = null;
+    this.signinRun = null;
     this.dir = dir;
     this.clientOptions = clientOptions;
     this.hostConfig = hostConfig;
@@ -233,10 +244,10 @@ export class Runner {
   list(config = this.config()) { return accounts(config, this.dir); }
   status() {
     const config = this.config();
-    return { version, config: publicConfig(config), syncPaused: syncView(config.magpieDir)?.paused === true, intlSchedules: intlSchedules(config), intlModels: (this.board.models?.intl?.models || []).map(({ id, name, rate, promo, tier }) => ({ id, name, rate, promo, tier })), accounts: this.list(config).map(publicAccount), jobs: this.state.jobs.filter(visibleJob), daily: this.state.daily, slots: this.state.slots };
+    return { version, config: publicConfig(config), syncPaused: syncView(config.magpieDir)?.paused === true, intlSchedules: intlSchedules(config), intlModels: (this.board.models?.intl?.models || []).map(({ id, name, rate, promo, tier }) => ({ id, name, rate, promo, tier })), accounts: this.list(config).map(a => ({ ...publicAccount(a), reloginTarget: reloginTarget(config, a) })), jobs: this.state.jobs.filter(visibleJob), daily: this.state.daily, slots: this.state.slots };
   }
-  // A job queued or running: the service must not be swapped out under it.
-  working() { return !!this.usageBackfill || this.controllers.size > 0 || this.state.jobs.some(j => ["running", "queued"].includes(j.status)); }
+  // Do not swap the service out while a job or official sign-in is in flight.
+  working() { return !!this.signinRun || !!this.usageBackfill || this.controllers.size > 0 || this.state.jobs.some(j => ["running", "queued"].includes(j.status)); }
   recoveryDay(day, timezone) {
     return this.state.recoveredAt > 0 && day === calendar(new Date(this.state.recoveredAt), timezone).day;
   }
@@ -308,13 +319,15 @@ export class Runner {
       // What Magpie's page shows in its settings, for installs whose local panel can't be reached (Docker).
       settings: { navOrder: config.navOrder, timezone: config.timezone, spread: this.spread(config), proxy: maskProxy(config.proxy), intlProxy: maskProxy(config.intlProxy || ""), intlWebModel: config.intlWebModel || "auto", intlWeb: config.intlWeb !== false, campaignApp: config.campaignApp === true, skillShare: config.skillShare, buddyAuto: config.buddyAuto === true, concurrency: config.concurrency, tasksCacheTtl: config.tasksCacheTtl, progressCacheHours: config.progressCacheHours },
       usageHistory, usageBackfill: this.usageBackfillState ?? (this.usageHistory.readOnly ? { storage: true } : null),
-      accounts: rows.map(({ key, ...a }) => {
+      accounts: rows.map(({ key, reloginTarget: selected, ...a }) => {
         const row = this.withLedger(a, key, found, day, config.timezone, now);
+        const live = selected && logins.find(login => login.id === a.id && login.key === key && reloginTarget(config, login) === selected);
         // A successful portal read can still list tasks whose writes were refused as closed.
         const closed = this.campaignClosures.get(a.id);
         const restricted = this.state.restricted?.[a.id], webPaused = this.state.webPaused?.[a.id];
         return {
           ...row,
+          ...(live ? { reloginTarget: reloginTarget(config, live) } : {}),
           ...(closed && row.campaigns ? { campaigns: row.campaigns.filter(c => !(closed.get(c.code) > now)) } : {}),
           enabled: !config.disabledAccounts.includes(a.id),
           health: this.accountHealth(a, config, day, today, now),
@@ -357,22 +370,48 @@ export class Runner {
     if (!this.publish().includes(file)) throw new Error("当前页面快照写入失败");
     return { targets: [this.pageFile, ...(this.state.pageTargets || [])].filter(Boolean) };
   }
-  // Signing in belongs to Magpie's WorkBuddy plugin; this only starts its
-  // browser sign-in, `magpie plugin login workbuddy 1`, which adds the account,
-  // or replaces it when that account is already signed in. No token passes
-  // through here. One sign-in at a time; the command itself gives up after 10
-  // minutes.
-  // 添加账号 only points to Magpie's own WorkBuddy plugin: its browser sign-in
-  // for China (workbuddy) or WorkBuddy AI (workbuddy-ai). Magpie keeps the login.
-  login(realm = "cn") {
-    if (this.signin?.status === "waiting") return this.signin;
-    if (!["cn", "intl"].includes(realm)) throw new Error("未知的登录版本");
+  // Both entry points delegate all authentication and saving to Magpie.
+  // A distinct relogin action prevents old backends silently adding accounts.
+  relogin(realm, account, noOpen = true) {
+    if (!["cn", "intl"].includes(realm)) throw new PageRejection("未知的登录版本");
+    if (typeof account !== "string" || !/^[a-f0-9]{64}$/.test(account)) throw new PageRejection("请选择有效的重登账号");
+    return this.login(realm, { account, noOpen });
+  }
+  login(realm = "cn", { account, noOpen = account !== undefined } = {}) {
+    if (!["cn", "intl"].includes(realm)) throw new PageRejection("未知的登录版本");
+    if (typeof noOpen !== "boolean") throw new PageRejection("无效的浏览器选择");
+    if (this.signinRun) {
+      const active = this.signinRun;
+      if (active.realm === realm && active.account === account && active.noOpen === noOpen) return this.signin;
+      throw new PageRejection("已有其他登录正在进行，请先完成它");
+    }
     const bin = this.magpie();
-    if (!bin) throw new Error("找不到 magpie 命令，请在 Magpie 的供应商页登录 WorkBuddy");
+    if (!bin) throw new PageRejection("找不到 magpie 命令，请在 Magpie 的供应商页登录 WorkBuddy");
+    const provider = realm === "intl" ? "workbuddy-ai" : "workbuddy";
+    let target, before;
+    if (account !== undefined) {
+      const config = this.config();
+      try { target = this.list(config).find(a => a.realm === realm && reloginTarget(config, a) === account); }
+      catch { throw new PageRejection("无法读取 Magpie 账号列表，请在供应商页检查"); }
+      if (!target || target.magpieOff) throw new PageRejection("账号不存在、已被 Magpie 停用或版本不匹配，请刷新账号列表");
+      // The same slot name can exist in a second profile. Check the CLI's
+      // actual directory before invoking a login, including portable installs.
+      try {
+        if (realpathSync(this.magpieData(bin)) !== realpathSync(config.magpieDir)) throw new Error();
+      } catch { throw new PageRejection("无法确认 Magpie 登录目录，请更新 Magpie 或在供应商页重登"); }
+      before = loginGeneration(target);
+    }
+    const run = { realm, account, noOpen };
+    const details = target ? { account, accountName: target.name, enterprise: target.enterprise, noOpen } : {};
     const started = new Date().toISOString();
     const output = { stdout: "", stderr: "" };
     let confirmed = false;
-    const child = this.spawner(bin, ["plugin", "login", realm === "intl" ? "workbuddy-ai" : "workbuddy", "1"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const args = ["plugin", "login", provider, "1"];
+    if (target) args.push("--account", target.key);
+    if (noOpen) args.push("--no-open");
+    const child = this.spawner(bin, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    this.signinRun = run;
+    let fault;
     // Pipe chunks are not lines. Keep unfinished lines separately from the
     // diagnostic tail, and never publish a URL before its line is complete.
     const pending = { stdout: "", stderr: "" }, discarding = { stdout: false, stderr: false };
@@ -380,12 +419,13 @@ export class Runner {
     for (const stream of ["stdout", "stderr"]) {
       child[stream]?.setEncoding?.("utf8");
       child[stream]?.on("data", data => {
+        if (this.signinRun !== run || this.signin?.status !== "waiting") return;
         output[stream] = (output[stream] + data).replace(/\x1b\[[0-9;]*m/g, "").slice(-4000);
         if (stream === "stdout" && !confirmed && /^Sign in anyway\? \[y\/N\] *$/m.test(output.stdout)) {
           confirmed = true;
           child.stdin.end("y\n");
         }
-        if (this.signin?.started !== started || this.signin.status !== "waiting" || this.signin.url) return;
+        if (this.signin.url) return;
         const lines = (pending[stream] + data).split("\n");
         pending[stream] = lines.pop();
         // An oversized unterminated line is discarded in its entirety, not
@@ -405,19 +445,44 @@ export class Runner {
         }
       });
     }
-    const end = (ok, message) => {
-      if (this.signin?.started !== started || this.signin.status !== "waiting") return;
-      this.signin = { status: ok ? "done" : "failed", realm, started, finished: new Date().toISOString(), ...(message ? { message } : {}) };
-      if (ok) { this.boardStale = true; this.refreshBoard().catch(e => console.error(e)); }
-      this.publish();
-    };
-    child.on("error", e => end(false, e.message));
-    child.stdin?.on("error", e => { if (e.code !== "EPIPE") end(false, e.message); });
+    child.on("error", e => { fault ||= e.message; });
+    child.stdin?.on("error", e => { if (e.code !== "EPIPE") fault ||= e.message; });
     child.once("close", code => {
+      if (this.signinRun !== run) return;
       const text = output.stdout + "\n" + output.stderr;
-      end(code === 0, code === 0 ? "" : text.trim().split("\n").filter(Boolean).at(-1) || `magpie 退出码 ${code}`);
+      let ok = code === 0 && !fault;
+      let message = ok ? "" : fault || text.trim().split("\n").filter(Boolean).at(-1) || `magpie 退出码 ${code}`;
+      if (target) {
+        // An upstream error can mean another account was actually renewed.
+        // Never report the selected account as recovered from that exit.
+        if (!ok) message = /the sign-in went to/i.test(text)
+          ? "浏览器登录了其他账号，目标账号未确认恢复。请在无痕窗口打开新的登录地址。"
+          : "Magpie 重登未完成，请检查官方供应商页（需支持 --account 和 --no-open）。";
+        else {
+          // Some accounts share a display name. A zero exit alone cannot
+          // establish that the intended enterprise/personal slot changed.
+          try {
+            const config = this.config();
+            const latest = this.list(config).find(a => reloginTarget(config, a) === account);
+            if (!latest || loginGeneration(latest) === before) throw new Error();
+          } catch { ok = false; message = "Magpie 已结束登录，但目标账号的新凭据尚未确认，请核对官方供应商页。"; }
+        }
+      }
+      this.signinRun = null;
+      this.signin = { status: ok ? "done" : "failed", realm, started, ...details, finished: new Date().toISOString(), ...(message ? { message } : {}) };
+      if (ok || target) {
+        // The previous board round may have captured the old credentials.
+        // Refresh after it, even on targeted failure, without enabling jobs.
+        const refresh = () => {
+          this.boardStale = true; this.modelSnapshot = null;
+          try { return Promise.resolve(this.refreshBoard()); } catch (e) { return Promise.reject(e); }
+        };
+        const reading = this.boarding;
+        (reading ? Promise.resolve(reading).then(refresh, refresh) : refresh()).catch(e => console.error(e));
+      }
+      this.publish();
     });
-    this.signin = { status: "waiting", realm, started };
+    this.signin = { status: "waiting", realm, started, ...details };
     this.publish();
     return this.signin;
   }
@@ -577,7 +642,7 @@ export class Runner {
           else if (row.errors.tasks && snapshots[account.id] && Date.now() - snapshots[account.id].at < config.progressCacheHours * 3600_000) {
             row.tasks = { ...snapshots[account.id].tasks, cachedAt: snapshots[account.id].at };
           }
-          collected[index] = { row, key: account.key, saved, history, at, day };
+          collected[index] = { row, key: account.key, selected: reloginTarget(config, account), saved, history, at, day };
         }
       }));
       this.flushUsageHistory();
@@ -588,7 +653,7 @@ export class Runner {
       const latest = new Map(this.list(config).filter(a => !a.magpieOff).map(a => [a.id, a]));
       // Commit the summaries with the board. A heartbeat that finished while
       // these reads were in flight already added its deductions to saved.recent.
-      for (const { row, key, saved, history, at, day } of collected.filter(Boolean)) {
+      for (const { row, key, selected, saved, history, at, day } of collected.filter(Boolean)) {
         const sample = saved || { scope: scopes.get(row.id), recent: [] };
         if (history) {
           sample.at = at;
@@ -603,7 +668,7 @@ export class Runner {
         row.usage = usageView(sample);
         if (sample.error) row.errors.usage = sample.error;
         samples.set(row.id, sample);
-        rows.push({ ...row, key });
+        rows.push({ ...row, key, reloginTarget: selected });
       }
       this.usageSamples = new Map([...samples].filter(([id, sample]) => latest.has(id) && sample.scope === usageScope(config, latest.get(id))));
       const visibleRows = rows.filter(row => latest.get(row.id)?.key === row.key);
@@ -762,6 +827,7 @@ export class Runner {
       }
       if (request.action === "usage-history") this.requestUsageHistory(request);
       else if (request.action === "refresh") { this.boardStale = true; this.refreshBoard(0, request.accounts).catch(e => console.error(e)); }
+      else if (request.action === "relogin") this.relogin(request.realm, request.account, request.noOpen);
       else if (["login", "login-intl"].includes(request.action)) this.login(request.action === "login-intl" ? "intl" : "cn");
       else if (["pause", "resume"].includes(request.action)) this.updateConfig({ enabled: request.action === "resume" });
       else if (request.action === "config") {

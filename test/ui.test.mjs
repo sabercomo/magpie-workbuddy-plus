@@ -1546,4 +1546,52 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
     await repaint(view);
     assert.notEqual(healthText(), loginHint, "historical task failures do not keep the login warning after recovery");
   }
+
+  // Exercise the shared control and both actual request bridges.
+  const pageWrites = [], panelWrites = [];
+  pageCtx.magpie.options.set = async options => { if (options.request) pageWrites.push(structuredClone(options.request)); };
+  const originalFetch = pubCtx.fetch;
+  pubCtx.fetch = async (path, init) => {
+    if (path !== "/api/relogin") return originalFetch(path, init);
+    const body = JSON.parse(init.body); panelWrites.push(body);
+    return { ok: true, json: async () => ({ status: "waiting", realm: body.realm, account: body.account, accountName: "Same", enterprise: true, noOpen: body.noOpen, started: new Date(clock).toISOString() }) };
+  };
+  const walk = (node, predicate) => {
+    if (!node || typeof node === "string") return;
+    if (predicate(node)) return node;
+    return node.children?.map(child => walk(child, predicate)).find(Boolean);
+  };
+  for (const [context, nodes, repaint, noOpen] of [
+    [pageCtx, pageNodes, async view => { pageCtx.WBPLUS = view; vm.runInContext("paint()", pageCtx); }, true],
+    [pubCtx, pubNodes, async view => { pubBoard = view; await polls.get(15000)(); }, false]
+  ]) {
+    const view = makeView(), person = view.accounts[0];
+    Object.assign(person, { name: "Same", reloginTarget: "a".repeat(64) });
+    const enterprise = { ...person, id: "cn:u1:enterprise:fixture", enterprise: true, reloginTarget: "b".repeat(64) };
+    const old = { ...person, id: "cn:old", reloginTarget: undefined };
+    view.accounts.push(enterprise, old);
+    await repaint(view); context.WBBoard.goTab("accounts");
+    const root = nodes.get("board");
+    const row = id => walk(root, node => node.dataset?.account === id);
+    const open = id => walk(row(id), node => node.className === "wb-account-detail-action wb-relogin-open");
+    assert.equal(open(old.id), undefined, "old backend without a selector offers no re-login");
+    assert.ok(open(person.id)); assert.ok(open(enterprise.id));
+    open(enterprise.id).onclick();
+    const choice = walk(row(enterprise.id), node => node.className === "wb-account-detail-action wb-relogin-option" && node.textContent === (noOpen ? "手动打开登录地址（推荐）" : "使用 Magpie 浏览器配置"));
+    assert.ok(choice); await choice.onclick();
+    const payload = noOpen ? pageWrites.at(-1) : panelWrites.at(-1);
+    assert.equal(payload.realm, "cn"); assert.equal(payload.account, enterprise.reloginTarget); assert.equal(payload.noOpen, noOpen);
+    if (noOpen) assert.equal(payload.action, "relogin");
+    const waiting = { status: "waiting", realm: "cn", account: enterprise.reloginTarget, accountName: enterprise.name, enterprise: true, noOpen, started: new Date(clock).toISOString(), url: "https://example.test/fixture" };
+    const receipt = noOpen ? { request: { id: payload.id, action: "relogin", ok: true } } : {};
+    await repaint({ ...view, signin: waiting, ...receipt });
+    assert.equal(open(person.id).disabled, true); assert.equal(open(enterprise.id).disabled, true);
+    assert.ok(textOf(root).includes("Same（企业账号）"));
+    assert.ok(textOf(root).includes("https://example.test/fixture"));
+    await repaint({ ...view, signin: { ...waiting, status: "failed", url: undefined, finished: new Date(clock).toISOString(), message: "浏览器登录了其他账号" }, ...receipt });
+    assert.match(textOf(root), /重新登录未完成.*其他账号/);
+    assert.equal(open(enterprise.id).disabled, false);
+  }
+  assert.equal(pageWrites.length, 1);
+  assert.equal(panelWrites.length, 1);
 });

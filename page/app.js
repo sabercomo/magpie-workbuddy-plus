@@ -2,7 +2,7 @@
 // background service rewrites, and asks for work by saving a request into
 // the plugin's options (see index.mjs).
 const $ = id => document.getElementById(id);
-const names = { "usage-history": "历史用量", "open-github": "打开 GitHub", all: "执行所有任务", "pause-tasks": "暂停任务", "resume-tasks": "恢复任务", activity: "连登活跃", tasks: "成长任务", sweep: "补领奖励", task: "执行单任务", travel: "猫猫旅行", buddy: "开盲盒", compensation: "领取补偿", bonus: "连登福利", night: "夜猫子", inspect: "查询状态", web: "国际版网页会话", refresh: "刷新余额", login: "添加国内版账号", "login-intl": "添加国际版账号", pause: "暂停国内版定时", resume: "开启国内版定时", "intl-on": "开启国际版定时", "intl-off": "暂停国际版定时", retry: "重试失败任务", cancel: "停止执行", config: "保存设置" };
+const names = { "usage-history": "历史用量", "open-github": "打开 GitHub", all: "执行所有任务", "pause-tasks": "暂停任务", "resume-tasks": "恢复任务", activity: "连登活跃", tasks: "成长任务", sweep: "补领奖励", task: "执行单任务", travel: "猫猫旅行", buddy: "开盲盒", compensation: "领取补偿", bonus: "连登福利", night: "夜猫子", inspect: "查询状态", web: "国际版网页会话", refresh: "刷新余额", login: "添加国内版账号", "login-intl": "添加国际版账号", relogin: "重新登录", pause: "暂停国内版定时", resume: "开启国内版定时", "intl-on": "开启国际版定时", "intl-off": "暂停国际版定时", retry: "重试失败任务", cancel: "停止执行", config: "保存设置" };
 let pending = null, pendingAt; // Non-task settings and maintenance requests.
 let requestStatus, requestCheck, snapshotFailed = false, controlsLocked = false;
 function receiptFor(id) {
@@ -51,7 +51,7 @@ const requests = WBRequests({
 function renderRequest() {
   if (!requestStatus) return;
   const { action, phase, detail } = requestStatus;
-  const [title, hint] = ({
+  const [title, baseHint] = ({
     submitting: ["正在提交…", "正在与 Magpie 交接请求。"],
     awaiting: ["已提交，等待后台接收…", "正在等候这次请求的回执。"],
     unknown: ["执行状态待确认", detail ? `后台返回错误：${detail}。请核对执行记录。` : "任务可能已经开始，请先查看记录，不要重复执行。"],
@@ -60,6 +60,15 @@ function renderRequest() {
     rejected: ["后台已拒绝", `${detail}。本次投递未创建任务。`],
     "not-submitted": ["尚未提交", detail || "读取设置失败，本次没有写入请求。"]
   })[phase];
+  const hint = action === "relogin" ? ({
+    submitting: "正在与 Magpie 交接登录请求。",
+    awaiting: "等待后台接收这次登录请求。",
+    unknown: "无法确认是否已启动登录，请查看登录状态或 Magpie 供应商页，不要重复发起。",
+    expired: "旧登录请求已过期，请先核对 Magpie 供应商页。",
+    accepted: "已交给 Magpie，请查看登录状态；这不代表登录成功。",
+    rejected: `${detail}。本次重登未启动。`,
+    "not-submitted": baseHint
+  })[phase] : baseHint;
   $("request-status").hidden = false;
   $("request-status").dataset.phase = phase;
   $("request-title").textContent = `${names[action] || action}：${title}`;
@@ -69,7 +78,7 @@ function renderRequest() {
   if (check === "checking") message = "正在检查后台状态…";
   else if (check === "failed" || snapshotFailed) message = "暂时无法读取最新快照。显示的是上次状态，请稍后再检查。";
   else if (check === "checked") {
-    message = ["awaiting", "unknown"].includes(phase) && !detail
+    message = action !== "relogin" && ["awaiting", "unknown"].includes(phase) && !detail
       ? "已检查，暂未收到这次任务的回执。请先查看执行记录。" : `已检查。${hint}`;
   }
   $("request-hint").textContent = message;
@@ -162,6 +171,7 @@ function paintView(view, status, canSave) {
       onRunAction: (action, accounts) => ask(action, accounts ? { accounts } : {}),
       onRefresh: () => ask("refresh"),
       onUsageHistory: range => ask("usage-history", range),
+      onRelogin: canSave ? (realm, account, noOpen) => ask("relogin", { realm, account, noOpen }) : undefined,
       onPauseAccount: (account, paused) => ask(paused ? "pause-tasks" : "resume-tasks", { accounts: [account] }),
       onPauseAccounts: (accounts, paused) => ask(paused ? "pause-tasks" : "resume-tasks", { accounts }),
       onConfig: config => ask("config", { config }).then(() => "已提交，等待后台保存"),
