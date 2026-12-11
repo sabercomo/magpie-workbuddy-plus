@@ -4,8 +4,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter, once } from "node:events";
-import { spawn } from "node:child_process";
-import { Runner } from "../runner.mjs";
+import { spawn, spawnSync } from "node:child_process";
+import { Runner, magpieDataDir } from "../runner.mjs";
 import { createService } from "../server.mjs";
 import { defaults, readJSON, writeJSON, initialize } from "../storage.mjs";
 
@@ -210,10 +210,16 @@ test("real isolated child receives argv and BROWSER, writes only fixture auth an
 
 test("official data where preflight checks the real child profile on POSIX", { skip: process.platform === "win32" }, async t => {
   let child;
-  const f = setup(t, { magpie: () => join(f.dir, "fake-magpie"), magpieData: undefined, spawner: (bin, args, opts) => (child = spawn(bin, args, opts)) });
-  const fake = join(f.dir, "fake-magpie");
-  const script = `#!${process.execPath}\nconst fs=require('node:fs');\nconst args=process.argv.slice(2);\nif(args.join(' ')==='data where'){console.log('files: '+${JSON.stringify(f.magpieDir)});process.exit(0);}\nfs.writeFileSync(${JSON.stringify(join(f.dir,"preflight-argv.json"))},JSON.stringify(args));\nconst p=${JSON.stringify(f.file)};const saved=JSON.parse(fs.readFileSync(p,'utf8'));saved[args[args.indexOf('--account')+1]].access='fixture-preflight-new';fs.writeFileSync(p,JSON.stringify(saved));\n`;
-  writeFileSync(fake, script, { mode: 0o700 });
+  // CI uses a noexec /tmp. Let Node read the synthetic CLI as data rather
+  // than executing a temporary file. Production still spawns Magpie directly.
+  const f = setup(t, {
+    magpie: () => process.execPath,
+    magpieData: bin => magpieDataDir(bin, (exe, args, opts) => spawnSync(exe, [fake, ...args], opts)),
+    spawner: (bin, args, opts) => (child = spawn(bin, [fake, ...args], opts))
+  });
+  const fake = join(f.dir, "fake-magpie.cjs");
+  const script = `const fs=require('node:fs');\nconst args=process.argv.slice(2);\nif(args.join(' ')==='data where'){console.log('files: '+${JSON.stringify(f.magpieDir)});process.exit(0);}\nfs.writeFileSync(${JSON.stringify(join(f.dir,"preflight-argv.json"))},JSON.stringify(args));\nconst p=${JSON.stringify(f.file)};const saved=JSON.parse(fs.readFileSync(p,'utf8'));saved[args[args.indexOf('--account')+1]].access='fixture-preflight-new';fs.writeFileSync(p,JSON.stringify(saved));\n`;
+  writeFileSync(fake, script, { mode: 0o600 });
   f.runner.relogin("cn", f.target("cn"));
   await once(child,"close");
   assert.equal(f.runner.signin.status,"done");

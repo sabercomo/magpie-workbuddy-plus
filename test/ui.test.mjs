@@ -268,6 +268,15 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   const record = findNode(nodes.get("board"), n => n.dataset?.job === "partial-job");
   assert.equal(record.open, false, "completed records start folded");
   assert.match(text(record), /部分失败[\s\S]*成长任务[\s\S]*成功 3 \/ 失败 1[\s\S]*桌面端对话1次：已领奖/);
+  assert.ok(button(record, "现在重试"), "a real failed action can still be retried");
+  const skipped = { id: "skipped-login", actions: ["tasks"], status: "skipped", accounts: ["intl:disabled"], created: new Date().toISOString(),
+    counts: { succeeded: 0, failed: 0, total: 1, skipped: 1 },
+    logs: [{ at: new Date().toISOString(), account: "intl:disabled", action: "tasks", message: "账号已停用，跳过本次操作" }] };
+  context.WBBoard.render(nodes.get("board"), { ...board, jobs: [skipped, ...status.jobs] });
+  const skippedRecord = findNode(nodes.get("board"), n => n.dataset?.job === skipped.id);
+  assert.match(text(skippedRecord), /已跳过[\s\S]*成功 0 \/ 失败 0 \/ 跳过 1[\s\S]*账号已停用/);
+  assert.equal(button(skippedRecord, "现在重试"), undefined);
+  context.WBBoard.render(nodes.get("board"), { ...board, jobs: status.jobs });
   workTab("logs").onclick();
   assert.match(text(nodes.get("board")), /桌面端对话1次：已领奖/);
   const logPanel = findNode(nodes.get("board"), n => n.className === "wb-work-card");
