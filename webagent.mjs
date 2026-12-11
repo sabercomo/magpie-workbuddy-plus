@@ -116,6 +116,8 @@ export async function webActivity(client, { model = fallback, prompt = "只回�
     let status = "";
     for (const until = Date.now() + wait; Date.now() < until;) {
       await sleep(poll);
+      // Do not swallow a local account stop as a transient status-read error.
+      client.beforeSend?.();
       status = String((await call(conversations + encodeURIComponent(id)).catch(() => null))?.status || "").toLowerCase();
       if (status === "completed") { done = true; break; }
       if (["failed", "error"].includes(status)) throw new Error(`网页会话：会话状态 ${status}`);
