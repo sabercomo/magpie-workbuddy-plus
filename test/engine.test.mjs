@@ -10,18 +10,18 @@ import { buildEvents, specs } from "../events.mjs";
 
 const ok = data => Response.json({ code: 0, data });
 const subscribeStatus = "/v2/activity/growth/subscribe-task/status";
-function fixture(t, serve, realm = "cn", checkSubscription = () => ok({})) {
+function fixture(t, serve, realm = "cn", checkSubscription = () => ok({}), clientOptions = {}) {
   const dir = mkdtempSync(join(tmpdir(), "wb-plus-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   initialize(dir);
   const account = { id: `${realm}:u1`, realm, name: "fixture", auth: { uid: "u1", access: "secret-token", expires: Date.now() + 86400_000 }, source: "magpie" };
   const state = readJSON(join(dir, "state.json")), seen = [], logs = [];
   const config = { ...defaults };
-  const client = new WorkBuddyClient(account, config, { gap: 0, fetcher: async (url, init = {}) => {
+  const client = new WorkBuddyClient(account, config, { gap: 0, ...clientOptions, fetcher: async (url, init = {}) => {
     const path = new URL(url).pathname;
     seen.push({ path, host: new URL(url).host, method: init.method, body: init.body === undefined ? undefined : JSON.parse(init.body), headers: init.headers, proxy: init.proxy });
     if (path === subscribeStatus) return checkSubscription(seen.at(-1));
-    return serve(path, seen.at(-1), seen);
+    return serve(path, seen.at(-1), seen, init);
   } });
   const context = { account, config, state, log: message => logs.push(message), checkpoint() {}, pollDelay: 0, pace: 0, signal: new AbortController().signal, web: { poll: 0, sleep: async () => {} } };
   return { run: action => perform(action, client, context), client, context, state, seen, logs };
@@ -36,6 +36,58 @@ const webApp = (status = () => "completed", refuse = new Set()) => (path, reques
   if (path === "/acp" && !request.body) return new Response('data: {"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk"}}}\n\n', { headers: { "Content-Type": "text/event-stream", "Acp-Connection-Id": "acp-1" } });
   if (path === "/acp") return new Response("", { status: 202 });
 };
+
+// The transport fixture deliberately leaves the stream open until cancelled.
+// No real network, account or model is involved.
+for (const phase of ["create", "session", "stream", "initialize", "session/load", "session/set_model", "session/prompt", "status", "stop"]) {
+  test(`web account disable during ${phase} preserves completion and releases local stream`, { timeout: 10000 }, async t => {
+    const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+    t.after(() => gate.resolve());
+    let enabled = true, stopped, blocked = false, stream, streamSignal, cancelled = 0;
+    const paths = [], web = webApp();
+    const beforeSend = () => {
+      if (stopped) throw stopped;
+      if (!enabled) throw stopped = new Error("账号已停用");
+    };
+    const p = fixture(t, async (path, request, seen, init) => {
+      assert.equal(enabled, true, "no new transport call after disabling");
+      const stage = path === "/console/as/conversations/" ? "create"
+        : path.endsWith("/session") ? "session"
+        : path === "/acp" ? request.body?.method || "stream"
+        : path.endsWith("/stop") ? "stop" : "status";
+      paths.push(stage);
+      if (!blocked && stage === phase) {
+        blocked = true; entered.resolve(init.signal); await gate.promise;
+      }
+      if (stage === "stream") {
+        streamSignal = init.signal;
+        stream = new ReadableStream({ cancel() { cancelled++; } });
+        return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Acp-Connection-Id": "acp-1" } });
+      }
+      return web(path, request);
+    }, "intl", () => ok({}), { beforeSend });
+    const pending = p.run("web");
+    // Attach the rejection handler before opening the barrier.
+    const outcome = pending.then(data => ({ data }), error => ({ error }));
+    const signal = await entered.promise;
+    try { enabled = false; assert.equal(signal.aborted, false); } finally { gate.resolve(); }
+    const { data, error } = await outcome;
+    const complete = phase === "status" || phase === "stop";
+    assert.equal(!!data, complete);
+    assert.equal(!!p.state.daily["intl:u1:web"], complete);
+    if (!complete) { assert.equal(error, stopped); assert.deepEqual(error.webCleanup, { stop: false, delete: false }); }
+    else if (phase === "status") assert.deepEqual(data.cleanup, { stop: false, delete: null });
+    else assert.equal(data.cleanup, undefined);
+    const stages = ["create", "session", "stream", "initialize", "session/load", "session/set_model", "session/prompt", "status", "stop"];
+    assert.deepEqual(paths, stages.slice(0, stages.indexOf(phase) + 1));
+    if (stream) { assert.equal(streamSignal.aborted, true); assert.equal(stream.locked, false); assert.equal(cancelled, 1); }
+    assert.equal(p.logs.some(message => message.includes("远程清理未确认")), phase !== "stop");
+    if (stopped) {
+      enabled = true;
+      await assert.rejects(async () => p.client.fetcher("https://sandbox.test/acp"), /账号已停用/);
+    }
+  });
+}
 
 test("all performs domestic tasks without calling daily check-in", async t => {
   const p = fixture(t, path => {
@@ -1146,4 +1198,33 @@ test("international web tasks do not switch models on account refusals or after 
     assert.equal(p.seen.filter(x => x.path === "/console/as/conversations/" && x.body).length, 1, String(reason));
     assert.equal(p.seen.filter(x => x.body?.method === "session/prompt").length, reason === "turn" ? 1 : 0);
   }
+});
+
+test("disabled web account aborts the local stream without sending further ACP or cleanup", { timeout: 10000 }, async () => {
+  const { webActivity } = await import("../webagent.mjs");
+  const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+  const seen = [], stop = new Error("账号已停用");
+  let active = true, streamSignal;
+  const account = { id: "intl:fixture", realm: "intl", auth: { uid: "fixture", access: "fake-token" } };
+  const client = new WorkBuddyClient(account, defaults, { gap: 0,
+    beforeSend() { if (!active) throw stop; },
+    async fetcher(url, init) {
+      const path = new URL(url).pathname, body = init.body ? JSON.parse(init.body) : null;
+      seen.push(body?.method || path);
+      if (path === "/acp" && !body) streamSignal = init.signal;
+      if (body?.method === "session/load") { entered.resolve(); await gate.promise; }
+      return webApp()(path, { body });
+    }
+  });
+  const work = webActivity(client);
+  try {
+    await entered.promise;
+    active = false;
+    assert.equal(streamSignal.aborted, false);
+  } finally {
+    gate.resolve();
+  }
+  await assert.rejects(work, e => e === stop);
+  assert.equal(streamSignal.aborted, true);
+  assert.deepEqual(seen, ["/console/as/conversations/", "/console/as/conversations/c1/session", "/acp", "initialize", "session/load"]);
 });

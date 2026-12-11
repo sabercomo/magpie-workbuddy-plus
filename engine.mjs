@@ -344,9 +344,18 @@ export async function perform(action, client, context) {
     }
     return daily("web", async () => {
       const chosen = pickModel(context.models, config.intlWebModel);
+      const reportCleanup = cleanup => {
+        if (!cleanup) return;
+        const missing = [!cleanup.stop && "结束会话", cleanup.delete === false && "删除未完成会话"].filter(Boolean).join("、");
+        if (missing) log(`国际版网页会话远程清理未确认（${missing}）；如网页仍有活跃会话，请在 workbuddy.ai 手动结束`);
+      };
       const attempt = async model => {
-        try { return await webActivity(client, { ...context.web, model }); }
-        catch (e) {
+        try {
+          const got = await webActivity(client, { ...context.web, model });
+          reportCleanup(got.cleanup);
+          return got;
+        } catch (e) {
+          reportCleanup(e.webCleanup);
           if (e.code === 10034) {
             state.webPaused ||= {};
             state.webPaused[account.id] = { day: today(), at: new Date().toISOString(), message: e.message.slice(0, 240) };

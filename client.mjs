@@ -73,7 +73,9 @@ export class WorkBuddyClient {
     this.wait = wait;
     this.config = config;
     this.proxy = proxyFor(config, account.realm);
-    this.fetcher = fetcher;
+    // Keep the same guard on direct transport calls (e.g. ACP), not only request().
+    this.nativeFetcher = fetcher === globalThis.fetch;
+    this.fetcher = beforeSend ? (...args) => { beforeSend(); return fetcher(...args); } : fetcher;
     this.gap = gap;
     this.signal = signal;
     this.limits = limits;
@@ -104,11 +106,10 @@ export class WorkBuddyClient {
   clearLimit(model) { forgetLimit(this.limits, model); }
 
   async fetch(url, init = {}, timeout = 30_000) {
-    if (this.proxy && !globalThis.Bun && this.fetcher === globalThis.fetch) throw new Error("HTTP 代理需要使用 Bun 启动 WorkBuddy Plus");
+    if (this.proxy && !globalThis.Bun && this.nativeFetcher) throw new Error("HTTP 代理需要使用 Bun 启动 WorkBuddy Plus");
     const wait = this.gap - (Date.now() - this.lastRequest);
     if (wait > 0) await delay(wait, undefined, { signal: this.signal });
-    // Recheck after pacing, immediately before the actual transport call.
-    this.beforeSend?.();
+    // The transport wrapper rechecks after pacing, including each 429 retry.
     this.lastRequest = Date.now();
     const signal = this.signal ? AbortSignal.any([this.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
     try {
@@ -139,7 +140,10 @@ export class WorkBuddyClient {
     const cacheKey = scope + JSON.stringify(Object.fromEntries(["X-IDE-Type", "X-IDE-Name", "X-Client-Platform", "X-Client-Product", "User-Agent"].map(key => [key, fingerprint[key] || ""])));
     if (cacheable) {
       const saved = this.taskCache.get(cacheKey);
-      if (saved && Date.now() - saved.at < this.config.tasksCacheTtl * 1000) return structuredClone(envelope ? saved.payload : saved.payload.data);
+      if (saved && Date.now() - saved.at < this.config.tasksCacheTtl * 1000) {
+        this.beforeSend?.();
+        return structuredClone(envelope ? saved.payload : saved.payload.data);
+      }
     }
     const cacheTicket = { at: 0 };
     if (cacheable) this.taskCache.set(cacheKey, cacheTicket);

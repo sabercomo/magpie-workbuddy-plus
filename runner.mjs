@@ -148,9 +148,12 @@ export function shifted(day, kind, at, spread, salt) {
 
 // A job mixes account/action results, and a growth-task round can itself mix
 // completed tasks with failures. Keep both levels in the row's status and counts.
+const intentionalSkip = result => result.skipped && result.skipReason !== "switch-unreadable";
+
 export function jobOutcome(results, aborted = false) {
   const counts = { succeeded: 0, failed: 0, limited: 0, total: 0 };
   for (const result of results) {
+    if (intentionalSkip(result)) { counts.skipped = (counts.skipped || 0) + 1; counts.total++; continue; }
     const add = result.counts || {
       succeeded: result.ok ? 1 : 0,
       failed: result.ok ? 0 : 1,
@@ -160,7 +163,7 @@ export function jobOutcome(results, aborted = false) {
     for (const key of Object.keys(counts)) counts[key] += Number(add[key]) || 0;
   }
   const status = aborted ? "cancelled"
-    : !counts.failed ? "succeeded"
+    : !counts.failed ? (counts.skipped && !counts.succeeded ? "skipped" : "succeeded")
     : counts.succeeded ? "partial"
     : counts.limited === counts.failed ? "deferred"
     : "failed";
@@ -850,7 +853,7 @@ export class Runner {
     if (!previous || !retryable(previous.status)) throw new PageRejection("没有需要重试的操作");
     const accountActions = {};
     for (const account of previous.accounts) {
-      const failures = previous.results.filter(r => r.account === account && !r.ok).map(r => r.action);
+      const failures = previous.results.filter(r => r.account === account && !r.ok && !intentionalSkip(r)).map(r => r.action);
       const pending = previous.queue?.find(r => r.account === account);
       if (pending && ["interrupted", "queued"].includes(pending.status)) failures.push(...pending.actions.filter(action => !previous.results.some(r => r.account === account && r.action === action && r.ok)));
       if (failures.length || previous.status === "interrupted") accountActions[account] = [...new Set(failures.length ? failures : previous.actions)];
@@ -889,6 +892,15 @@ export class Runner {
     const row = job.queue.find(r => r.account === snapshot.id);
     const acquired = await this.acquire(controller.signal);
     if (!acquired) { row.status = "cancelled"; return; }
+    const recordSkip = (action, message, skipReason, result) => {
+      const at = new Date().toISOString();
+      row.status = "skipped";
+      row.message = message;
+      row.finished = at;
+      job.logs.push({ at, account: snapshot.id, message, channel: logChannel(action), level: "info", action });
+      job.logs = job.logs.slice(-500);
+      job.results.push({ ...result, account: snapshot.id, action, ok: false, skipped: true, skipReason, error: message, at });
+    };
     try {
       if (controller.signal.aborted) { row.status = "cancelled"; return; }
       const config = this.config();
@@ -896,8 +908,18 @@ export class Runner {
       if (stoppedRoutes.has(route)) { row.status = "interrupted"; return; }
       const scheduled = job.trigger.startsWith("schedule:");
       if (scheduled && syncView(config.magpieDir)?.paused) { row.status = "interrupted"; return; }
-      const account = this.list(config).find(a => a.id === snapshot.id);
-      if (!account || !account.enabled || account.paused) { row.status = account?.paused ? "paused" : "skipped"; return; }
+      let account;
+      try { account = this.list(config).find(a => a.id === snapshot.id); }
+      catch (e) {
+        if (!(e instanceof MagpieAccountSwitchError)) throw e;
+        recordSkip(row.actions[0], e.message, "switch-unreadable");
+        return;
+      }
+      if (!account || !account.enabled) {
+        recordSkip(row.actions[0], "账号已停用或登录已变更，跳过本次操作", "disabled");
+        return;
+      }
+      if (account.paused) { row.status = "paused"; return; }
       if (this.state.taskSnapshots) delete this.state.taskSnapshots[account.id];
       row.status = "running";
       row.started = new Date().toISOString();
@@ -905,7 +927,22 @@ export class Runner {
       job.started ||= row.started;
       // Real refusals during this run are remembered for the board.
       const remembered = (this.state.limits ||= {})[account.id] ||= {};
-      const client = new WorkBuddyClient(account, config, { ...this.clientOptions, signal: controller.signal, limits: remembered, taskCache: this.taskCache, onRetry: event => {
+      // Latch the first observed stop for this account's current round. Do not
+      // cancel in-flight requests or let re-enabling resume the old operation.
+      const guard = { error: null, reason: "disabled", beforeSend: () => {
+        if (guard.error) throw guard.error;
+        let latest;
+        try {
+          const current = this.config();
+          if (current.magpieDir === config.magpieDir) latest = this.list(current).find(a => a.id === account.id && a.key === account.key);
+        } catch {
+          guard.reason = "switch-unreadable";
+          throw guard.error = new Error("无法读取 Magpie 账号开关，停止后续操作");
+        }
+        if (!latest?.enabled) throw guard.error = new Error("账号已停用或登录已变更，停止后续操作");
+        return latest;
+      } };
+      const client = new WorkBuddyClient(account, config, { ...this.clientOptions, signal: controller.signal, limits: remembered, taskCache: this.taskCache, beforeSend: guard.beforeSend, onRetry: event => {
         job.retries.push({ ...event, account: account.id, action: row.action });
         job.retries = job.retries.slice(-500);
         row.retryAt = event.waitMs ? Date.parse(event.at) + event.waitMs : 0;
@@ -926,8 +963,9 @@ export class Runner {
       for (const [index, action] of row.actions.entries()) {
         if (controller.signal.aborted) break;
         if (scheduled && syncView(config.magpieDir)?.paused) { row.status = "paused"; appendLog("账号同步已暂停定时，跳过后续操作"); break; }
-        const latest = this.list().find(a => a.id === account.id);
-        if (!latest?.enabled) { row.status = "skipped"; appendLog("账号已停用，跳过后续操作"); break; }
+        let latest;
+        try { latest = guard.beforeSend(); }
+        catch (e) { recordSkip(action, e.message, guard.reason); break; }
         if (latest.paused) { row.status = "paused"; appendLog("任务已暂停，跳过后续操作"); break; }
         row.action = action; row.retryAt = 0;
         log(`开始${actionNames[action]}`);
@@ -936,6 +974,10 @@ export class Runner {
         let stop = false;
         try {
           result.data = await perform(action, client, context);
+          // A completed web turn can only latch a stop in its remote cleanup.
+          // Preserve the completed turn, but keep the guard latched for later actions.
+          const completedWeb = action === "web" ? result.data : action === "all" ? result.data?.web : null;
+          if (guard.error && completedWeb?.cleanup?.stop !== false) throw guard.error;
           result.ok = true;
           if (job.trigger === "manual" && this.state.restricted?.[account.id]) {
             delete this.state.restricted[account.id];
@@ -948,6 +990,10 @@ export class Runner {
           }
         } catch (e) {
           if (controller.signal.aborted) break;
+          if (guard.error) {
+            recordSkip(action, guard.error.message, guard.reason, result);
+            break;
+          }
           result.error = e.message;
           result.limited = !!e.limited;
           if (e.partial) { result.partial = true; result.counts = e.counts; }
