@@ -154,6 +154,8 @@ async function visit(chromium, chrome, web, panel, key, upgrade) {
     const body = frame.locator("body");
     const marker = () => body.evaluate(() => new URL(location.href).searchParams.get("wb-build"));
     const current = await pollUntil(marker, "initial build URL", 35_000);
+    // The URL changes before the new document has bound its Settings button.
+    await frame.locator("body[data-wb-tab=tasks]").waitFor({ timeout: 25_000 });
     const loaded = () => body.evaluate(() => ({
       script: globalThis.wbUpgradeFixture,
       css: getComputedStyle(document.body).getPropertyValue("--wb-upgrade-fixture").trim(),
