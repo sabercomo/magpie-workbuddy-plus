@@ -213,6 +213,7 @@
   const again = () => { if (last) { switched = true; render(last[0], last[1]); } };
   const goTab = next => {
     if (!tabs.some(([key]) => key === next)) return;
+    if (next !== tab) reloginChoice = "";
     if (next !== "board") { boardMenu = ""; boardDateDays = false; }
     if (next !== "schedule") prizeRecord = null;
     tab = next; savedTab.set(next); hooks.onTabChange?.(next); switched = true; again();
@@ -726,7 +727,24 @@
 
   // Select a backend-issued identity, not a nickname or display ID.
   let reloginChoice = "", reloginSending = false, reloginNotice = "", reloginBad = false;
-  function reloginControl(a, view, now, inline = false) {
+  let reloginPopup, reloginListeners = false;
+  function fitReloginPopup() {
+    if (!reloginPopup?.pick.isConnected) return;
+    const { button, pick } = reloginPopup;
+    const { left, right } = button.getBoundingClientRect(), width = pick.offsetWidth;
+    const limit = document.documentElement.clientWidth - 12;
+    const preferred = left + width <= limit ? left : right - width;
+    pick.style.left = `${Math.max(12, Math.min(preferred, limit - width)) - left}px`;
+  }
+  function closeReloginPopup(focus = false) {
+    if (!reloginPopup) return;
+    const { button, pick } = reloginPopup;
+    reloginChoice = ""; reloginPopup = undefined;
+    pick.remove();
+    button.setAttribute("aria-expanded", "false");
+    if (focus) button.focus({ preventScroll: true });
+  }
+  function reloginControl(a, view, now) {
     const signedOut = (a.expires > 0 && a.expires <= now) || (!a.balance && loginUnauthorized(a.errors?.balance));
     if ((!signedOut && !a.loginSync) || !hooks.onRelogin || !/^[a-f0-9]{64}$/.test(a.reloginTarget || "")) return null;
     const target = a.reloginTarget;
@@ -735,19 +753,41 @@
     if (a.loginSync) button.title = loginSyncNote(a);
     button.type = "button"; button.disabled = disabled();
     button.setAttribute("aria-label", `重新登录 ${a.name}（${a.enterprise ? "企业账号" : a.realm === "intl" ? "国际个人" : "国内个人"}）`);
-    button.setAttribute("aria-expanded", String(reloginChoice === target));
-    if (inline) button.dataset.usageControl = "relogin:" + target;
+    const open = () => {
+      reloginChoice = target;
+      reloginNotice = ""; reloginBad = false; again();
+    };
+    const menuId = "wb-relogin-" + target;
+    button.setAttribute("aria-expanded", String(!disabled() && reloginChoice === target));
+    button.setAttribute("aria-controls", menuId);
+    button.dataset.usageControl = "relogin:" + target;
+    button.append(icon(downIcon, 10));
     button.onclick = () => {
       if (disabled()) return;
-      reloginChoice = reloginChoice === target ? "" : target;
-      reloginNotice = ""; reloginBad = false; again();
+      if (reloginChoice === target) closeReloginPopup();
+      else open();
+    };
+    wrap.onkeydown = event => {
+      if (event.key === "Escape" && reloginChoice === target) {
+        event.preventDefault(); event.stopPropagation(); closeReloginPopup(true);
+      } else if (["ArrowDown", "ArrowUp"].includes(event.key) && !disabled()) {
+        event.preventDefault();
+        if (reloginChoice !== target) open();
+        const choices = reloginPopup?.pick.children;
+        if (!choices?.length) return;
+        const i = Array.prototype.indexOf.call(choices, document.activeElement);
+        const next = event.key === "ArrowDown" ? i + 1 : i < 0 ? choices.length - 1 : i - 1;
+        choices[(next + choices.length) % choices.length].focus();
+      }
     };
     wrap.append(button);
     if (reloginChoice === target && !disabled()) {
       const pick = el("div", "wb-relogin-choices");
-      pick.setAttribute("role", "group"); pick.setAttribute("aria-label", "选择登录浏览器");
-      for (const [noOpen, label] of [[true, "手动打开登录地址（推荐）"], [false, "使用 Magpie 浏览器配置"]]) {
-        const option = el("button", "wb-account-detail-action wb-relogin-option", label);
+      pick.id = menuId;
+      pick.setAttribute("role", "group"); pick.setAttribute("aria-label", "选择重新登录方式");
+      for (const [noOpen, label] of [[false, "通过 WorkBuddy 插件登录"], [true, "手动打开登录地址"]]) {
+        const option = el("button", "wb-relogin-option", label);
+        if (!noOpen) option.append(el("span", "wb-relogin-recommended", "推荐"));
         option.type = "button";
         option.onclick = async () => {
           if (disabled() || reloginChoice !== target) return;
@@ -763,6 +803,7 @@
         pick.append(option);
       }
       wrap.append(pick);
+      reloginPopup = { wrap, button, pick };
     }
     return wrap;
   }
@@ -1422,7 +1463,7 @@
   }
 
   function account(a, view, now, earnings, spending) {
-    const relogin = reloginControl(a, view, now, true);
+    const relogin = reloginControl(a, view, now);
     const wrap = el("div", "wb-acct"), row = el(relogin ? "div" : "button", relogin ? "wb-row wb-row-with-relogin" : "wb-row");
     const panel = el("div", "wb-detail"), inner = el("div", "wb-detail-in");
     const id = `wb-detail-${String(a.id).replace(/[^\w-]/g, "_")}`, open = expanded.has(a.id);
@@ -2554,6 +2595,7 @@
     last = [host, view];
     if (layout?.host !== host) layout = mountLayout(host);
     const { notice, content, sideNav, topNav, updateLayout, floating } = layout;
+    reloginPopup = undefined;
     floating.replaceChildren();
     const rows = ordered(view?.accounts || []);
     both = rows.some(abroad) && rows.some(a => !abroad(a));
@@ -2606,6 +2648,16 @@
       for (const button of body.querySelectorAll(".wb-task-run,.wb-task-run-all,.wb-task-sweep,.wb-work-button")) button.disabled = true;
     }
     content.replaceChildren(body);
+    if (reloginPopup) {
+      fitReloginPopup();
+      if (!reloginListeners && document.addEventListener) {
+        reloginListeners = true;
+        document.addEventListener("pointerdown", event => {
+          if (reloginPopup && !reloginPopup.wrap.contains(event.target)) closeReloginPopup();
+        });
+        globalThis.addEventListener?.("resize", fitReloginPopup);
+      }
+    }
     if (usageControl) [...content.querySelectorAll("[data-usage-control]")].find(n => n.dataset.usageControl === usageControl && n.getClientRects?.().length)?.focus({ preventScroll: true });
     if (tab === "accounts" && focusedScope) document.getElementById(`wb-account-scope-${focusedScope}`).focus({ preventScroll: true });
   }

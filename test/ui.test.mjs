@@ -1561,10 +1561,11 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
     if (predicate(node)) return node;
     return node.children?.map(child => walk(child, predicate)).find(Boolean);
   };
-  for (const [context, nodes, repaint, noOpen] of [
+  for (const [context, nodes, repaint, sandbox] of [
     [pageCtx, pageNodes, async view => { pageCtx.WBPLUS = view; vm.runInContext("paint()", pageCtx); }, true],
     [pubCtx, pubNodes, async view => { pubBoard = view; await polls.get(15000)(); }, false]
   ]) {
+    const noOpen = !sandbox; // Use the official flow in Magpie and exercise the fallback in the panel.
     const view = makeView(), person = view.accounts[0];
     Object.assign(person, { name: "Same", expires: clock - 1, reloginTarget: "a".repeat(64) });
     const enterprise = { ...person, id: "cn:u1:enterprise:fixture", enterprise: true, expires: clock + 60_000, balance: undefined,
@@ -1586,7 +1587,11 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
     assert.equal(rowToggle.getAttribute("aria-expanded"), "false");
     boardOpen(enterprise.id).onclick();
     const menu = walk(boardRow(enterprise.id), node => node.className === "wb-relogin-choices");
-    assert.match(textOf(menu), /手动打开登录地址.*使用 Magpie 浏览器配置/);
+    const assertChoices = menu => {
+      assert.deepEqual(menu.children.map(option => option.textContent), ["通过 WorkBuddy 插件登录", "手动打开登录地址"]);
+      assert.deepEqual(menu.children.map(option => option.children.map(child => child.textContent)), [["推荐"], []]);
+    };
+    assertChoices(menu);
     assert.equal(walk(boardRow(enterprise.id), node => node.className === "wb-board-row-toggle").getAttribute("aria-expanded"), "false");
     boardOpen(enterprise.id).onclick();
     walk(boardRow(enterprise.id), node => node.className === "wb-board-row-toggle").onclick();
@@ -1602,13 +1607,15 @@ test("both panels skip redundant DOM rebuilds when snapshot data is unchanged an
     assert.ok(open(person.id), "expired credentials need re-login");
     assert.ok(open(enterprise.id), "a current balance 401 needs re-login even before the recorded expiration");
     open(enterprise.id).onclick();
-    const choice = walk(row(enterprise.id), node => node.className === "wb-account-detail-action wb-relogin-option" && node.textContent === (noOpen ? "手动打开登录地址（推荐）" : "使用 Magpie 浏览器配置"));
+    const accountMenu = walk(row(enterprise.id), node => node.className === "wb-relogin-choices");
+    assertChoices(accountMenu);
+    const choice = accountMenu.children[noOpen ? 1 : 0];
     assert.ok(choice); await choice.onclick();
-    const payload = noOpen ? pageWrites.at(-1) : panelWrites.at(-1);
+    const payload = sandbox ? pageWrites.at(-1) : panelWrites.at(-1);
     assert.equal(payload.realm, "cn"); assert.equal(payload.account, enterprise.reloginTarget); assert.equal(payload.noOpen, noOpen);
-    if (noOpen) assert.equal(payload.action, "relogin");
+    if (sandbox) assert.equal(payload.action, "relogin");
     const waiting = { status: "waiting", realm: "cn", account: enterprise.reloginTarget, accountName: enterprise.name, enterprise: true, noOpen, started: new Date(clock).toISOString(), url: "https://example.test/fixture" };
-    const receipt = noOpen ? { request: { id: payload.id, action: "relogin", ok: true } } : {};
+    const receipt = sandbox ? { request: { id: payload.id, action: "relogin", ok: true } } : {};
     await repaint({ ...view, signin: waiting, ...receipt });
     assert.equal(open(person.id).disabled, true); assert.equal(open(enterprise.id).disabled, true);
     assert.ok(textOf(root).includes("Same（企业账号）"));

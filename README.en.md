@@ -31,7 +31,7 @@ If you find it useful, a ⭐ Star helps others find it too.
   <tr><td><strong>Which models you can use</strong></td><td>The Models view (「模型」) lists both builds' models (and an enterprise's, when an enterprise account is added) with their ids, native reasoning levels, context and credit multipliers, sets WorkBuddy AI's Pro-only models apart, and marks subscriber priority and running promotions.</td></tr>
   <tr><td><strong>WorkBuddy AI too</strong></td><td>With a WorkBuddy AI login in Magpie, that account is kept active daily, its streak tiers are redeemed, and it checks in whenever a campaign runs. It has its own schedule switch and times, apart from China's.</td></tr>
   <tr><td><strong>What needs you</strong></td><td>Credits about to lapse, enterprise allowance resets and logins about to expire, gathered at the bottom of the board; exhausted or queued models get their own model-quota card.</td></tr>
-  <tr><td><strong>Add or sign in again</strong></td><td>Add a China or WorkBuddy AI account; if an account’s sign-in is no longer valid, choose 「重新登录」 in the board list or Accounts &amp; health (「账号与健康」). Copy the link into the matching browser profile or use Magpie’s browser configuration (requires Magpie v0.1.5479 or later). Magpie still handles sign-in and renewal.</td></tr>
+  <tr><td><strong>Add or sign in again</strong></td><td>Add a China or WorkBuddy AI account; if an account’s sign-in is no longer valid, choose 「重新登录」 in the board list or Accounts &amp; health (「账号与健康」). The recommended option opens the login page through the WorkBuddy plugin; opening the address manually is still available (requires Magpie v0.1.5479 or later). Magpie still handles sign-in and renewal.</td></tr>
   <tr><td><strong>Manage accounts across devices (trial)</strong></td><td>In Magpie, open WorkBuddy Plus → Settings → Account sync (「账号同步」) to share selected accounts, see device status, or switch the sync master. Sync uses the private storage configured in Magpie and is off by default. <a href="#manage-accounts-across-devices">Instructions</a></td></tr>
 </table>
 
@@ -564,6 +564,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), switch to npm as explained above for stable releases. To follow the GitHub default branch, use the install source `github:sabercomo/magpie-workbuddy-plus` without a `#` suffix. Do not delete Plus settings or history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.46 changes**
+
+- In the board and Accounts & health, the “Sign in again” menu recommends signing in through the WorkBuddy plugin first. Opening the login address manually remains a fallback.
+- After signing in again, Plus verifies the board status with the current credentials and prevents duplicate sign-ins for that account during verification. The action disappears once verified; if the new credentials still return 401 or have expired, you can sign in again ([#79](https://github.com/sabercomo/magpie-workbuddy-plus/pull/79)).
 
 **v0.8.45 changes**
 
