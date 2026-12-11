@@ -359,6 +359,82 @@ test("Magpie polling stops a 429 retry when the login is disabled during the ret
   assert.deepEqual(f.forUid("u2"), [pollingBalance]); assert.ok(f.modelReads("u1").includes(pollingModel)); f.assertAuth();
 });
 
+
+test("Magpie task execution stops a 429 retry during backoff without reporting success", { timeout: 10000 }, async t => {
+  const entered = Promise.withResolvers(), gate = Promise.withResolvers(); t.after(() => gate.resolve());
+  const f = pollingFixture(t, { clientOptions: { wait: async () => { entered.resolve(); await gate.promise; } } });
+  const path = "/v2/activity/growth/tasks";
+  f.request = (uid, requestPath) => uid === "u3" && requestPath === path && f.forUid(uid).length === 1
+    ? Response.json({ code: 429 }, { status: 429 }) : f.respond("https://fixture.test" + requestPath);
+  const job = f.runner.submit(["tasks"], ["intl:u3"]);
+  await entered.promise;
+  try { f.set("u3", false); } finally { gate.resolve(); }
+  await settled(f.runner);
+  assert.deepEqual(f.forUid("u3"), [path]);
+  assert.equal(job.queue[0].status, "skipped");
+  assert.equal(job.queue[0].completed, 0);
+  assert.equal(job.queue[0].retryAt, 0);
+  assert.equal(job.results[0]?.ok, false);
+  assert.equal(job.results[0]?.skipped, true);
+  assert.equal(job.retries.length, 1);
+  assert.notEqual(job.status, "succeeded");
+  assert.deepEqual(f.runner.state.networkByRoute || {}, {});
+  f.set("u3", true); f.seen.length = 0;
+  f.request = null;
+  const next = f.runner.submit(["tasks"], ["intl:u3"]);
+  await settled(f.runner);
+  assert.equal(next.status, "succeeded");
+  assert.deepEqual(f.forUid("u3"), [path]);
+  f.assertAuth();
+});
+
+test("Magpie task execution lets an in-flight response finish but blocks the next request", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t), path = "/v2/activity/growth/tasks", b = f.block("u3", path);
+  const job = f.runner.submit(["inspect"], ["intl:u3", "intl:u4"]);
+  const signal = await b.entered.promise;
+  try { f.set("u3", false); assert.equal(signal.aborted, false); } finally { b.gate.resolve(); }
+  await settled(f.runner);
+  assert.equal(b.finished, true);
+  assert.deepEqual(f.forUid("u3"), [path]);
+  assert.deepEqual(f.forUid("u4"), [path, "/activity/growth/streak", "/v2/activity/growth/energy"]);
+  assert.equal(job.queue.find(r => r.account === "intl:u3").status, "skipped");
+  assert.equal(job.queue.find(r => r.account === "intl:u4").status, "succeeded");
+  assert.equal(job.status, "partial");
+  f.assertAuth();
+});
+
+test("Magpie task execution preserves the result of an already completed final request", { timeout: 10000 }, async t => {
+  const f = pollingFixture(t), path = "/v2/activity/growth/tasks", b = f.block("u3", path);
+  const job = f.runner.submit(["tasks"], ["intl:u3"]);
+  const signal = await b.entered.promise;
+  try { f.set("u3", false); assert.equal(signal.aborted, false); } finally { b.gate.resolve(); }
+  await settled(f.runner);
+  assert.equal(b.finished, true);
+  assert.deepEqual(f.forUid("u3"), [path]);
+  assert.equal(job.results[0]?.ok, true);
+  assert.equal(job.status, "succeeded");
+  f.assertAuth();
+});
+
+test("Magpie task transport guard covers direct fetcher calls and remains stopped", async t => {
+  const f = pollingFixture(t), account = f.runner.list().find(a => a.id === "intl:u3");
+  let stopped = false, sent = 0;
+  const client = new WorkBuddyClient(account, f.config(), { gap: 0,
+    beforeSend: () => {
+      stopped ||= !f.runner.list().find(a => a.id === account.id)?.enabled;
+      if (stopped) throw new Error("账号已停用");
+    },
+    fetcher: async () => { sent++; return Response.json({ code: 0 }); }
+  });
+  await client.fetcher("https://fixture.test/");
+  f.set("u3", false);
+  await assert.rejects(async () => client.fetcher("https://fixture.test/"), /账号已停用/);
+  f.set("u3", true);
+  await assert.rejects(async () => client.fetcher("https://fixture.test/"), /账号已停用/);
+  assert.equal(sent, 1);
+  f.assertAuth();
+});
+
 test("Magpie polling does not restart a stopped collection inside the old batch when re-enabled", { timeout: 10000 }, async t => {
   const f = pollingFixture(t), b = f.block("u2", pollingBalance), later = f.block("u3", pollingBalance);
   const round = f.runner.refreshBoard(); await b.entered.promise;
