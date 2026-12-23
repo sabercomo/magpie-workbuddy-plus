@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { candidate, completeReview, issueEvidence, linkedIssue, saveReviewBlock, testEvidence, verifyReview } from "../scripts/maintenance-gate.mjs";
@@ -282,4 +283,35 @@ test("a third party cannot enter the queue using a bot branch or an owner slot",
   x.pr.user.login = x.login;
   x.pr.head.ref = x.runs[0].head_branch = "codex/maintenance-owner-pr-42";
   assert.throws(() => candidate(x), /queue/);
+});
+
+test("package verification under umask 077 matches publication without changing private file modes", { skip: process.platform === "win32" }, t => {
+  const dir = mkdtempSync(join(tmpdir(), "wbplus-private-pack-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const archive = join(dir, "tree.tar");
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fixture", version: "1.0.0" }));
+  writeFileSync(join(dir, "cli.mjs"), "#!/usr/bin/env node\n");
+  chmodSync(join(dir, "package.json"), 0o644);
+  chmodSync(join(dir, "cli.mjs"), 0o755);
+  execFileSync("tar", ["-cf", archive, "-C", dir, "package.json", "cli.mjs"]);
+  const gate = new URL("../scripts/maintenance-gate.mjs", import.meta.url).href;
+  const pack = mask => {
+    const work = join(dir, mask);
+    mkdirSync(work, { mode: 0o700 });
+    const code = `import { packIntegrity } from ${JSON.stringify(gate)};
+      const [, mask, archive, work] = process.argv;
+      process.umask(parseInt(mask, 8));
+      console.log(packIntegrity(archive, work), process.umask());`;
+    return execFileSync(process.execPath, ["--input-type=module", "-e", code, mask, archive, work], {
+      encoding: "utf8", cwd: dir, env: { PATH: process.env.PATH, HOME: dir, npm_config_cache: join(dir, "cache") },
+    }).trim().split(" ");
+  };
+  const [reference] = pack("022");
+  const [actual, mask] = pack("077");
+  assert.match(reference, /^sha512-/);
+  assert.equal(actual, reference);
+  assert.equal(Number(mask), 0o077);
+  assert.equal(statSync(join(dir, "077")).mode & 0o777, 0o700);
+  assert.equal(statSync(join(dir, "077/source/package.json")).mode & 0o777, 0o644);
+  assert.equal(statSync(join(dir, "077/source/cli.mjs")).mode & 0o777, 0o755);
 });

@@ -452,17 +452,23 @@ function saveApproved(number, target, actor, proof) {
       ...(target.contributor || target.originalPr ? { ci: target.ci } : {}) });
 }
 
+export function packIntegrity(archive, dir) {
+  const source = join(dir, "source");
+  mkdirSync(source);
+  // Inside the private temporary directory, preserve Git modes: npm hashes them too.
+  command("tar", ["-xpf", archive, "-C", source]);
+  return JSON.parse(command("npm", ["pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", dir],
+    { cwd: source, timeout: 60_000 }))[0]?.integrity;
+}
+
 const integrityCache = new Map();
 function expectedIntegrity(commit) {
   if (integrityCache.has(commit)) return integrityCache.get(commit);
   const dir = mkdtempSync(join(homedir(), ".wbplus-pack-"));
   try {
-    const source = join(dir, "source"), archive = join(dir, "tree.tar");
-    mkdirSync(source);
+    const archive = join(dir, "tree.tar");
     command("git", ["archive", "--output=" + archive, commit]);
-    command("tar", ["-xf", archive, "-C", source]);
-    const integrity = JSON.parse(command("npm", ["pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", dir],
-      { cwd: source, timeout: 60_000 }))[0]?.integrity;
+    const integrity = packIntegrity(archive, dir);
     integrityCache.set(commit, integrity);
     return integrity;
   } finally {
