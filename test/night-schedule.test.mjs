@@ -189,6 +189,7 @@ test("an inactive night run never dedupes the next morning via the 22-hour recen
 
 test("an evening night slot (23:30) runs in its evening window and not outside it", async t => {
   const p = fixture(t, { night: ["23:30"] });
+  assert.equal(p.runner.today(p.config, new Date("2026-12-21T04:00:00Z")).slots[0].status, "upcoming", "an evening slot remains upcoming before the evening window");
   p.runner.tick(new Date("2026-12-21T15:00:20Z")); // Beijing 23:00:20
   assert.equal(p.runner.state.jobs.length, 0);
   p.runner.tick(new Date("2026-12-21T15:30:00Z")); // Beijing 23:30:00
