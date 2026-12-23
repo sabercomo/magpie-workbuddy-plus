@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { maintenanceRepo } from "../scripts/maintenance-auth.mjs";
@@ -21,12 +22,12 @@ function fixture(t) {
   const append = (body, login = bot) => {
     issue.comments++;
     issue.updated_at = "2026-12-03T00:01:0" + issue.comments + "Z";
-    const row = { body, user: { login, type: login === bot ? "Bot" : "User" }, id: issue.comments + 1000, updated_at: issue.updated_at };
+    const row = { body, user: { login, type: login === bot ? "Bot" : "User" }, id: issue.comments + 1000, created_at: issue.updated_at, updated_at: issue.updated_at };
     comments.push(row);
     return row;
   };
   const io = {
-    list: () => [structuredClone(issue)], issue: () => structuredClone(issue), comments: () => structuredClone(comments),
+    now: () => Date.parse(updated), list: () => [structuredClone(issue)], issue: () => structuredClone(issue), comments: () => structuredClone(comments),
     post(n, body) { writes.push(["post", n, body]); return structuredClone(append(body)); },
     close(n) { writes.push(["close", n]); issue.state = "closed"; issue.state_reason = "completed"; return structuredClone(issue); },
   };
@@ -500,5 +501,174 @@ test("a lost historical POST result or edited invitation never permits another i
   g.comments.at(-1).body += "edited";
   g.comment("已解决", reporter); g.scan();
   assert.equal(g.writes.length, 1);
+  assert.equal(g.issue.state, "open");
+});
+
+const week = 7 * 86400_000;
+async function waitingWeek(t, old = false) {
+  const f = old ? historical(t) : awaitingDevice(t);
+  if (old) await f.invite();
+  const notice = f.comments.at(-1);
+  const start = Date.parse(notice.created_at);
+  let now = start + week;
+  const row = old ? f.row : f.followUp;
+  f.writes.length = 0;
+  f.io.now = () => now;
+  f.io.inFlight = () => false;
+  f.io.transition = (key, saved, next) => {
+    assert.equal(key, old ? "history-" + number : pr);
+    assert.deepEqual(saved, row);
+    row.state = next;
+  };
+  const post = f.io.post;
+  f.io.post = (...args) => {
+    const result = post(...args);
+    f.comments.at(-1).created_at = f.comments.at(-1).updated_at = f.issue.updated_at = new Date(now).toISOString();
+    return result;
+  };
+  f.io.close = (n, reason) => {
+    f.writes.push(["close", n, reason]);
+    Object.assign(f.issue, { state: "closed", state_reason: reason, closed_at: new Date(now).toISOString(),
+      closed_by: { login: bot, type: "Bot" } });
+    return structuredClone(f.issue);
+  };
+  f.io.reopen = n => {
+    f.writes.push(["reopen", n]);
+    Object.assign(f.issue, { state: "open", state_reason: "reopened", closed_at: null, closed_by: null });
+    return structuredClone(f.issue);
+  };
+  const reply = (body, author = reporter) => {
+    const r = (old ? f.comment : f.feedback)(body, author);
+    r.created_at = r.updated_at = f.issue.updated_at = new Date(now += 2000).toISOString();
+    return r;
+  };
+  return { ...f, row, notice, reply, at: ms => { now = start + ms; }, state: () => JSON.parse(readFileSync(f.file)) };
+}
+
+test("both release and historical waits expire exactly seven days after the verified bot invitation", async t => {
+  for (const old of [false, true]) {
+    const f = await waitingWeek(t, old);
+    assert.match(f.notice.body, /7 天/);
+    f.at(week - 1); f.scan();
+    assert.deepEqual(f.writes, []);
+    f.at(week); f.scan(); f.scan();
+    assert.equal(f.issue.state_reason, "not_planned");
+    assert.equal(f.row.state, "timed-out");
+    assert.deepEqual(f.writes.map(w => w[0]), ["post", "close"]);
+    assert.match(f.writes[0][2], /7 天.*未收到/);
+    assert.doesNotMatch(f.writes[0][2], /验证通过/);
+    f.reply("还是不行，补一份截图"); f.scan(); f.scan();
+    assert.deepEqual(f.writes.at(-1), ["reopen", number]);
+    assert.equal(f.writes.length, 3);
+    assert.equal(f.row.state, "device");
+    assert.equal(f.state().device[number].retryAt, f.issue.updated_at);
+    f.reply("补充新的复现步骤"); f.scan();
+    assert.equal(f.state().device[number].retryAt, f.issue.updated_at);
+    f.at(week * 3); f.scan();
+    assert.equal(f.issue.state, "open");
+    assert.doesNotMatch(readFileSync(f.file, "utf8"), /还是不行|补一份/);
+  }
+});
+
+test("silence cannot expire a thread with feedback, a superseded receipt, an active repair, or an edited notice", async t => {
+  for (const change of [
+    f => f.reply("部分解决"), f => f.reply("还是不行"), f => f.reply("不确定"),
+    f => f.reply("还有问题", { ...reporter, id: 999 }), f => { f.row.state = "reconcile"; },
+    f => { f.issue.locked = true; }, f => { f.notice.body += "edit"; },
+    f => { f.io.inFlight = () => true; }, f => { f.issue.state_reason = "reopened"; },
+    f => { f.issue.body = "more"; }, f => { f.issue.labels.push({ name: "review" }); },
+  ]) {
+    const f = await waitingWeek(t);
+    f.at(week - 5000); change(f); f.scan(); f.at(2 * week); f.scan();
+    assert.equal(f.issue.state, "open", String(change));
+    assert.ok(!f.writes.some(r => r[0] === "close"), String(change));
+  }
+});
+
+test("feedback racing the timeout notice prevents the close, including retries", async t => {
+  const f = await waitingWeek(t);
+  const post = f.io.post;
+  f.io.post = (...args) => { const result = post(...args); f.reply("仍会复现"); return result; };
+  f.scan(); f.scan();
+  assert.deepEqual(f.writes.map(r => r[0]), ["post"]);
+  assert.equal(f.issue.state, "open");
+});
+
+test("only the recorded timeout may reopen; ignore bots, acknowledgements, old edits and manual closures", async t => {
+  for (const change of [
+    f => f.reply("谢谢"), f => f.reply("已解决"), f => f.reply("还是不行", { ...reporter, type: "Bot" }),
+    f => { f.reply("还是不行"); f.issue.locked = true; },
+    f => { f.reply("报错"); f.issue.closed_by = owner; },
+    f => { f.reply("报错"); f.issue.closed_at = updated; },
+    f => { f.reply("报错"); f.issue.state_reason = "completed"; },
+    f => { f.reply("报错"); f.row.state = "device"; },
+    f => { f.reply("报错").created_at = updated; },
+    f => { f.comments.at(-1).body = "edited"; f.reply("异常"); },
+  ]) {
+    const f = await waitingWeek(t);
+    f.scan();
+    assert.equal(f.issue.state, "closed");
+    change(f); f.scan(); f.scan();
+    assert.equal(f.issue.state, "closed", String(change));
+    assert.equal(f.writes.length, 2);
+  }
+  const g = await waitingWeek(t);
+  g.io.close(number, "not_planned");
+  g.reply("问题仍然存在"); g.scan();
+  assert.equal(g.writes.length, 1);
+});
+
+test("an uncertain reopen is never retried blindly", async t => {
+  const f = await waitingWeek(t);
+  f.scan(); f.reply("截图：![failure](https://example.invalid)");
+  let calls = 0;
+  f.io.reopen = () => { calls++; throw new Error("ambiguous"); };
+  assert.throws(() => f.scan(), /ambiguous/);
+  f.scan();
+  assert.equal(calls, 1);
+});
+
+test("existing history notices get one in-place correction with the original deadline and no new ping", async t => {
+  for (const changed of [false, true]) {
+    const f = await waitingWeek(t, true);
+    const saved = f.state(), original = f.notice.created_at;
+    const hold = saved.device[number];
+    delete hold.due;
+    f.notice.body = "<!-- wbplus:history -->\n说明。暂时没空验证也没关系，Issue 会保持开放。";
+    hold.digest = createHash("sha256").update(f.notice.body).digest("hex");
+    writeFileSync(f.file, JSON.stringify(saved));
+    if (changed) f.notice.body += "changed";
+    let edits = 0;
+    f.io.edit = (id, body) => {
+      assert.equal(id, f.notice.id);
+      edits++;
+      f.notice.body = body;
+      f.issue.updated_at = f.notice.updated_at = new Date(Date.parse(original) + 1800_000).toISOString();
+      return f.notice;
+    };
+    f.at(week - 1); f.scan(); f.scan();
+    assert.equal(edits, changed ? 0 : 1);
+    assert.equal(f.writes.length, 0);
+    if (changed) continue;
+    assert.match(f.notice.body, /7 天/);
+    assert.equal(f.state().device[number].due, Date.parse(original) + week);
+    f.at(week); f.scan();
+    assert.equal(f.issue.state_reason, "not_planned");
+  }
+});
+
+test("manual reopening needs no PATCH; a new contributor's failure can also restart investigation", async t => {
+  const f = await waitingWeek(t);
+  f.scan();
+  Object.assign(f.issue, { state: "open", state_reason: "reopened", closed_at: null });
+  f.reply("还是异常"); f.scan();
+  assert.equal(f.row.state, "device");
+  assert.equal(f.writes.length, 2);
+  const g = await waitingWeek(t, true);
+  g.scan();
+  const other = { ...reporter, login: "another", id: 888 };
+  g.reply("谢谢你们", other); g.scan();
+  assert.equal(g.issue.state, "closed");
+  g.reply("我也遇到同样的问题", other); g.scan();
   assert.equal(g.issue.state, "open");
 });
