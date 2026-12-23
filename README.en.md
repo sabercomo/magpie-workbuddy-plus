@@ -199,7 +199,7 @@ flowchart LR
 | Blind box checks | Both modes check travel state and skip while in transit, awaiting a reward or unsure of the state. A confirmed account without Buddy can open its first box. Tasks shows which accounts are traveling or awaiting a reward and excludes them from bulk opening. |
 | Growth draws and physical prizes | Run history records prize names. A physical prize or address flag prompts you to enter shipping details in the Growth Center and links to the record. It stays visible while the record is retained; response fields need live-account verification. |
 | Daily check-in | Magpie claims it. The plugin reads `checkin-activity-status` to verify and uses the newer same-day record. |
-| Night-owl task | Runs within the eligible Beijing-time window, at most once per account per day. |
+| Night-owl task | Runs inside 23:00–08:00 of the configured task time zone, at most one report per account per day. A morning slot (such as `01:01`) runs in that date's early morning, never at 23:00 on the preceding evening. If upstream has not issued `black_cat` yet, the run is marked pending retry rather than succeeded and retries inside the night window on the usual slot rules (15-minute cooldown, up to 3 attempts). |
 
 The automatic switches for skill sharing, campaign App chats and blind boxes are in Settings › Tasks & conversation.
 
@@ -325,7 +325,7 @@ Edit each version's times in Settings; clearing a kind's slots disables that kin
 
 | Area | Rule |
 | --- | --- |
-| Checks and spacing | Checks every 30 seconds, up to 24 times per kind. Scheduled accounts are spaced 5–45 seconds apart. The night-owl task stays within 23:00–08:00. |
+| Checks and spacing | Checks every 30 seconds, up to 24 times per kind. Scheduled accounts are spaced 5–45 seconds apart. The night-owl task stays within 23:00–08:00 of the task time zone. |
 | Rate limits and repeats | Waits and retries HTTP 429 during the run; persistent limits show “retry later,” not failed. Successful streak activity is not repeated that day. Travel and task rewards are checked against WorkBuddy's state. |
 | Blind boxes after travel | If enabled, opens after claiming travel and before departure without adding another slot. |
 
