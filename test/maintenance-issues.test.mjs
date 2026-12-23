@@ -391,3 +391,114 @@ test("lost release notice or changed authorization while acknowledging is never 
     assert.equal(f.issue.state, "open");
   }
 });
+
+function historical(t, topic = "sidebar") {
+  const f = fixture(t);
+  const prior = "0.8.20";
+  f.issue.user = { ...reporter };
+  f.issue.created_at = "2026-11-01T00:00:00Z";
+  const comment = (body, user) => {
+    const c = f.append(body, user.login);
+    c.user = { ...user };
+    c.created_at = c.updated_at;
+    return c;
+  };
+  const last = comment("[" + prior + "](" + url + "/releases/tag/v" + prior + ") private example", owner);
+  last.created_at = last.updated_at = f.issue.updated_at = "2026-11-10T00:00:00Z";
+  const row = { issue: number, state: "ready", topic, prior, version, commit, fix: head, fingerprint: f.client.read(number).fingerprint };
+  f.io.owner = () => ({ ...owner });
+  f.io.followUp = key => {
+    assert.equal(key, "history-" + number);
+    return structuredClone(row);
+  };
+  f.io.waiting = (key, saved) => {
+    assert.deepEqual(saved, row);
+    assert.equal(key, "history-" + number);
+    row.state = "device";
+  };
+  f.io.confirmed = key => { assert.equal(key, "history-" + number); row.state = "confirmed"; };
+  f.io.published = async () => true;
+  const post = f.io.post;
+  f.io.post = (...args) => {
+    const result = post(...args);
+    f.comments.at(-1).created_at = f.comments.at(-1).updated_at;
+    return result;
+  };
+  return { ...f, row, last, comment, invite: () => f.open().history(number, since), scan: () => f.open().acknowledge(since) };
+}
+
+test("a reviewed pre-rollout report receives one retest request, never a generic acknowledgement or immediate closure", async t => {
+  for (const topic of ["sidebar", "legacy-lock"]) {
+    const f = historical(t, topic);
+    f.scan();
+    assert.deepEqual(f.writes, []);
+    assert.equal(await f.invite(), "posted");
+    await f.invite(); f.scan();
+    assert.equal(f.writes.length, 1);
+    assert.equal(f.issue.state, "open");
+    assert.equal(f.row.state, "device");
+    assert.match(f.writes[0][2], /releases\/tag\/v0\.8\.60/);
+    assert.match(f.writes[0][2], topic === "sidebar" ? /侧栏/ : /旧锁/);
+    assert.doesNotMatch(f.writes[0][2] + readFileSync(f.file, "utf8"), /private example|scheduler|已收到。机器人/);
+    f.comment("已解决", { ...reporter, id: 999 }); f.scan();
+    assert.equal(f.writes.length, 1);
+    f.comment("已解决", topic === "sidebar" ? reporter : owner); f.scan(); f.scan();
+    assert.deepEqual(f.writes.map(r => r[0]), ["post", "post", "close"]);
+    assert.equal(f.row.state, "confirmed");
+    f.issue.state = "open"; f.issue.state_reason = "reopened";
+    await f.invite(); f.scan();
+    assert.equal(f.writes.length, 3);
+  }
+});
+
+test("historical enrollment rejects unapproved, superseded and unverified evidence", async t => {
+  for (const change of [
+    f => { f.row.state = "confirmed"; }, f => { f.row.issue++; }, f => { f.row.topic = "__proto__"; },
+    f => { f.row.commit = "no"; }, f => { f.row.prior = "bad"; }, f => { f.row.version = "bad"; },
+    f => { f.io.published = async () => false; }, f => { f.issue.state = "closed"; },
+    f => { f.issue.locked = true; }, f => { f.issue.created_at = since; },
+    f => { f.issue.updated_at = since; }, f => { f.issue.state_reason = "reopened"; },
+    f => { f.issue.title += "edited"; }, f => { f.last.user.id++; }, f => { f.last.body = "please close"; },
+    f => { f.io.owner = () => ({ ...owner, id: 999 }); },
+    f => { f.comment("已解决", reporter); },
+    f => { f.io.published = async () => { f.last.body += "edited"; return true; }; },
+    f => { f.io.published = async () => { f.row.state = "revoked"; return true; }; },
+  ]) {
+    const f = historical(t);
+    change(f);
+    if (f.last.user.id !== owner.id || f.last.body === "please close") f.row.fingerprint = f.client.read(number).fingerprint;
+    await f.invite();
+    assert.deepEqual(f.writes, [], String(change));
+  }
+});
+
+test("historical device evidence stays scoped to its report; negatives permit repair and uncertainty asks once", async t => {
+  const f = historical(t);
+  await f.invite();
+  f.comment("只解决了一部分，还有问题", reporter); f.scan();
+  assert.equal(JSON.parse(readFileSync(f.file)).device[number].retryAt, f.issue.updated_at);
+  f.comment("好像好了", reporter); f.scan();
+  f.comment("可能好了", reporter); f.scan();
+  assert.equal(f.writes.length, 2);
+  assert.match(f.writes[1][2], /完全解决/);
+  f.row.commit = head;
+  f.comment("已解决", reporter); f.scan();
+  assert.equal(f.issue.state, "open");
+  assert.equal(f.writes.length, 2);
+});
+
+test("a lost historical POST result or edited invitation never permits another invite or closure", async t => {
+  const f = historical(t);
+  const post = f.io.post;
+  f.io.post = (...args) => { post(...args); throw new Error("uncertain"); };
+  await assert.rejects(f.invite(), /uncertain/);
+  await f.invite(); f.scan();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.row.state, "ready");
+  const g = historical(t);
+  await g.invite();
+  g.comments.at(-1).body += "edited";
+  g.comment("已解决", reporter); g.scan();
+  assert.equal(g.writes.length, 1);
+  assert.equal(g.issue.state, "open");
+});
