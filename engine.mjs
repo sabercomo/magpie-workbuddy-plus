@@ -11,6 +11,8 @@ import { createSkillShare, skillShareEvents } from "./skills.mjs";
 export const actions = ["all", "activity", "tasks", "sweep", "task", "travel", "buddy", "bonus", "compensation", "night", "web", "inspect"];
 
 const finderFollow = "wb_finder_follow";
+// Upstream counts night-owl reports only in Beijing's 23:00–08:00 window.
+const nightTimezone = "Asia/Shanghai";
 
 // A round whose every failure was a rate limit is deferred, not failed.
 function roundError(message, errors, counts) {
@@ -129,7 +131,7 @@ export async function perform(action, client, context) {
     }
     if (!spec) { log(`${task.title || code}：尚未适配此任务${task.jump_url ? `（${task.jump_url}）` : ""}`); return "manual"; }
     if (spec.night) {
-      const hour = calendar(new Date(), config.timezone).hour;
+      const hour = calendar(new Date(), nightTimezone).hour;
       if (hour >= 8 && hour < 23) { log("夜猫子任务：等待 23:00–08:00 时段"); return "open"; }
     }
     if (task.accept_status === "not_accepted" && task.task_type !== "auto") {

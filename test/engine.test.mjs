@@ -401,9 +401,8 @@ test("night tasks report at most once per account/day even when their target spa
     if (path === "/v2/report") { sent++; return ok({}); }
     throw new Error("unexpected " + path);
   });
-  // Put this fixture at hour 02 without changing the machine's clock.
-  const offset = (2 - new Date().getUTCHours() + 36) % 24 - 12;
-  p.context.config.timezone = `Etc/GMT${offset >= 0 ? "-" : "+"}${Math.abs(offset)}`;
+  // Beijing 02:00, inside the night window.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-21T18:00:00Z") });
   await p.run("night"); await p.run("night");
   assert.equal(sent, 1);
   assert.ok(!p.seen.some(r => r.path.endsWith("/claim")));

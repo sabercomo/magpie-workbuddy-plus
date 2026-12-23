@@ -528,12 +528,20 @@ export class Runner {
   // Today's slots in time order, each with the job tick() gave it, if any,
   // and runAt, the moment it runs today.
   today(config = this.config(), now = new Date(), syncPaused = syncView(config.magpieDir, +now)?.paused === true) {
-    const { day, time } = calendar(now, config.timezone);
+    const { day, time } = calendar(now, config.timezone), nightNow = calendar(now, checkinTimezone);
     const paused = syncPaused || this.recoveryDay(day, config.timezone);
     const slots = plan(config).flatMap(({ kind, times, on }) => times.map(at => {
-      const record = this.state.slots[`${day}:${kind}:${at}`], job = record && this.state.jobs.find(j => j.id === record.job), runAt = shifted(day, kind, at, this.spread(config), this.salt());
-      // The night task only counts 23:00–08:00; past that window a missed slot is gone.
-      const status = job?.status ?? record?.status ?? (runAt > time ? "upcoming" : kind === "night" && time >= "08:00" ? "missed" : "pending");
+      const night = kind === "night", slotDay = night ? nightNow.day : day, slotTime = night ? nightNow.time : time;
+      const record = this.state.slots[`${slotDay}:${kind}:${at}`], job = record && this.state.jobs.find(j => j.id === record.job), runAt = shifted(slotDay, kind, at, this.spread(config), this.salt());
+      // Night slots only count in Beijing's 23:00–08:00 window: a morning slot belongs to that date's
+      // early morning, not the 23:00 evening on the same date.
+      const nightMissed = night && (runAt < "08:00" ? slotTime >= "08:00" : slotTime < "23:00");
+      const fallback = night ? (nightMissed ? "missed" : runAt > slotTime ? "upcoming" : "pending") : (runAt > time ? "upcoming" : "pending");
+      let status = job?.status ?? record?.status ?? fallback;
+      if (night && record?.inactive && !["running", "queued"].includes(status)) {
+        const inWindow = slotTime < "08:00" || slotTime >= "23:00";
+        status = record.attempts < 3 && inWindow && !nightMissed ? "pending" : "skipped";
+      }
       return { kind, at, runAt, status, attempts: record?.attempts || 0, ...(on && !paused ? {} : { paused: true }) };
     })).sort((a, b) => a.at.localeCompare(b.at) || a.kind.localeCompare(b.kind));
     return { timezone: config.timezone, spread: this.spread(config), slots, next: slots.find(s => s.status === "upcoming" && !s.paused) || null };
@@ -1010,7 +1018,15 @@ export class Runner {
     job.counts = outcome.counts;
     job.finished = new Date().toISOString();
     const slot = this.state.slots[slotKey];
-    if (slot?.job === job.id) { slot.status = job.status; slot.finished = job.finished; }
+    if (slot?.job === job.id) {
+      slot.status = job.status; slot.finished = job.finished;
+      // Upstream did not issue black_cat: the slot did no work yet and may retry inside the night window.
+      if (job.actions.length === 1 && job.actions[0] === "night") {
+        const runs = job.results.filter(r => r.action === "night");
+        if (runs.length && runs.some(r => r.ok && r.data?.inactive === true)) slot.inactive = true;
+        else delete slot.inactive;
+      }
+    }
     this.controllers.delete(job.id);
     this.boardStale = true;
     this.save();
@@ -1151,7 +1167,7 @@ export class Runner {
         result.at = new Date().toISOString();
         job.results.push(result);
         row.completed++;
-        if (result.ok) appendLog(`${actionNames[action]}已完成`);
+        if (result.ok) appendLog(result.data?.inactive ? `${actionNames[action]}未下发，夜间窗口内稍后重试` : `${actionNames[action]}已完成`);
         if (stop) break;
         if (index + 1 < row.actions.length && !controller.signal.aborted) { this.save(); this.publish(); }
       }
@@ -1187,15 +1203,24 @@ export class Runner {
       const ids = this.list().filter(a => a.enabled && !a.paused && !a.enterprise && a.realm === realm && this.state.restricted?.[a.id]?.day !== day).map(a => a.id);
       if (!ids.length || this.busy(ids)) continue;
       for (const slot of times) {
-        if (shifted(day, kind, slot, this.spread(config), this.salt()) > time) continue;
-        // A late wake-up at noon cannot make the 01:00 night event count.
-        if (kind === "night" && time >= "08:00" && time < "23:00") continue;
-        let slotDay = day, key = `${day}:${kind}:${slot}`, previous = this.state.slots[key];
+        let slotDay = day, timeNow = time;
+        if (kind === "night") {
+          // Night slots follow Beijing's 23:00–08:00 window, independent of the schedule timezone.
+          const nightNow = calendar(now, checkinTimezone);
+          slotDay = nightNow.day; timeNow = nightNow.time;
+          if (timeNow >= "08:00" && timeNow < "23:00") continue;
+        }
+        const runAt = shifted(slotDay, kind, slot, this.spread(config), this.salt());
+        if (runAt > timeNow) continue;
+        // A morning night slot (e.g. 01:01) belongs to that Beijing date's early morning, never its 23:00 evening.
+        if (kind === "night" && (runAt < "08:00" ? timeNow >= "08:00" : timeNow < "23:00")) continue;
+        let key = `${slotDay}:${kind}:${slot}`, previous = this.state.slots[key];
         // When the effective timezone changes, the same wall-clock slot can
         // acquire a new local date. Reuse a recent record instead of running
-        // a successful slot twice. A retryable record keeps its original key
-        // so the normal retry limit and cooldown still apply.
-        if (!previous) {
+        // a successful slot twice. Night keys already use the Beijing date, so
+        // they never need cross-date deduplication. A retryable record keeps its
+        // original key so the normal retry limit and cooldown still apply.
+        if (!previous && kind !== "night") {
           const recent = this.recentSlot(kind, slot, +now);
           if (recent) {
             previous = recent.record;
@@ -1205,7 +1230,8 @@ export class Runner {
         }
         if (previous) {
           // With no outcome in a legacy record, don't assume it failed and replay it.
-          if (!retryable(previous.status) || previous.attempts >= 3 || now - new Date(previous.finished) < 15 * 60_000) continue;
+          const retryStatus = retryable(previous.status) || (kind === "night" && previous.inactive === true);
+          if (!retryStatus || previous.attempts >= 3 || now - new Date(previous.finished) < 15 * 60_000) continue;
         }
         this.submit(group, ids, `schedule:${kind}:${slot}`, { retryOf: previous?.job, slot: { key, day: slotDay, previous } });
         // Retain a week of slot/event deduplication, rather than an unbounded ledger.
