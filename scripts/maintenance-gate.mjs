@@ -154,16 +154,23 @@ function replies(actor) {
   const pages = path => json(path, ["--paginate", "--slurp"]).flat();
   const followUp = pr => join(localState, "follow-up-" + pr + ".json");
   return issueReplies(join(localState, "issue-replies.json"), actor, {
+    now: Date.now,
     owner: () => json(root).owner,
+    inFlight: n => activeWork(workFile, "read")?.issue === n || pages(root + "/pulls?state=open&per_page=100")
+      .some(pr => new RegExp("#" + n + "\\b").test(pr.title + " " + pr.body) || pr.head.ref.split("-after-")[0] === "codex/maintenance-issue-" + n),
     published: historyPublished,
     waiting: (key, row) => writeJSON(followUp(key), { ...row, state: "device" }),
     followUp: pr => readJSON(followUp(pr)),
     confirmed: (pr, row) => writeJSON(followUp(pr), { ...row, state: "confirmed" }),
-    list: since => pages(root + "/issues?state=open&sort=created&direction=desc&per_page=100&since=" + encodeURIComponent(since)),
+    transition: (key, row, state) => writeJSON(followUp(key), { ...row, state }),
+    list: (since, expired) => pages(root + "/issues?state=" + (expired ? "all" : "open")
+      + "&sort=created&direction=desc&per_page=100&since=" + encodeURIComponent(since)),
     issue: n => json(issue(n)), pull: n => json(root + "/pulls/" + n),
     comments: n => pages(issue(n) + "/comments?per_page=100"),
     post: (n, body) => json(issue(n) + "/comments", ["--method", "POST", "--raw-field", "body=" + body]),
-    close: n => json(issue(n), ["--method", "PATCH", "--raw-field", "state=closed", "--raw-field", "state_reason=completed"]),
+    edit: (id, body) => json(root + "/issues/comments/" + id, ["--method", "PATCH", "--raw-field", "body=" + body]),
+    close: (n, reason) => json(issue(n), ["--method", "PATCH", "--raw-field", "state=closed", "--raw-field", "state_reason=" + reason]),
+    reopen: n => json(issue(n), ["--method", "PATCH", "--raw-field", "state=open", "--raw-field", "state_reason=reopened"]),
   });
 }
 
