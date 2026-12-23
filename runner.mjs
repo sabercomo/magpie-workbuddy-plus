@@ -542,11 +542,11 @@ export class Runner {
       const record = this.state.slots[`${day}:${kind}:${at}`], job = record && this.state.jobs.find(j => j.id === record.job), runAt = shifted(day, kind, at, this.spread(config), this.salt());
       // Night slots only count in the task timezone's 23:00–08:00 window: a morning slot belongs to
       // that date's early morning, not the 23:00 evening on the same date.
-      const nightMissed = night && (runAt < "08:00" ? time >= "08:00" : time < "23:00");
+      const nightMissed = night && runAt < "08:00" && time >= "08:00";
       const fallback = night ? (nightMissed ? "missed" : runAt > time ? "upcoming" : "pending") : (runAt > time ? "upcoming" : "pending");
       let status = job?.status ?? record?.status ?? fallback;
       if (night && record?.inactive && !["running", "queued"].includes(status)) {
-        const inWindow = time < "08:00" || time >= "23:00";
+        const inWindow = runAt < "08:00" ? time < "08:00" : time >= "23:00";
         status = record.attempts < 3 && inWindow && !nightMissed ? "pending" : "skipped";
       }
       return { kind, at, runAt, status, attempts: record?.attempts || 0, ...(on && !paused ? {} : { paused: true }) };
