@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { activeWork, requireSession } from "./maintenance-work.mjs";
-import { ownerPullRequest, ownerQueueBranch } from "./maintenance-pr.mjs";
+import { maintenanceRepo } from "./maintenance-auth.mjs";
+import { contributorQueueBranch, contributorSource, ownerPullRequest, ownerQueueBranch, releaseBranch } from "./maintenance-pr.mjs";
 
 const sha = /^[a-f0-9]{40}$/;
 const patch = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -53,8 +54,12 @@ export function releaseCommit(receipt, row, actor) {
     && sha.test(receipt.head ?? "") && sha.test(receipt.base ?? "") && receipt.head !== receipt.base
     && receipt.actor === actor, "no trusted approval receipt for an install-bot patch");
   const pr = row.pr;
-  const authorMatches = receipt.ownerRef === undefined ? pr?.user?.login === actor
-    : ownerPullRequest(pr) && pr.head.ref === receipt.ownerRef;
+  if (receipt.originalPr) need(pr?.head?.ref === releaseBranch(receipt.originalPr)
+    && pr.head.repo?.full_name === maintenanceRepo && pr.base?.repo?.full_name === maintenanceRepo
+    && pr.head.repo.id === pr.base.repo.id && pr.user?.login === actor, "invalid release PR source");
+  const authorMatches = receipt.contributor !== undefined
+    ? !receipt.ownerRef && receipt.contributor && isDeepStrictEqual(receipt.contributor, contributorSource(pr))
+    : receipt.ownerRef === undefined ? pr?.user?.login === actor : ownerPullRequest(pr) && pr.head.ref === receipt.ownerRef;
   need(pr?.number === receipt.pr && authorMatches && pr.merged === true && pr.merged_by?.login === actor
     && pr.head?.sha === receipt.head && pr.base?.ref === "main" && sha.test(pr.merge_commit_sha ?? "")
     && row.commit === pr.merge_commit_sha && row.parent === receipt.base && row.sameTree === true
@@ -117,14 +122,19 @@ export async function guardedRelease(receipt, actor, io) {
 export async function releaseActiveWork(file, receipt, actor, io) {
   requireSession(file);
   let job = activeWork(file, "read");
-  need(job?.pr === receipt.pr && job.head === receipt.head && job.ownerRef === receipt.ownerRef
+  const source = job?.followup ?? job;
+  need(source?.pr === receipt.pr && source.head === receipt.head && job.ownerRef === receipt.ownerRef
+    && !receipt.needsReleasePr && (job.needsReleasePr
+      ? job.followup && receipt.originalPr === job.pr && receipt.base === job.followup.base && !receipt.contributor
+      : !receipt.originalPr && isDeepStrictEqual(job.contributor, receipt.contributor))
     && (job.version === receipt.version || (job.phase === "ci" && job.version === undefined))
     && ["ci", "release", "reply"].includes(job.phase), "release does not match the active maintenance candidate");
   const save = fields => { job = activeWork(file, "save", { ...job, ...fields }, true); };
   const result = await guardedRelease(receipt, actor, {
     ...io,
     recordMerge(row, commit) {
-      const branch = receipt.ownerRef === undefined ? row.pr.head?.ref : ownerQueueBranch(receipt.pr);
+      const branch = job.contributor ? contributorQueueBranch(job.pr)
+        : receipt.ownerRef === undefined ? row.pr.head?.ref : ownerQueueBranch(receipt.pr);
       need(branch === job.branch && (!job.releaseSha || job.releaseSha === commit),
         "the squash does not match the active maintenance branch or commit");
       need(job.phase !== "reply" || row.release != null, "a completed release candidate cannot be published again");

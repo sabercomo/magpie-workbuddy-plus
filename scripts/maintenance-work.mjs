@@ -5,9 +5,10 @@ import { pathToFileURL } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readJSON, writeJSON } from "../storage.mjs";
-import { ownerQueueBranch, ownerQueuePattern, validOwnerRef } from "./maintenance-pr.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { contributorQueueBranch, contributorQueuePattern, validContributor, ownerQueueBranch, ownerQueuePattern, validOwnerRef } from "./maintenance-pr.mjs";
 
-const keys = ["branch", "ownerRef", "phase", "issue", "pr", "head", "version", "revision", "releaseSha"];
+const keys = ["branch", "ownerRef", "contributor", "needsReleasePr", "followup", "phase", "issue", "pr", "head", "version", "revision", "releaseSha"];
 const branchPattern = /^codex\/maintenance-[a-z0-9-]+$/;
 const shaPattern = /^[a-f0-9]{40}$/;
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -39,6 +40,18 @@ function validate(job, legacyRead = false) {
     need(validOwnerRef(job.ownerRef) && job.version && job.phase !== "repair" && job.branch === ownerQueueBranch(job.pr),
       "Owner handoff must use the exact numbered CI slot");
   } else need(job.ownerRef === undefined, "unexpected Owner handoff");
+  if (contributorQueuePattern.test(job.branch)) {
+    need(validContributor(job.contributor) && job.version && job.phase !== "repair"
+      && job.branch === contributorQueueBranch(job.pr), "invalid contributor CI handoff");
+  } else need(job.contributor === undefined, "unexpected contributor handoff");
+  if (job.needsReleasePr !== undefined) need(job.contributor && job.needsReleasePr === true
+    && (job.phase === "ci" || job.followup), "a split release requires the original contributor and release PR");
+  if (job.followup !== undefined) {
+    const next = job.followup;
+    need(job.needsReleasePr && next && Object.keys(next).length === 3 && number(next.pr) && next.pr !== job.pr
+      && shaPattern.test(next.base) && shaPattern.test(next.head) && next.base !== next.head && next.head !== job.head,
+    "invalid release PR checkpoint");
+  }
   need(legacyRead || Boolean(job.pr) === Boolean(job.head), "PR and head must be recorded together");
   need(job.phase !== "release" || job.version, "release requires the original version");
   need(!job.releaseSha || (["release", "reply"].includes(job.phase) && job.version), "release SHA requires a release version");
@@ -76,8 +89,8 @@ const transitions = { repair: ["repair", "ci"], ci: ["ci", "release", "reply"], 
 function mutate(file, action, input) {
   if (action === "claim") {
     const initial = validate(input);
-    const handedOff = initial.phase === "ci" && ownerQueuePattern.test(initial.branch) && initial.version;
-    need(!initial.revision && (initial.phase === "repair" || handedOff), "claim must start a new repair or a versioned Owner CI handoff");
+    const handedOff = initial.phase === "ci" && (initial.ownerRef || initial.contributor) && initial.version;
+    need(!initial.revision && !initial.followup && (initial.phase === "repair" || handedOff), "claim must start a new repair or a versioned PR CI handoff");
     const job = nextRevision(initial);
     const dir = dirname(file);
     const temp = mkdtempSync(join(dir, ".wbplus-work-"));
@@ -98,6 +111,10 @@ function mutate(file, action, input) {
     const job = validate(input);
     need(job.issue === prior.issue && (!prior.pr || prior.pr === job.pr), "cannot replace an active job or its PR");
     if (prior.ownerRef) need(job.ownerRef === prior.ownerRef && job.head === prior.head, "cannot replace an Owner candidate");
+    if (prior.contributor) need(isDeepStrictEqual(prior.contributor, job.contributor) && job.head === prior.head,
+      "cannot replace a contributor candidate");
+    need(prior.needsReleasePr === job.needsReleasePr && (isDeepStrictEqual(prior.followup, job.followup)
+      || (!prior.followup && prior.phase === "ci" && job.phase === "ci")), "cannot replace the release PR");
     need(transitions[prior.phase].includes(job.phase), "invalid maintenance phase transition");
     if (prior.phase === "ci") {
       need(prior.version === undefined || job.version === prior.version, "cannot replace the planned version");
