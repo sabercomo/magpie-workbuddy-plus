@@ -528,18 +528,18 @@ export class Runner {
   // Today's slots in time order, each with the job tick() gave it, if any,
   // and runAt, the moment it runs today.
   today(config = this.config(), now = new Date(), syncPaused = syncView(config.magpieDir, +now)?.paused === true) {
-    const { day, time } = calendar(now, config.timezone), nightNow = calendar(now, checkinTimezone);
+    const { day, time } = calendar(now, config.timezone);
     const paused = syncPaused || this.recoveryDay(day, config.timezone);
     const slots = plan(config).flatMap(({ kind, times, on }) => times.map(at => {
-      const night = kind === "night", slotDay = night ? nightNow.day : day, slotTime = night ? nightNow.time : time;
-      const record = this.state.slots[`${slotDay}:${kind}:${at}`], job = record && this.state.jobs.find(j => j.id === record.job), runAt = shifted(slotDay, kind, at, this.spread(config), this.salt());
-      // Night slots only count in Beijing's 23:00–08:00 window: a morning slot belongs to that date's
-      // early morning, not the 23:00 evening on the same date.
-      const nightMissed = night && (runAt < "08:00" ? slotTime >= "08:00" : slotTime < "23:00");
-      const fallback = night ? (nightMissed ? "missed" : runAt > slotTime ? "upcoming" : "pending") : (runAt > time ? "upcoming" : "pending");
+      const night = kind === "night";
+      const record = this.state.slots[`${day}:${kind}:${at}`], job = record && this.state.jobs.find(j => j.id === record.job), runAt = shifted(day, kind, at, this.spread(config), this.salt());
+      // Night slots only count in the task timezone's 23:00–08:00 window: a morning slot belongs to
+      // that date's early morning, not the 23:00 evening on the same date.
+      const nightMissed = night && (runAt < "08:00" ? time >= "08:00" : time < "23:00");
+      const fallback = night ? (nightMissed ? "missed" : runAt > time ? "upcoming" : "pending") : (runAt > time ? "upcoming" : "pending");
       let status = job?.status ?? record?.status ?? fallback;
       if (night && record?.inactive && !["running", "queued"].includes(status)) {
-        const inWindow = slotTime < "08:00" || slotTime >= "23:00";
+        const inWindow = time < "08:00" || time >= "23:00";
         status = record.attempts < 3 && inWindow && !nightMissed ? "pending" : "skipped";
       }
       return { kind, at, runAt, status, attempts: record?.attempts || 0, ...(on && !paused ? {} : { paused: true }) };
@@ -1203,23 +1203,19 @@ export class Runner {
       const ids = this.list().filter(a => a.enabled && !a.paused && !a.enterprise && a.realm === realm && this.state.restricted?.[a.id]?.day !== day).map(a => a.id);
       if (!ids.length || this.busy(ids)) continue;
       for (const slot of times) {
-        let slotDay = day, timeNow = time;
-        if (kind === "night") {
-          // Night slots follow Beijing's 23:00–08:00 window, independent of the schedule timezone.
-          const nightNow = calendar(now, checkinTimezone);
-          slotDay = nightNow.day; timeNow = nightNow.time;
-          if (timeNow >= "08:00" && timeNow < "23:00") continue;
-        }
-        const runAt = shifted(slotDay, kind, slot, this.spread(config), this.salt());
-        if (runAt > timeNow) continue;
-        // A morning night slot (e.g. 01:01) belongs to that Beijing date's early morning, never its 23:00 evening.
-        if (kind === "night" && (runAt < "08:00" ? timeNow >= "08:00" : timeNow < "23:00")) continue;
-        let key = `${slotDay}:${kind}:${slot}`, previous = this.state.slots[key];
+        // A late wake-up outside 23:00–08:00 (in the task timezone) cannot make the night event count.
+        if (kind === "night" && time >= "08:00" && time < "23:00") continue;
+        const runAt = shifted(day, kind, slot, this.spread(config), this.salt());
+        if (runAt > time) continue;
+        // A morning night slot (e.g. 01:01) belongs to that date's early morning, never its 23:00 evening.
+        if (kind === "night" && (runAt < "08:00" ? time >= "08:00" : time < "23:00")) continue;
+        let slotDay = day, key = `${day}:${kind}:${slot}`, previous = this.state.slots[key];
         // When the effective timezone changes, the same wall-clock slot can
         // acquire a new local date. Reuse a recent record instead of running
-        // a successful slot twice. Night keys already use the Beijing date, so
-        // they never need cross-date deduplication. A retryable record keeps its
-        // original key so the normal retry limit and cooldown still apply.
+        // a successful slot twice. Night slots dedup only on their own slot key
+        // so a late morning catch-up never suppresses the next night's run. A
+        // retryable record keeps its original key so the normal retry limit and
+        // cooldown still apply.
         if (!previous && kind !== "night") {
           const recent = this.recentSlot(kind, slot, +now);
           if (recent) {

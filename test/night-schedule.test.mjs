@@ -64,26 +64,29 @@ test("a morning night slot runs on that Beijing morning, never at 23:00 on the p
   assert.equal(p.runner.state.jobs[0].trigger, "schedule:night:01:01");
 });
 
-test("night slots follow Beijing 23:00–08:00 even when the schedule timezone is Los Angeles", async t => {
+test("night slots follow the configured task timezone (Los Angeles) for both window and slot date", async t => {
   const p = fixture(t, { timezone: "America/Los_Angeles" });
-  // 2026-12-20 17:04 Beijing = 01:04 Los Angeles on Dec 20 (the old LA-timezone misfire).
-  t.mock.timers.setTime(Date.parse("2026-12-20T09:04:00Z"));
-  p.runner.tick();
-  assert.equal(p.runner.state.jobs.length, 0, "01:04 in Los Angeles is 17:04 in Beijing, outside the night window");
-
-  t.mock.timers.setTime(Date.parse("2026-12-21T15:00:20Z")); // Beijing 23:00:20, LA 07:00:20
-  p.runner.tick();
-  assert.equal(p.runner.state.jobs.length, 0, "Beijing 23:00 is not a morning slot's window");
-
-  t.mock.timers.setTime(Date.parse("2026-12-21T17:01:00Z")); // Beijing 01:01 next day, LA 09:01 previous day
+  // Los Angeles 01:01 on Dec 20 (UTC 09:01) is inside LA's morning night window.
+  t.mock.timers.setTime(Date.parse("2026-12-20T09:01:00Z"));
   p.runner.tick(); await settled(p.runner);
-  assert.equal(p.runner.state.jobs.length, 1);
-  assert.ok(p.runner.state.slots["2026-12-22:night:01:01"], "night slot key uses the Beijing date");
+  assert.equal(p.runner.state.jobs.length, 1, "01:01 in the configured Los Angeles timezone runs");
+  assert.ok(p.runner.state.slots["2026-12-20:night:01:01"]);
+
+  // Los Angeles 23:00:20 on Dec 21 (UTC Dec 22 07:00:20) must not pre-run Dec 21's morning slot.
+  t.mock.timers.setTime(Date.parse("2026-12-22T07:00:20Z"));
+  p.runner.tick();
+  assert.equal(p.runner.state.jobs.length, 1, "LA 23:00 must not pre-run LA 01:01");
+
+  // Los Angeles 01:01 on Dec 22 (UTC 09:01) runs under Dec 22's local key.
+  t.mock.timers.setTime(Date.parse("2026-12-22T09:01:00Z"));
+  p.runner.tick(); await settled(p.runner);
+  assert.equal(p.runner.state.jobs.length, 2);
+  assert.ok(p.runner.state.slots["2026-12-22:night:01:01"], "night slot key uses the configured timezone date");
 });
 
 for (const [name, iso, expected] of [
-  ["engine does not report a night task in Beijing daytime just because it is night elsewhere", "2026-12-22T08:00:00Z", 0],
-  ["engine reports a night task in Beijing early morning even if it is morning elsewhere", "2026-12-21T16:30:00Z", 1]
+  ["engine night hour guard uses the configured timezone: no report at 16:00 Los Angeles", "2026-12-22T00:00:00Z", 0],
+  ["engine night hour guard uses the configured timezone: report at 01:30 Los Angeles", "2026-12-22T09:30:00Z", 1]
 ]) {
   test(name, async t => {
     const at = Date.parse(iso);
@@ -148,7 +151,7 @@ test("an unissued black_cat night slot is marked for retry and can succeed later
   assert.equal(p.runner.state.jobs.length, 2);
 });
 
-test("an inactive night run never dedupes the next Beijing morning via the 22-hour recentSlot guard", async t => {
+test("an inactive night run never dedupes the next morning via the 22-hour recentSlot guard", async t => {
   const p = fixture(t, {
     realRun: true,
     serve: async url => {
@@ -157,8 +160,8 @@ test("an inactive night run never dedupes the next Beijing morning via the 22-ho
       throw new Error("unexpected " + path);
     }
   });
-  // Morning slot catches up at 07:00 on Dec 22 (upstream not issuing yet).
-  t.mock.timers.setTime(Date.parse("2026-12-21T23:00:00Z")); // Beijing 2026-12-22 07:00
+  // Morning slot catches up at 07:00 on Dec 22 (upstream not issuing yet), Asia/Shanghai schedule timezone.
+  t.mock.timers.setTime(Date.parse("2026-12-21T23:00:00Z"));
   p.runner.tick(); await settled(p.runner);
   assert.equal(p.runner.state.jobs.length, 1);
   assert.equal(p.runner.state.slots["2026-12-22:night:01:01"]?.inactive, true);
@@ -171,7 +174,7 @@ test("an inactive night run never dedupes the next Beijing morning via the 22-ho
   assert.equal(p.runner.state.slots["2026-12-22:night:01:01"].attempts, 3);
   const attemptsBefore = p.runner.state.jobs.length;
 
-  // Next Beijing morning 01:01 is ~18h after the first catch-up (inside 22h), and still runs under its own key.
+  // Next local morning 01:01 is ~18h after the first catch-up (inside 22h), and still runs under its own key.
   p.runner.run = async (job, _list, slotKey) => {
     job.status = "succeeded"; job.finished = new Date(Date.now()).toISOString();
     const slot = p.runner.state.slots[slotKey];
