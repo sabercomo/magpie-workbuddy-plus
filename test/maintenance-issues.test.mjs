@@ -220,3 +220,174 @@ test("an edit at the last read cannot hide behind a same-second timestamp", t =>
   client.released(job, receipt, result);
   assert.deepEqual(writes.map(r => r[0]), ["post"]);
 });
+
+const reporter = { type: "User", login: "example", id: 201 };
+const owner = { type: "User", login: maintenanceRepo.split("/")[0], id: 202 };
+
+function awaitingDevice(t, mode = "device") {
+  const f = fixture(t);
+  f.issue.user = { ...reporter };
+  f.issue.created_at = "2026-11-01T00:00:00Z";
+  f.io.owner = () => ({ ...owner });
+  const { receipt, job, result, client } = f;
+  receipt.issueProof = reviewProof(client.read(number), { verdict: "approve", verification: mode }, { failedOnBase: 1 });
+  const followUp = { pr, issue: number, version, state: mode };
+  f.io.followUp = () => followUp;
+  f.io.confirmed = n => {
+    assert.equal(n, pr);
+    assert.equal(f.issue.state, "closed");
+    followUp.state = "confirmed";
+  };
+  function feedback(body, user = reporter) {
+    const row = f.append(body, user.login);
+    row.created_at = row.updated_at;
+    row.user = { ...user };
+    return row;
+  }
+  assert.equal(client.released(job, receipt, result), mode === "device" ? "device" : "verification-needed");
+  f.comments[0].created_at = f.comments[0].updated_at;
+  f.writes.length = 0;
+  return { ...f, feedback, followUp, scan: () => f.open().acknowledge(since) };
+}
+
+test("a later explicit reporter or Owner confirmation thanks first, closes once and verifies completion", t => {
+  for (const [body, author] of [
+    ["已解决", reporter], ["已经解决了，谢谢！", reporter], ["更新后正常了", owner],
+    ["升级到 v0.8.60 后正常了。", reporter], ["问题已经修复了", owner], ["Fixed, thanks!", reporter],
+  ]) {
+    const f = awaitingDevice(t);
+    f.feedback(body, author);
+    f.scan();
+    assert.deepEqual(f.writes.map(r => r[0]), ["post", "close"], body);
+    assert.match(f.writes[0][2], /感谢.*确认/);
+    assert.equal(f.followUp.state, "confirmed");
+    f.issue.state = "open";
+    f.issue.state_reason = "reopened";
+    f.scan();
+    assert.equal(f.writes.length, 2);
+  }
+});
+
+test("silence, partial fixes and negative reports stay open for the existing repair queue", t => {
+  for (const body of ["", "还是不行", "依然报错", "部分解决", "已解决，但还有其他问题", "没解决", "更新后正常了，重启又不行了", "not fixed", "fixed but still fails"]) {
+    const f = awaitingDevice(t);
+    if (body) f.feedback(body);
+    f.scan(); f.scan();
+    assert.equal(f.issue.state, "open", body);
+    assert.deepEqual(f.writes, [], body);
+  }
+});
+
+test("uncertain replies ask once and only a subsequent explicit answer resolves the hold", t => {
+  for (const reply of ["好像好了", "谢谢", "已经解决了吗？", "可能解决了", "OK", "应该没事了"]) {
+    const f = awaitingDevice(t);
+    f.feedback(reply);
+    f.scan(); f.scan();
+    assert.equal(f.issue.state, "open");
+    assert.equal(f.writes.length, 1, reply);
+    assert.match(f.writes[0][2], /是否.*解决/);
+    f.feedback("已经解决了");
+    f.scan();
+    assert.deepEqual(f.writes.map(r => r[0]), ["post", "post", "close"]);
+  }
+});
+
+test("display names, author associations, spoofed markers, bots and stale or edited confirmations cannot close", t => {
+  for (const change of [
+    f => { f.feedback("已解决", { ...reporter, id: 903 }).author_association = "OWNER"; },
+    f => { f.feedback("已解决", { ...owner, login: "other" }); },
+    f => { f.feedback("已解决", { ...owner, id: 998 }); },
+    f => { f.feedback("已解决", { ...reporter, type: "Bot" }); },
+    f => { f.feedback("已解决", { ...reporter, login: "someone" }); },
+    f => { f.feedback("已解决").created_at = updated; },
+    f => { f.feedback("已解决"); f.feedback("仍有问题"); },
+    f => { f.feedback("已解决"); f.feedback("没有修好", { ...reporter, login: "other", id: 911 }); },
+    f => { f.feedback("已解决"); f.issue.state_reason = "reopened"; },
+    f => { f.feedback("已解决"); f.issue.locked = true; },
+    f => { f.feedback("已解决"); f.issue.body += "extra bug"; },
+    f => { f.feedback("已解决"); f.comments[0].body += "edited"; },
+    f => { f.feedback("已解决"); f.comments[0].user.login = "impostor"; },
+    f => { f.feedback("已解决"); f.followUp.state = "reconcile"; },
+    f => { f.feedback("已解决"); f.followUp.version = "0.8.59"; },
+    f => { f.feedback("已解决"); f.followUp.issue++; },
+  ]) {
+    const f = awaitingDevice(t);
+    change(f); f.scan();
+    assert.deepEqual(f.writes, [], String(change));
+    assert.equal(f.issue.state, "open");
+  }
+});
+
+test("unrelated, quoted, mixed or wrong-version statements are never sufficient confirmation", t => {
+  for (const text of ["> 已解决", "别人说已经解决了", "更新到 v0.8.59 后正常了", "已解决？", "已解决\n\n还有一个问题", "`已解决`", "如果已解决就关闭", "可能已解决，谢谢"]) {
+    const f = awaitingDevice(t);
+    f.feedback(text); f.scan();
+    assert.equal(f.issue.state, "open", text);
+    assert.ok(!f.writes.some(r => r[0] === "close"));
+  }
+  const f = awaitingDevice(t, "unknown");
+  f.feedback("已解决"); f.scan();
+  assert.deepEqual(f.writes, []);
+});
+
+test("new evidence during the thank-you prevents closure and cannot duplicate the reply", t => {
+  const f = awaitingDevice(t);
+  f.feedback("已解决");
+  const post = f.io.post;
+  f.io.post = (...args) => {
+    const response = post(...args);
+    f.feedback("还是不行");
+    return response;
+  };
+  f.scan(); f.scan();
+  assert.deepEqual(f.writes.map(r => r[0]), ["post"]);
+  assert.equal(f.issue.state, "open");
+});
+
+test("a newer release supersedes an older device receipt, even if the new one is inconclusive", t => {
+  const f = awaitingDevice(t);
+  const next = "0.8.61";
+  const issueProof = reviewProof(f.client.read(number), { verdict: "approve", verification: "unknown" }, {});
+  f.client.released({ ...f.job, version: next }, { ...f.receipt, version: next, issueProof },
+    { ...f.result, tag: "v" + next, release: url + "/releases/tag/v" + next });
+  f.feedback("已解决");
+  f.scan();
+  assert.equal(f.issue.state, "open");
+  assert.equal(f.writes.length, 1);
+});
+
+test("negative feedback permits a follow-up candidate only for that revision and its pinned release", t => {
+  const f = awaitingDevice(t);
+  f.feedback("更新后还是不行");
+  f.scan();
+  const hold = () => JSON.parse(readFileSync(f.file, "utf8")).device[number];
+  assert.equal(hold().retryAt, f.issue.updated_at);
+  assert.equal(hold().pr, pr);
+  assert.doesNotMatch(readFileSync(f.file, "utf8"), /更新后还是不行|private example/);
+  f.feedback("可能好了");
+  f.scan();
+  assert.notEqual(hold().retryAt, f.issue.updated_at);
+  const ci = { ...f.job, pr: 61, phase: "ci", branch: "codex/maintenance-issue-42-after-55" };
+  f.io.pull = () => ({ number: ci.pr, head: { sha: head, ref: ci.branch, repo: { full_name: maintenanceRepo } },
+    base: { ref: "main", repo: { full_name: maintenanceRepo } }, state: "open", draft: false, user: { login: bot } });
+  assert.equal(f.open().progress(ci), "posted");
+});
+
+test("only a clear assertion, not a request to fix or a quotation, can resolve a device report", t => {
+  for (const body of ["解决", "修复", "请修复", "请确认已解决", "如果正常了", "已解决？", "“已解决”", "已解决一部分", "not resolved yet"]) {
+    const f = awaitingDevice(t);
+    f.feedback(body); f.scan();
+    assert.equal(f.issue.state, "open", body);
+  }
+});
+
+test("lost release notice or changed authorization while acknowledging is never enough to close", t => {
+  for (const edit of [f => { f.comments[0].body = "edited"; }, f => { f.followUp.state = "inactive"; }]) {
+    const f = awaitingDevice(t);
+    f.feedback("更新后正常了");
+    const post = f.io.post;
+    f.io.post = (...args) => { const response = post(...args); edit(f); return response; };
+    f.scan();
+    assert.equal(f.issue.state, "open");
+  }
+});
