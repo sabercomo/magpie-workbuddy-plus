@@ -36,6 +36,26 @@ function openIssue(issue, n) {
     && issue.state === "open" && issue.locked === false && issue.user?.type === "User";
 }
 
+function fingerprintOf(issue, comments) {
+  return createHash("sha256").update(JSON.stringify([issue.id, issue.title, issue.body,
+    issue.user?.login, issue.user?.id, issue.state_reason, issue.labels.map(l => l.name).sort(),
+    comments.map(c => [c.id, c.user.login, c.user.id, c.user.type, c.created_at, c.updated_at, c.body])])).digest("hex");
+}
+
+// Match a whole, unqualified answer, never a positive substring in a report,
+// quote, question, command or mixed outcome. Unknown wording is not consent.
+function deviceAnswer(body, version) {
+  if (body.length > 240) return "investigate";
+  const text = body.normalize("NFKC").trim().toLowerCase().replace(/[!。.,\s]+$/u, "");
+  const match = /^(?:升级|更新)(?:到|至)\s*v?(\d+\.\d+\.\d+)\s*后\s*/u.exec(text);
+  if (match && match[1] !== version) return "investigate";
+  const answer = text.slice(match?.[0].length ?? 0).replace(/[,。!\s]*(?:谢谢(?:了)?|感谢|thanks|thank you)$/u, "").trim();
+  const resolved = /^(?:(?:升级后|更新后|实测|实机验证|确认)[,\s]*)?(?:原?问题)?(?:(?:已经|已)(?:完全|彻底)?(?:解决|修复)|(?:已经|已)?(?:完全|彻底)?(?:解决了|修复了|恢复正常了?|正常了)|没问题了|可以正常使用了)$/u;
+  if (resolved.test(answer) || /^(?:(?:it['’]s|it is|issue is|confirmed) )?(?:fixed|resolved|working now|works now)$/u.test(answer)) return "confirmed";
+  if (/部分|还[是有会没]|仍|但|不行|未解决|没解决|失败|报错|异常|其他问题|不正常|复现|不[要能]关|\b(?:not|still|but|partial\w*|fails?|broken)\b/i.test(text)) return "investigate";
+  return "clarify";
+}
+
 // The caller supplies the scoped App and holds the exclusive writing session.
 // Persist intent before a write. A crash or ambiguous response is not permission
 // to duplicate a comment or to close an issue the reporter has since reopened.
@@ -54,18 +74,18 @@ export function issueReplies(file, actor, io) {
       || new Set(rows.map(c => c.id)).size !== rows.length) throw new Error("incomplete Issue history");
     const own = c => c.user.login === actor && c.user.type === "Bot" && c.body.startsWith("<!-- wbplus:");
     const comments = rows.filter(c => !own(c));
-    const fingerprint = createHash("sha256").update(JSON.stringify([issue.id, issue.title, issue.body,
-      issue.user?.login, issue.state_reason, issue.labels.map(l => l.name).sort(),
-      comments.map(c => [c.id, c.user.login, c.updated_at, c.body])])).digest("hex");
+    const fingerprint = fingerprintOf(issue, comments);
     return { issue, comments, fingerprint, notices: rows.filter(own) };
   }
 
-  function send(n, kind, message, expected, close = false) {
+  function send(n, kind, message, expected, canClose, release) {
     const key = n + ":" + kind, marker = "<!-- wbplus:" + kind + " -->";
     if (state.sent[key]) return state.sent[key] === "closed" ? "already-posted" : state.sent[key];
     const before = read(n), { issue } = before;
     if (!openIssue(issue, n) || issue.updated_at !== expected) return "stale";
+    if (canClose && !canClose(before)) return "stale";
     if (before.notices.some(c => c.body.startsWith(marker))) return "already-posted";
+    if (release && state.device) delete state.device[n];
     state.sent[key] = "reconcile";
     writeJSON(file, state);
     const body = marker + "\n" + message;
@@ -82,35 +102,90 @@ export function issueReplies(file, actor, io) {
       state.origin[n] = [issue.updated_at, issue.comments];
     }
     state.own[n] = [after.issue.updated_at, after.issue.comments];
-    if (close && after.fingerprint === close && after.issue.state_reason !== "reopened") {
-      const { issue: current, fingerprint } = read(n);
-      if (!openIssue(current, n) || fingerprint !== close || current.comments !== after.issue.comments
+    if (release?.device) {
+      state.device ??= {};
+      state.device[n] = { pr: release.pr, version: release.version, notice: sent.id, report: after.fingerprint,
+        digest: createHash("sha256").update(body).digest("hex") };
+    }
+    if (canClose) {
+      const latest = read(n), current = latest.issue;
+      if (!openIssue(current, n) || !canClose(latest) || current.comments !== after.issue.comments
         || current.updated_at !== after.issue.updated_at || current.state_reason === "reopened") return "reconcile";
       const closed = io.close(n);
       if (![closed, io.issue(n)].every(r => r?.number === n && r.id === issue.id && !r.pull_request
         && r.state === "closed" && r.state_reason === "completed")) return "reconcile";
       state.sent[key] = "closed";
+      if (state.device) delete state.device[n];
     } else state.sent[key] = "posted";
     writeJSON(file, state);
     return state.sent[key];
   }
 
+  function checkDevice(n, hold) {
+    const thread = read(n);
+    const { issue, comments, fingerprint } = thread;
+    if (!openIssue(issue, n) || issue.state_reason === "reopened" || !positive(hold.pr)) return "inactive";
+    const tag = "v" + hold.version;
+    function validNotice({ notices }) {
+      const notice = notices.findLast(c => c.body.startsWith("<!-- wbplus:released-"));
+      if (notice?.id !== hold.notice || !notice.body.startsWith("<!-- wbplus:released-" + tag + " -->")
+        || createHash("sha256").update(notice.body).digest("hex") !== hold.digest) return null;
+      return notice;
+    }
+    const notice = validNotice(thread);
+    if (!notice || fingerprintOf(issue, comments.filter(c => c.id < hold.notice)) !== hold.report) return "stale";
+    const last = comments.at(-1);
+    if (!last || last.id <= notice.id || last.user.type !== "User" || !positive(last.user.id)
+      || !(Date.parse(last.created_at) > Date.parse(notice.created_at))
+      || comments.some(c => Date.parse(c.updated_at) > Date.parse(last.updated_at))) return "ignored";
+    const matches = user => user?.type === "User" && user.id === last.user.id && user.login === last.user.login;
+    if (!matches(issue.user) && !(last.user.login === repo.split("/")[0] && matches(io.owner()))) return "ignored";
+    const follow = io.followUp(hold.pr);
+    const pending = row => row.pr === hold.pr && row.issue === n && row.version === hold.version && row.state === "device";
+    if (!pending(follow)) return "stale";
+    const decision = deviceAnswer(last.body, hold.version);
+    if (decision === "investigate") {
+      if (hold.retryAt !== issue.updated_at) {
+        hold.retryAt = issue.updated_at;
+        writeJSON(file, state);
+      }
+      return "investigate";
+    }
+    if (decision === "clarify") {
+      return send(n, "clarify-" + tag, "请确认一下：更新到 " + tag + " 后，原问题是否已完全解决？"
+        + "如果已解决，请直接回复“已解决”；如果仍有异常，请告诉我们卡在哪一步。", issue.updated_at);
+    }
+    const status = send(n, "confirmed-" + tag, "感谢实机验证，已收到问题解决的确认！"
+      + "如果问题再次出现，可以重新打开这个 Issue 并补充复现步骤。", issue.updated_at,
+    latest => latest.fingerprint === fingerprint && validNotice(latest) && pending(io.followUp(hold.pr)));
+    if (status === "closed") io.confirmed(hold.pr, follow);
+    return status;
+  }
+
   function acknowledge(since) {
     const outcomes = [];
     for (const issue of io.list(since)) {
-      if (!openIssue(issue, issue.number) || !(Date.parse(issue.created_at) >= Date.parse(since))
-        || state.sent[issue.number + ":ack"]) continue;
+      if (!openIssue(issue, issue.number)) continue;
+      const hold = state.device?.[issue.number];
+      if (hold) {
+        const own = state.own[issue.number];
+        if (issue.updated_at !== own?.[0] || issue.comments !== own?.[1]) outcomes.push(checkDevice(issue.number, hold));
+        continue;
+      }
+      if (!(Date.parse(issue.created_at) >= Date.parse(since)) || state.sent[issue.number + ":ack"]
+        || Object.keys(state.sent).some(k => k.startsWith(issue.number + ":released-"))) continue;
       outcomes.push(send(issue.number, "ack", "感谢反馈，已收到。机器人正在排查，后续进展会回复在这里。", issue.updated_at));
     }
     return outcomes;
   }
   function ask({ number, kind, at }, since) {
     if (!positive(number) || !Object.hasOwn(questions, kind) || !(Date.parse(at) >= Date.parse(since))) return "ignored";
+    if (state.device?.[number] && state.own[number]?.[0] === at) return "ignored";
     return send(number, "ask-" + kind, questions[kind] + " 请不要贴令牌、账号配置或对话原文。", at);
   }
   function progress(job) {
     if (job?.phase !== "ci" || !positive(job.issue) || !positive(job.pr) || !sha.test(job.head)
-      || job.branch !== "codex/maintenance-issue-" + job.issue) return "ignored";
+      || !(new RegExp("^codex/maintenance-issue-" + job.issue + "(?:-after-[1-9]\\d*)?$")).test(job.branch)) return "ignored";
     const pr = io.pull(job.pr);
     if (pr.number !== job.pr || pr.state !== "open" || pr.draft !== false || pr.user?.login !== actor
       || pr.head?.ref !== job.branch || pr.head.sha !== job.head || pr.head.repo?.full_name !== repo
@@ -146,7 +221,8 @@ export function issueReplies(file, actor, io) {
       + (close ? "针对这个问题的回归验证已通过。如果升级后仍能复现，请重新打开此 Issue 并补充复现步骤。"
         : device ? "还需要实机验证，先保留这个 Issue。请升级后按原步骤重试，告诉我们结果。"
           : "仍有待确认的情况，先保留这个 Issue。请升级后反馈原问题是否还会出现。");
-    const status = send(n, "released-" + result.tag, text, current.issue.updated_at, close && current.fingerprint);
+    const status = send(n, "released-" + result.tag, text, current.issue.updated_at,
+      close && (latest => latest.fingerprint === current.fingerprint), { device, pr: source.pr, version: job.version });
     return status === "posted" ? (device ? "device" : "verification-needed") : status;
   }
   return { read, acknowledge, ask, progress, released };

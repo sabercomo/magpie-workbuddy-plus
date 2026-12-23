@@ -152,7 +152,11 @@ function replies(actor) {
   const root = "repos/" + repo;
   const issue = n => root + "/issues/" + n;
   const pages = path => json(path, ["--paginate", "--slurp"]).flat();
+  const followUp = pr => join(localState, "follow-up-" + pr + ".json");
   return issueReplies(join(localState, "issue-replies.json"), actor, {
+    owner: () => json(root).owner,
+    followUp: pr => readJSON(followUp(pr)),
+    confirmed: (pr, row) => writeJSON(followUp(pr), { ...row, state: "confirmed" }),
     list: since => pages(root + "/issues?state=open&sort=created&direction=desc&per_page=100&since=" + encodeURIComponent(since)),
     issue: n => json(issue(n)), pull: n => json(root + "/pulls/" + n),
     comments: n => pages(issue(n) + "/comments?per_page=100"),
