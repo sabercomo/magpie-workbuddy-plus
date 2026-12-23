@@ -672,3 +672,91 @@ test("manual reopening needs no PATCH; a new contributor's failure can also rest
   g.reply("我也遇到同样的问题", other); g.scan();
   assert.equal(g.issue.state, "open");
 });
+
+function waitingInfo(t, kind = "versions") {
+  const f = fixture(t);
+  f.issue.user = reporter;
+  let now = Date.parse(updated);
+  f.io.now = () => now;
+  f.io.inFlight = () => false;
+  f.io.close = (n, reason) => {
+    f.writes.push(["close", n, reason]);
+    Object.assign(f.issue, { state: "closed", state_reason: reason, closed_at: new Date(now).toISOString(),
+      closed_by: { login: bot, type: "Bot" } });
+    return structuredClone(f.issue);
+  };
+  f.io.reopen = n => {
+    f.writes.push(["reopen", n]);
+    Object.assign(f.issue, { state: "open", state_reason: "reopened", closed_at: null, closed_by: null });
+    return structuredClone(f.issue);
+  };
+  f.client.ask({ number, kind, at: updated }, since);
+  const start = Date.parse(f.comments[0].created_at);
+  const reply = (text, author = reporter) => {
+    const c = f.append(text, author.login);
+    c.user = author;
+    c.created_at = c.updated_at = f.issue.updated_at = new Date(now += 2000).toISOString();
+  };
+  return { ...f, reply, at: delta => { now = start + delta; }, scan: () => f.open().acknowledge(since) };
+}
+
+test("information requests expire after 168 hours and new details reopen once without release receipts", t => {
+  for (const [kind, text] of [["versions", "0.8.57"], ["steps", "点击设置再保存"], ["environment", "Windows 11"], ["result", "![log](https://example.invalid)"], ["reproduce", "ETIMEDOUT"]]) {
+    const f = waitingInfo(t, kind);
+    assert.match(f.comments[0].body, /7 天/);
+    f.at(week - 1); f.scan();
+    assert.equal(f.writes.length, 1);
+    f.at(week); f.scan(); f.scan();
+    assert.deepEqual(f.writes.at(-1), ["close", number, "not_planned"]);
+    assert.match(f.writes[1][2], /补充信息/);
+    f.reply("谢谢"); f.scan();
+    assert.equal(f.issue.state, "closed");
+    f.reply(text); f.scan(); f.scan();
+    assert.equal(f.issue.state, "open");
+    assert.deepEqual(f.writes.map(w => w[0]), ["post", "post", "close", "reopen"]);
+    assert.equal(JSON.parse(readFileSync(f.file)).info[number], undefined);
+    assert.doesNotMatch(readFileSync(f.file, "utf8"), /ETIMEDOUT|Windows 11|点击设置/);
+  }
+});
+
+test("no information expiry after feedback, a confirmed defect, a changed prompt or an ongoing fix", t => {
+  for (const change of [f => f.reply("Windows 11"), f => { f.io.inFlight = () => true; },
+    f => { f.comments[0].body += "changed"; }, f => f.issue.labels.push({ name: "confirmed" }),
+    f => { f.issue.locked = true; }, f => { f.issue.state_reason = "reopened"; }]) {
+    const f = waitingInfo(t);
+    change(f); f.scan(); f.at(week); f.scan();
+    assert.equal(f.issue.state, "open");
+    assert.equal(f.writes.length, 1);
+  }
+  const host = waitingInfo(t, "host");
+  host.at(week); host.scan();
+  assert.equal(host.issue.state, "open");
+});
+
+test("information expiry never overrides manual closure or races a user's answer", t => {
+  const f = waitingInfo(t);
+  f.at(week); f.scan();
+  f.issue.closed_by = owner;
+  f.reply("0.8.57"); f.scan();
+  assert.equal(f.issue.state, "closed");
+  const g = waitingInfo(t);
+  const post = g.io.post;
+  g.io.post = (...args) => { const r = post(...args); g.reply("Linux"); return r; };
+  g.at(week); g.scan(); g.scan();
+  assert.equal(g.issue.state, "open");
+});
+
+test("a delayed GitHub timestamp for our exact historical policy edit restores only the original deadline", async t => {
+  for (const changed of [false, true]) {
+    const f = await waitingWeek(t, true);
+    const state = f.state();
+    state.device[number].due = 0;
+    state.sent[number + ":policy-" + f.notice.id] = "updated";
+    writeFileSync(f.file, JSON.stringify(state));
+    f.issue.updated_at = f.notice.updated_at = new Date(Date.parse(f.notice.created_at) + 900000).toISOString();
+    if (changed) f.reply("仍有问题");
+    f.at(week - 1); f.scan();
+    assert.equal(f.state().device[number].due, changed ? 0 : Date.parse(f.notice.created_at) + week);
+    assert.deepEqual(f.writes, []);
+  }
+});

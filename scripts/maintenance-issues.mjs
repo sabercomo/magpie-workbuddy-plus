@@ -58,6 +58,7 @@ function deviceAnswer(body, version) {
 }
 
 const week = 7 * 86400_000;
+const infoPolicy = "追问后 7 天内未收到补充信息会暂时关闭，不代表问题已解决。之后在这里补充信息，机器人会重新打开并继续排查。";
 const policy = "回访后 7 天内未收到反馈会暂时关闭，不代表已验证解决。如果问题仍在，请在这里补充情况，机器人会重新打开并继续排查。";
 const digest = body => createHash("sha256").update(body).digest("hex");
 
@@ -99,6 +100,7 @@ export function issueReplies(file, actor, io) {
     if (canClose && !canClose(before)) return "stale";
     if (before.notices.some(c => c.body.startsWith(marker))) return "already-posted";
     if (release && state.device) delete state.device[n];
+    if (state.info && (release || kind.startsWith("progress-"))) delete state.info[n];
     state.sent[key] = "reconcile";
     writeJSON(file, state);
     const body = marker + "\n" + message;
@@ -116,7 +118,12 @@ export function issueReplies(file, actor, io) {
       state.origin[n] = [issue.updated_at, issue.comments];
     }
     state.own[n] = [after.issue.updated_at, after.issue.comments];
-    if (release?.device) {
+    if (release?.question) {
+      if (Date.parse(notice.created_at) > Date.parse(after.issue.updated_at)) state.own[n][0] = notice.created_at;
+      state.info ??= {};
+      state.info[n] = { question: release.question, notice: notice.id, digest: digest(body),
+        report: after.fingerprint, due: Date.parse(notice.created_at) + week };
+    } else if (release?.device) {
       state.device ??= {};
       const source = release.history ? { history: true, commit: release.commit } : { pr: release.pr };
       state.device[n] = { ...source, version: release.version, notice: sent.id, report: after.fingerprint,
@@ -133,7 +140,7 @@ export function issueReplies(file, actor, io) {
         && r.state === "closed" && r.state_reason === reason)) return "reconcile";
       if (timeout) {
         if (checked.closed_by?.login !== actor || checked.closed_by.type !== "Bot" || !Date.parse(checked.closed_at)) return "reconcile";
-        const hold = state.device[n];
+        const hold = state.info?.[n] ?? state.device[n];
         hold.due = 0;
         hold.timeout = { at: checked.closed_at, id: checked.id, notice: notice.id, digest: digest(body) };
         state.own[n] = [checked.updated_at, current.comments];
@@ -231,6 +238,15 @@ export function issueReplies(file, actor, io) {
     const last = comments.at(-1);
     if (fingerprint === hold.report && !hold.resumed && !hold.retryAt) {
       if (hold.due === undefined) return updatePolicy(n, hold, thread, notice);
+      // GitHub may advance the Issue timestamp only after the edit was read back.
+      const own = state.own[n];
+      if (!hold.due && hold.history && state.sent[n + ":policy-" + notice.id] === "updated"
+        && own[0] === notice.created_at && own[1] === issue.comments && notice.updated_at === issue.updated_at
+        && Date.parse(notice.updated_at) > Date.parse(notice.created_at) && notice.body.endsWith(policy)) {
+        hold.due = Date.parse(notice.created_at) + week;
+        state.own[n] = [issue.updated_at, issue.comments];
+        writeJSON(file, state);
+      }
       if (!hold.due || hold.due !== Date.parse(notice.created_at) + week || io.now() < hold.due) return "ignored";
       const unchanged = latest => latest.fingerprint === hold.report && validNotice(latest)
         && pending(io.followUp(key)) && !io.inFlight(n);
@@ -263,17 +279,29 @@ export function issueReplies(file, actor, io) {
     return status;
   }
 
+  function checkInfo(n, hold, current) {
+    const unchanged = ({ issue, fingerprint, notices }) => {
+      const notice = notices.findLast(c => !c.body.startsWith("<!-- wbplus:timeout-info-" + hold.notice + " -->"));
+      return fingerprint === hold.report && issue.state_reason !== "reopened" && notice?.id === hold.notice
+        && digest(notice.body) === hold.digest && hold.due === Date.parse(notice.created_at) + week
+        && !issue.labels.some(l => /confirmed|in.progress|已确认|已复现|修复中/i.test(l.name)) && !io.inFlight(n);
+    };
+    return send(n, "timeout-info-" + hold.notice, "追问已满 7 天，未收到补充信息，先暂时关闭，并不表示问题已解决。"
+      + "之后在这里补充版本、复现步骤或脱敏截图等信息，机器人会重新打开并继续排查。", current.updated_at, unchanged);
+  }
+
   function reopen(n, hold) {
-    const key = followKey(n, hold), timed = hold.timeout;
+    const key = hold.question ? null : followKey(n, hold), timed = hold.timeout;
     const action = n + ":reopen-" + timed.notice;
     if (state.sent[action]) return "ignored";
-    const follow = io.followUp(key);
-    if (!matchesHold(n, hold, follow, "timed-out")) return "stale";
+    const follow = key === null ? null : io.followUp(key);
+    if (key !== null && !matchesHold(n, hold, follow, "timed-out")) return "stale";
     const eligible = ({ issue, notices }) => issue.id === timed.id && issue.state === "closed" && issue.locked === false
       && issue.state_reason === "not_planned" && issue.closed_at === timed.at
       && issue.closed_by?.login === actor && issue.closed_by.type === "Bot"
       && notices.some(c => c.id === timed.notice && digest(c.body) === timed.digest)
-      && matchesHold(n, hold, io.followUp(key), "timed-out");
+      && (key === null ? notices.some(c => c.id === hold.notice && digest(c.body) === hold.digest)
+        : matchesHold(n, hold, io.followUp(key), "timed-out"));
     const thread = read(n);
     if (openIssue(thread.issue, n) && thread.issue.id === timed.id) {
       // A human already reopened it. Resume triage without a second PATCH.
@@ -285,7 +313,8 @@ export function issueReplies(file, actor, io) {
     const text = last?.body.trim() ?? "";
     const answer = deviceAnswer(text, hold.version);
     const report = answer === "investigate" || /问题|打不开|卡住|不对|无法|出错|崩溃|闪退|超时|故障|卡在|重开|截图|同样|一样|重现|再现|<img|!\[|\b(?:crash|error|reopen|same|again|issue|problem|fails|timeout)\b/iu.test(text);
-    if (!text || answer === "confirmed" || !report && (last.user.id !== thread.issue.user.id
+    const details = hold.question && /\d+\.\d+|windows|linux|macos|docker|magpie|日志|截图|步骤|版本|<img|!\[|\bE[A-Z]{4,}\b/iu.test(text);
+    if (!text || answer === "confirmed" || !report && !details && (last.user.id !== thread.issue.user.id
       || /^(?:谢谢|感谢|收到|好|辛苦|ok|thanks|thank you|👍|🙏|❤|>|\/)/iu.test(text))) {
       hold.checked = [thread.issue.updated_at, thread.issue.comments];
       writeJSON(file, state);
@@ -300,11 +329,14 @@ export function issueReplies(file, actor, io) {
     return resume(checked);
 
     function resume(current) {
-      io.transition(key, follow, "device");
-      delete hold.timeout;
-      delete hold.checked;
-      hold.resumed = true;
-      hold.retryAt = current.updated_at;
+      if (key === null) delete state.info[n];
+      else {
+        io.transition(key, follow, "device");
+        delete hold.timeout;
+        delete hold.checked;
+        hold.resumed = true;
+        hold.retryAt = current.updated_at;
+      }
       state.sent[action] = "reopened";
       writeJSON(file, state);
       return "reopened";
@@ -313,9 +345,9 @@ export function issueReplies(file, actor, io) {
 
   function acknowledge(since) {
     const outcomes = [];
-    const expired = Object.values(state.device ?? {}).some(h => h.timeout);
+    const expired = [state.info, state.device].some(rows => Object.values(rows ?? {}).some(h => h.timeout));
     for (const issue of io.list(since, expired)) {
-      const n = issue.number, hold = state.device?.[n];
+      const n = issue.number, hold = state.info?.[n] ?? state.device?.[n];
       if (hold?.timeout) {
         const known = hold.checked ?? state.own[n];
         if (openIssue(issue, n) || issue.state === "closed" && (issue.updated_at !== known[0] || issue.comments !== known[1])) {
@@ -327,6 +359,13 @@ export function issueReplies(file, actor, io) {
       if (hold) {
         const own = state.own[n];
         const changed = issue.updated_at !== own?.[0] || issue.comments !== own?.[1];
+        if (hold.question) {
+          if (changed || issue.state_reason === "reopened") {
+            delete state.info[n];
+            writeJSON(file, state);
+          } else if (io.now() >= hold.due) outcomes.push(checkInfo(n, hold, issue));
+          continue;
+        }
         // Any activity interrupts silent expiry, even a later-deleted reply.
         if (changed && hold.due) {
           hold.due = 0;
@@ -335,8 +374,8 @@ export function issueReplies(file, actor, io) {
         if (changed || hold.due === undefined || hold.due && io.now() >= hold.due) outcomes.push(checkDevice(n, hold));
         continue;
       }
-      if (!(Date.parse(issue.created_at) >= Date.parse(since)) || state.sent[issue.number + ":ack"]
-        || Object.keys(state.sent).some(k => k.startsWith(issue.number + ":released-"))) continue;
+      if (issue.state_reason === "reopened" || !(Date.parse(issue.created_at) >= Date.parse(since)) || state.sent[issue.number + ":ack"]
+        || Object.keys(state.sent).some(k => k.startsWith(n + ":released-") || k.startsWith(n + ":ask-"))) continue;
       outcomes.push(send(issue.number, "ack", "感谢反馈，已收到。机器人正在排查，后续进展会回复在这里。", issue.updated_at));
     }
     return outcomes;
@@ -344,7 +383,10 @@ export function issueReplies(file, actor, io) {
   function ask({ number, kind, at }, since) {
     if (!positive(number) || !Object.hasOwn(questions, kind) || !(Date.parse(at) >= Date.parse(since))) return "ignored";
     if (state.device?.[number] && state.own[number]?.[0] === at) return "ignored";
-    return send(number, "ask-" + kind, questions[kind] + " 请不要贴令牌、账号配置或对话原文。", at);
+    const wait = kind !== "host" && !state.device?.[number] && !state.info?.[number]
+      && !Object.keys(state.sent).some(k => k.startsWith(number + ":progress-"));
+    return send(number, "ask-" + kind, questions[kind] + " 请不要贴令牌、账号配置或对话原文。"
+      + (wait ? infoPolicy : ""), at, null, wait ? { question: kind } : null);
   }
   function progress(job) {
     if (job?.phase !== "ci" || !positive(job.issue) || !positive(job.pr) || !sha.test(job.head)
