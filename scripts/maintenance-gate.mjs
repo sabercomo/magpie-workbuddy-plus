@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -155,6 +155,8 @@ function replies(actor) {
   const followUp = pr => join(localState, "follow-up-" + pr + ".json");
   return issueReplies(join(localState, "issue-replies.json"), actor, {
     owner: () => json(root).owner,
+    published: historyPublished,
+    waiting: (key, row) => writeJSON(followUp(key), { ...row, state: "device" }),
     followUp: pr => readJSON(followUp(pr)),
     confirmed: (pr, row) => writeJSON(followUp(pr), { ...row, state: "confirmed" }),
     list: since => pages(root + "/issues?state=open&sort=created&direction=desc&per_page=100&since=" + encodeURIComponent(since)),
@@ -165,12 +167,19 @@ function replies(actor) {
   });
 }
 
-function notices(actor) {
+async function notices(actor) {
   const input = JSON.parse(readFileSync(0, "utf8"));
   const { since } = readJSON(join(localState, "issue-start.json"));
   need(typeof since === "string" && Number.isFinite(Date.parse(since)), "missing Issue rollout boundary");
   const client = replies(actor);
-  if (input.kind === "ack") return client.acknowledge(since);
+  if (input.kind === "ack") {
+    const outcomes = client.acknowledge(since);
+    for (const file of readdirSync(localState)) {
+      const match = /^follow-up-history-([1-9]\d*)\.json$/.exec(file);
+      if (match) outcomes.push(await client.history(Number(match[1]), since));
+    }
+    return outcomes;
+  }
   if (input.kind === "progress") return [client.progress(activeWork(workFile, "read"))];
   need(input.kind === "questions" && Array.isArray(input.rows) && input.rows.length <= 100, "invalid Issue notice");
   return input.rows.map(row => client.ask(row, since));
@@ -443,6 +452,49 @@ function saveApproved(number, target, actor, proof) {
       ...(target.contributor || target.originalPr ? { ci: target.ci } : {}) });
 }
 
+const integrityCache = new Map();
+function expectedIntegrity(commit) {
+  if (integrityCache.has(commit)) return integrityCache.get(commit);
+  const dir = mkdtempSync(join(homedir(), ".wbplus-pack-"));
+  try {
+    const source = join(dir, "source"), archive = join(dir, "tree.tar");
+    mkdirSync(source);
+    command("git", ["archive", "--output=" + archive, commit]);
+    command("tar", ["-xf", archive, "-C", source]);
+    const integrity = JSON.parse(command("npm", ["pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", dir],
+      { cwd: source, timeout: 60_000 }))[0]?.integrity;
+    integrityCache.set(commit, integrity);
+    return integrity;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const npmArtifact = (tag, commit) => checkNpmArtifact(tag.slice(1), expectedIntegrity(commit));
+
+async function verifyNpm(tag, commit) {
+  const root = "repos/" + repo;
+  const runs = json(root + "/actions/workflows/publish-npm.yml/runs?event=release&head_sha=" + commit + "&per_page=100").workflow_runs;
+  const run = runs.filter(r => r.event === "release" && r.head_sha === commit && r.head_branch === tag)
+    .reduce((latest, r) => !latest || r.id > latest.id ? r : latest, null);
+  if (run?.status !== "completed") return "pending";
+  need(run.conclusion === "success", "npm workflow failed for the same tag; do not republish");
+  if (await readNpmLatest() !== tag.slice(1)) return "pending";
+  return npmArtifact(tag, commit);
+}
+
+// Pre-npm releases establish the original fix, not the version offered for retest.
+async function historyPublished({ issue, prior, fix, version, commit }) {
+  const root = "repos/" + repo;
+  const published = (release, tag, expected) => release.tag_name === tag && release.draft === false
+    && release.prerelease === false && !!release.published_at
+    && json(root + "/git/ref/tags/" + tag).object.sha === expected;
+  const original = json(root + "/releases/tags/v" + prior);
+  return published(original, "v" + prior, fix) && new RegExp("#" + issue + "\\b").test(original.body)
+    && published(json(root + "/releases/latest"), "v" + version, commit)
+    && command("git", ["merge-base", fix, commit]) === fix && command("git", ["merge-base", commit, "HEAD"]) === commit
+    && await verifyNpm("v" + version, commit) === "verified";
+}
+
 async function publishApproved(n, actor) {
   const receipt = readJSON(join(localState, "approved", n + ".json"));
   need(receipt.pr === Number(n) && sha.test(receipt.head ?? "") && sha.test(receipt.base ?? "")
@@ -518,26 +570,8 @@ async function publishApproved(n, actor) {
       pendingRuntime: hasUnreleasedRuntime(paths),
     };
   }
-  const integrityCache = new Map();
-  function expectedIntegrity(commit) {
-    if (integrityCache.has(commit)) return integrityCache.get(commit);
-    const dir = mkdtempSync(join(homedir(), ".wbplus-pack-"));
-    try {
-      const source = join(dir, "source"), archive = join(dir, "tree.tar");
-      mkdirSync(source);
-      git("archive", "--output=" + archive, commit);
-      command("tar", ["-xf", archive, "-C", source]);
-      const integrity = JSON.parse(command("npm", ["pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", dir],
-        { cwd: source, timeout: 60_000 }))[0]?.integrity;
-      integrityCache.set(commit, integrity);
-      return integrity;
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
   const registry = "https://registry.npmjs.org/magpie-workbuddy-plus";
   const manifestFor = tag => fetch(registry + "/" + tag.slice(1), { redirect: "error", signal: AbortSignal.timeout(15_000) });
-  const npmArtifact = (tag, commit) => checkNpmArtifact(tag.slice(1), expectedIntegrity(commit));
   const result = await releaseActiveWork(workFile, receipt, actor, {
     snapshot,
     assertMain(commit) {
@@ -555,15 +589,7 @@ async function publishApproved(n, actor) {
     createTag: (tag, commit) => post(root + "/git/refs", { ref: "refs/tags/" + tag, sha: commit }),
     publish: (tag, commit, body) => post(root + "/releases",
       { tag_name: tag, target_commitish: commit, name: tag, body, draft: false, prerelease: false }),
-    async verifyNpm(tag, commit) {
-      const runs = json(root + "/actions/workflows/publish-npm.yml/runs?event=release&head_sha=" + commit + "&per_page=100").workflow_runs;
-      const run = runs.filter(r => r.event === "release" && r.head_sha === commit && r.head_branch === tag)
-        .reduce((latest, r) => !latest || r.id > latest.id ? r : latest, null);
-      if (run?.status !== "completed") return "pending";
-      need(run.conclusion === "success", "npm workflow failed for the same tag; do not republish");
-      if (await readNpmLatest() !== tag.slice(1)) return "pending";
-      return npmArtifact(tag, commit);
-    },
+    verifyNpm,
   });
   if (result.npm === "verified" && receipt.issueProof && process.env.WBPLUS_MODE === "live") {
     // A public reply must never cause another release or a stale re-close.
@@ -587,7 +613,7 @@ async function main([mode, n, ...extra]) {
   const login = assertAppCredentials(process.env, () => json("installation/repositories?per_page=2"));
   if (mode === "--notices") {
     need(process.env.WBPLUS_MODE === "live", "only the scheduled publisher can send Issue notices");
-    console.log(JSON.stringify(notices(login)));
+    console.log(JSON.stringify(await notices(login)));
     return;
   }
   if (mode === "--prepare-release") {

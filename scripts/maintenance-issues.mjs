@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { maintenanceRepo as repo } from "./maintenance-auth.mjs";
 import { readJSON, writeJSON } from "../storage.mjs";
 
@@ -56,6 +57,13 @@ function deviceAnswer(body, version) {
   return "clarify";
 }
 
+const retests = {
+  sidebar: "想向最初反馈问题的朋友确认一下：现在 Windows 上的本机面板和 Magpie 侧栏都能打开了吗？还会卡在“等待 Magpie 重载插件”吗？"
+    + "后来遇到“页面请求已过期”的朋友也欢迎补充近况。只需看已有的执行记录，不用为了验证重复提交任务。",
+  "legacy-lock": "想确认一下，按上面的恢复说明处理旧锁后，Docker 里的 Magpie 侧栏能正常打开、原来的执行记录还在吗？"
+    + "单纯升级不会自动移走旧锁。如果不确定其他后台是否已停，请先保留旧锁，不要删除配置或数据卷。",
+};
+
 // The caller supplies the scoped App and holds the exclusive writing session.
 // Persist intent before a write. A crash or ambiguous response is not permission
 // to duplicate a comment or to close an issue the reporter has since reopened.
@@ -83,6 +91,7 @@ export function issueReplies(file, actor, io) {
     if (state.sent[key]) return state.sent[key] === "closed" ? "already-posted" : state.sent[key];
     const before = read(n), { issue } = before;
     if (!openIssue(issue, n) || issue.updated_at !== expected) return "stale";
+    if (release?.history && (before.notices.length || before.fingerprint !== release.fingerprint)) return "stale";
     if (canClose && !canClose(before)) return "stale";
     if (before.notices.some(c => c.body.startsWith(marker))) return "already-posted";
     if (release && state.device) delete state.device[n];
@@ -104,7 +113,8 @@ export function issueReplies(file, actor, io) {
     state.own[n] = [after.issue.updated_at, after.issue.comments];
     if (release?.device) {
       state.device ??= {};
-      state.device[n] = { pr: release.pr, version: release.version, notice: sent.id, report: after.fingerprint,
+      const source = release.history ? { history: true, commit: release.commit } : { pr: release.pr };
+      state.device[n] = { ...source, version: release.version, notice: sent.id, report: after.fingerprint,
         digest: createHash("sha256").update(body).digest("hex") };
     }
     if (canClose) {
@@ -121,14 +131,42 @@ export function issueReplies(file, actor, io) {
     return state.sent[key];
   }
 
+  // Enrollment comes from a reviewed local receipt, never from a comment or observer payload.
+  async function history(n, since) {
+    const key = "history-" + n;
+    if (!positive(n) || state.device?.[n] || Object.keys(state.sent).some(k => k.startsWith(n + ":"))) return "ignored";
+    const row = io.followUp(key);
+    if (row.state !== "ready" || row.issue !== n || !Object.hasOwn(retests, row.topic)
+      || ![row.prior, row.version].every(v => /^\d+\.\d+\.\d+$/.test(v))
+      || !sha.test(row.commit) || !sha.test(row.fix)) return "ignored";
+    const { issue, comments, notices, fingerprint } = read(n);
+    if (!openIssue(issue, n) || issue.state_reason === "reopened" || notices.length || fingerprint !== row.fingerprint
+      || !(Date.parse(issue.created_at) < Date.parse(since) && Date.parse(issue.updated_at) < Date.parse(since))) return "stale";
+    const last = comments.at(-1), owner = io.owner();
+    if (owner.type !== "User" || !positive(owner.id) || last?.user.type !== "User" || last.user.id !== owner.id || last.user.login !== owner.login
+      || owner.login !== repo.split("/")[0] || !last.body.includes("](" + web + "/releases/tag/v" + row.prior + ")")
+      || !await io.published(row)) return "unverified";
+    if (!isDeepStrictEqual(row, io.followUp(key))) return "stale";
+    const tag = "v" + row.version;
+    const text = retests[row.topic] + "\n\n当前正式版是 [WorkBuddy Plus " + tag + "](" + web + "/releases/tag/" + tag
+      + ")。如果原问题已完全解决，请原作者回复“已解决”，我会关闭这个 Issue；如果仍有问题，请说明当前版本和卡在哪一步。"
+      + "暂时没空验证也没关系，Issue 会保持开放。";
+    const result = send(n, "history", text, issue.updated_at, null, { history: true, device: true, version: row.version, commit: row.commit, fingerprint });
+    if (result === "posted") io.waiting(key, row);
+    return result;
+  }
+
   function checkDevice(n, hold) {
     const thread = read(n);
     const { issue, comments, fingerprint } = thread;
-    if (!openIssue(issue, n) || issue.state_reason === "reopened" || !positive(hold.pr)) return "inactive";
+    const historical = hold.history === true;
+    if (!openIssue(issue, n) || issue.state_reason === "reopened"
+      || !(historical ? sha.test(hold.commit) : positive(hold.pr))) return "inactive";
     const tag = "v" + hold.version;
     function validNotice({ notices }) {
-      const notice = notices.findLast(c => c.body.startsWith("<!-- wbplus:released-"));
-      if (notice?.id !== hold.notice || !notice.body.startsWith("<!-- wbplus:released-" + tag + " -->")
+      const notice = notices.findLast(c => /^<!-- wbplus:(?:released-|history -->)/.test(c.body));
+      const kind = historical ? "history" : "released-" + tag;
+      if (notice?.id !== hold.notice || !notice.body.startsWith("<!-- wbplus:" + kind + " -->")
         || createHash("sha256").update(notice.body).digest("hex") !== hold.digest) return null;
       return notice;
     }
@@ -140,8 +178,10 @@ export function issueReplies(file, actor, io) {
       || comments.some(c => Date.parse(c.updated_at) > Date.parse(last.updated_at))) return "ignored";
     const matches = user => user?.type === "User" && user.id === last.user.id && user.login === last.user.login;
     if (!matches(issue.user) && !(last.user.login === repo.split("/")[0] && matches(io.owner()))) return "ignored";
-    const follow = io.followUp(hold.pr);
-    const pending = row => row.pr === hold.pr && row.issue === n && row.version === hold.version && row.state === "device";
+    const key = historical ? "history-" + n : hold.pr;
+    const follow = io.followUp(key);
+    const pending = row => row.issue === n && row.version === hold.version && row.state === "device"
+      && (historical ? row.commit === hold.commit && row.fingerprint === hold.report : row.pr === hold.pr);
     if (!pending(follow)) return "stale";
     const decision = deviceAnswer(last.body, hold.version);
     if (decision === "investigate") {
@@ -157,8 +197,8 @@ export function issueReplies(file, actor, io) {
     }
     const status = send(n, "confirmed-" + tag, "感谢实机验证，已收到问题解决的确认！"
       + "如果问题再次出现，可以重新打开这个 Issue 并补充复现步骤。", issue.updated_at,
-    latest => latest.fingerprint === fingerprint && validNotice(latest) && pending(io.followUp(hold.pr)));
-    if (status === "closed") io.confirmed(hold.pr, follow);
+    latest => latest.fingerprint === fingerprint && validNotice(latest) && pending(io.followUp(key)));
+    if (status === "closed") io.confirmed(key, follow);
     return status;
   }
 
@@ -225,5 +265,5 @@ export function issueReplies(file, actor, io) {
       close && (latest => latest.fingerprint === current.fingerprint), { device, pr: source.pr, version: job.version });
     return status === "posted" ? (device ? "device" : "verification-needed") : status;
   }
-  return { read, acknowledge, ask, progress, released };
+  return { read, acknowledge, history, ask, progress, released };
 }
