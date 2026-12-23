@@ -567,6 +567,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.56 changes**
+
+- Fixes failed re-login notices disappearing prematurely. The banner now clears automatically only after a successful balance read for the affected account's current credentials following the failure. Network errors, HTTP 503 and stale snapshots are not treated as recovery; a verified zero balance and manual dismissal remain supported.
+
 **v0.8.55 changes**
 
 - Fixes failed re-login banners that could not be dismissed and stayed after the account was restored manually. Failed notices now have a close button and disappear automatically after recovery.
