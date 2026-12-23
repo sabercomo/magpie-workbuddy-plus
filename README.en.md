@@ -567,6 +567,12 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.57 changes**
+
+- Fixes early execution of after-midnight night-owl slots at 23:00. Evening and after-midnight slots run in their own windows in the configured task timezone; evening slots remain upcoming during the day.
+- An unavailable upstream night-owl task is no longer marked complete. Retry within the window at 15-minute intervals, up to 3 attempts. Deduplication uses each night-owl date and slot independently, so a previous night's catch-up no longer blocks the next night.
+- Thanks to [@ghoker143](https://github.com/ghoker143) for the contribution ([#100](https://github.com/sabercomo/magpie-workbuddy-plus/pull/100), fixes #99).
+
 **v0.8.56 changes**
 
 - Fixes failed re-login notices disappearing prematurely. The banner now clears automatically only after a successful balance read for the affected account's current credentials following the failure. Network errors, HTTP 503 and stale snapshots are not treated as recovery; a verified zero balance and manual dismissal remain supported.
