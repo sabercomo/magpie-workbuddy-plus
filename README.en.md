@@ -32,7 +32,7 @@ If you find it useful, a ⭐ Star helps others find it too.
   <tr><td><strong>WorkBuddy AI too</strong></td><td>With a WorkBuddy AI login in Magpie, Plus keeps that account active daily and redeems its streak rewards. It has its own schedule switch and times, apart from China's.</td></tr>
   <tr><td><strong>What needs you</strong></td><td>Credits about to lapse, enterprise allowance resets and logins about to expire, gathered at the bottom of the board; exhausted or queued models get their own model-quota card.</td></tr>
   <tr><td><strong>Add or sign in again</strong></td><td>Add a China or WorkBuddy AI account; if an account’s sign-in is no longer valid, choose 「重新登录」 in the board list or Accounts &amp; health (「账号与健康」). The recommended option opens the login page through the WorkBuddy plugin; opening the address manually is still available (requires Magpie v0.1.5479 or later). Magpie still handles sign-in and renewal.</td></tr>
-  <tr><td><strong>Manage accounts across devices (trial)</strong></td><td>In Magpie, open WorkBuddy Plus → Settings → Account sync (「账号同步」) to share selected accounts, see device status, or switch the sync master. Sync uses the private storage configured in Magpie and is off by default. <a href="#manage-accounts-across-devices">Instructions</a></td></tr>
+  <tr><td><strong>Manage accounts across devices (trial)</strong></td><td>In Magpie, open WorkBuddy Plus → Settings → Account sync (「账号同步」) to share selected accounts, see device status, or switch the sync master. Sync uses the private storage configured in Magpie and is off by default. <strong>Do not sync China-edition personal accounts.</strong> <a href="#manage-accounts-across-devices">Instructions and risk warning</a></td></tr>
 </table>
 
 ## Screenshots
@@ -482,6 +482,9 @@ magpie plugin options <plugin name> '{"port":4389}'
 </details>
 
 ### Manage accounts across devices
+
+> [!WARNING]
+> **Do not use account sync with personal accounts on the China edition (especially to a VPS).** In the maintainer's real-world test, a China-edition personal account went offline shortly after being synced to a VPS; China-edition enterprise and international accounts did not exhibit the issue in the same test. Tencent may have invalidated the session after detecting sign-ins from two different IP addresses, but the cause has not been confirmed. Keep China-edition personal accounts signed in on one device and leave them unselected for sharing.
 
 <details>
 <summary>Share WorkBuddy accounts (off by default)</summary>
