@@ -509,6 +509,7 @@ if (syncSection) {
 
 const kinds = ["daily", "tasks", "sweep", "night"], intlKinds = ["daily", "web"];
 let edited = false, initialSettings;
+const refreshEditor = WBBoard.refreshEditor?.($("board-refresh-settings"), () => { edited = true; });
 const navEditor = WBBoard.navigationOrderEditor?.($("nav-order-settings"), () => { edited = true; });
 function fillTimes(view, form, readOnly) {
   const fillTime = (name, times) => {
@@ -524,6 +525,7 @@ function snapshotSettings(view) {
   const times = (keys, plan) => Object.fromEntries(keys.map(k => [k, WBBoard.scheduleTimes((plan?.[k] || []).join(", "))]));
   return {
     schedules: times(kinds, view.schedules), intlSchedules: times(intlKinds, view.intlSchedules),
+    ...refreshEditor?.normalize(s),
     ...(navEditor ? { navOrder: WBBoard.navOrder(s.navOrder) } : {}),
     intlWebModel: s.intlWebModel || "auto", intlWeb: s.intlWeb !== false,
     campaignApp: s.campaignApp === true, skillShare: s.skillShare !== false, buddyAuto: s.buddyAuto === true,
@@ -543,6 +545,7 @@ function fill(view, draft) {
   if (!view?.settings || (!draft && (edited || (waitingConfig() && configSave.config)))) return;
   const form = syncForm, saved = snapshotSettings(view), settings = { ...saved, ...draft };
   fillTimes(settings, form, false);
+  refreshEditor?.load(settings);
   navEditor?.load(settings.navOrder);
   const pick = form.elements["intl-model"], wanted = settings.intlWebModel, host = $("intl-model-pick");
   const wasOpen = host.firstChild?.open === true;
@@ -599,6 +602,7 @@ function readSettings(form) {
   return {
     schedules: Object.fromEntries(kinds.map(k => [k, scheduleTimes(fields[k].value)])),
     intlSchedules: Object.fromEntries(intlKinds.map(k => [k, scheduleTimes(fields[`intl-${k}`].value)])),
+    ...refreshEditor?.value(),
     ...(navEditor ? { navOrder: navEditor.value() } : {}),
     intlWebModel: fields["intl-model"].value || "auto", intlWeb: fields["intl-web-on"].checked,
     campaignApp: fields["campaign-app"].checked, skillShare: fields["skill-share"].checked, buddyAuto: fields["buddy-auto"].checked,

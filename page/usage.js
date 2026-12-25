@@ -862,6 +862,7 @@
       if (control) [...document.querySelectorAll("[data-usage-control]")].find(n => n.dataset.usageControl === control && n.getClientRects?.().length)?.focus({ preventScroll: true });
     };
     async function request(force = false) {
+      if (!force && (view?.settings?.boardAuto === false || view?.settings?.boardUsage === false)) return;
       if (!onHistory || busy || requesting || !targetRows.length || !isLong()) return;
       const { from, to } = currentFilter(), end = to < today ? to : shift(today, -1);
       if (from > end) return;

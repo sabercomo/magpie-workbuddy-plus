@@ -358,7 +358,7 @@ export { dropped };
 
 // Each part fails alone: a refused usage query still shows the balance. These
 // are all reads, so a dropped connection is tried once more before it shows.
-export async function collect(account, client, config, memory, pause = ms => new Promise(r => setTimeout(r, ms)), { history = true, usageIds = false } = {}) {
+export async function collect(account, client, config, memory, pause = ms => new Promise(r => setTimeout(r, ms)), { history = true, usageIds = false, readBalance = true, readActivity = true, previous } = {}) {
   const row = { id: account.id, name: account.name, realm: account.realm, enterprise: account.enterprise, expires: account.auth.expires, errors: {} };
   const parts = { balance: () => balance(client, account) };
   if (history) parts.usage = () => usage(client, billingTimezone, 7, new Date(), 50, account.enterprise, usageIds);
@@ -374,6 +374,11 @@ export async function collect(account, client, config, memory, pause = ms => new
   });
   if (!account.enterprise) parts.checkinUpstream = () => checkinStatus(client);
   for (const [name, run] of Object.entries(parts)) {
+    if (name === "balance" ? !readBalance : name !== "usage" && !readActivity) {
+      if (previous?.[name] !== undefined) row[name] = previous[name];
+      if (previous?.errors[name]) row.errors[name] = previous.errors[name];
+      continue;
+    }
     try { row[name] = await run(); }
     catch (e) {
       if (dropped(e)) {

@@ -237,7 +237,7 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 
 | Where | What it shows |
 | --- | --- |
-| Updates and balances | Read-only. Balances refresh about every three minutes, and deductions are still polled every minute. Seven-day usage refreshes about every 15 minutes and on the next refresh after midnight. China accounts signed in or out in Magpie appear within half a minute. Personal totals are separate by version, to two decimal places. |
+| Updates and balances | Read-only. Under General settings → Dashboard auto-refresh, control balances (including model catalogs), recent usage and activity separately. All default to on. Turning off the master switch preserves individual choices and current dashboard data. Manual refresh and scheduled jobs still work. Balances and activity refresh about every three minutes, deductions every minute. Seven-day usage refreshes about every 15 minutes and on the next refresh after midnight. China accounts signed in or out in Magpie appear within half a minute. Personal totals are separate by version, to two decimal places. |
 | Enterprise allowances | Separate from personal credits. Shows monthly team allowance, usage, reset time and daily team totals. Requests from this account are folded separately. |
 | Credit history | Seven days of grants, with time, amount, source, credit left and expiry, plus totals by source and spending. Same-name grants expire separately; each 「国内运营裂变包」 grant has its own 20 days. |
 | Today's receipts | China and international receipts are tracked separately by the Beijing calendar day of the grant, excluding enterprise allowances. One personal account uses a compact strip. With multiple personal accounts in a version, select a source to see what each account received from it, or click anywhere in the header row to expand or collapse it. Collapsing shows only the total and clears its source filter. Unattributed receipts go under Other; unread accounts are not counted as zero. |
@@ -569,6 +569,12 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), switch to npm as explained above for stable releases. To follow the GitHub default branch, use the install source `github:sabercomo/magpie-workbuddy-plus` without a `#` suffix. Do not delete Plus settings or history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.58 changes**
+
+- Added a master switch under General settings → Dashboard auto-refresh, with independent controls for account balances (including model catalogs), recent usage, and growth/activity status. Existing settings default to on. Turning off the master switch retains the last data and individual choices; manual refresh remains available. Scheduled jobs, check-in, and account authentication boundaries are unchanged.
+- Why: WorkBuddy users recently reported frequent sign-in expiry, and [Magpie's maintainer suggested switching official quota refresh to manual for two days](https://github.com/magpie-community/plugins/issues/2156#issuecomment-8066139535). Plus dashboard polling is independent of that setting and could confound the observation. The switch enables a cleaner test; frequent reads have not been established as the cause and this is not a claim that sign-in expiry is fixed. To isolate automatic dashboard requests, turn off auto-refresh in both Magpie and Plus. Scheduled jobs remain independent.
+- Includes the warning against syncing China-edition personal accounts across devices and maintenance/release guard improvements merged since the previous release.
 
 **v0.8.57 changes**
 

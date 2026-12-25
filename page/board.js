@@ -16,6 +16,10 @@
     node.textContent = label;
     node.hidden = !label;
   }
+  function balanceStatus(view) {
+    const at = view.balanceAt ?? view.at;
+    return at ? `余额更新于 ${when(at)}` : view.balanceAt === 0 ? "余额待手动刷新" : "";
+  }
   // What the status line says about the service. It states the condition the
   // page can see; the only cause it names is the one the plugin wrote.
   // `hold` is true only when there is no service to act on: the header controls
@@ -29,7 +33,7 @@
     if (!view) return { state: "后台还没有启动", blocked: "后台还没有启动，暂时不能操作", hold: true };
     if (view.handoff === "old") return { state: "后台尚未完成升级", hold: false };
     const offline = Date.now() - Date.parse(view.generated) > 25 * 60_000;
-    return { state: `${view.refreshing ? "正在刷新…" : `余额更新于 ${when(view.at)}`}${offline ? " · 后台服务可能未运行" : ""}`, hold: false };
+    return { state: `${view.refreshing ? "正在刷新…" : balanceStatus(view)}${offline ? " · 后台服务可能未运行" : ""}`, hold: false };
   }
   // The empty board under the status line. It must not say "reading" under a line saying the service is down.
   function boardPlaceholder(view) {
@@ -958,7 +962,7 @@
       detailCell.colSpan = 4;
       disclosure.id = detailId;
       if (!accountExpanded.has(a.id)) { disclosure.inert = true; disclosure.setAttribute("aria-hidden", "true"); }
-      const detailHead = el("div", "wb-account-detail-head"), heading = el("div"), balance = a.balance ? `${num(a.balance.balance)}${a.balance.size ? ` / ${num(a.balance.size)}` : ""} 积分` : "积分读取失败";
+      const detailHead = el("div", "wb-account-detail-head"), heading = el("div"), balance = a.balance ? `${num(a.balance.balance)}${a.balance.size ? ` / ${num(a.balance.size)}` : ""} 积分` : a.errors?.balance ? "积分读取失败" : "余额待手动刷新";
       heading.append(el("strong", undefined, `${a.name} · 诊断与积分`), el("p", "wb-account-cell-meta", `${balance} · 连续失败 ${health.failures || 0} 次 · ${accountNextExpiry(a, now)}`));
       detailHead.append(heading);
       if (failedJob && hooks.onRetry) {
@@ -1514,7 +1518,7 @@
       const note = el("span", "wb-sub", message), actions = el("div", "wb-board-login-line");
       note.title = message;
       actions.append(note, relogin); money.append(actions);
-    } else if (a.loginSync || !a.balance?.size) money.append(el("span", "wb-sub", renewalNote(a, [a.errors.balance]) ?? (a.errors.balance ? "积分读取失败" : a.enterprise ? "没有企业额度" : "没有积分包")));
+    } else if (a.loginSync || !a.balance?.size) money.append(el("span", "wb-sub", renewalNote(a, [a.errors.balance]) ?? (a.errors.balance ? "积分读取失败" : !a.balance ? "待手动刷新" : a.enterprise ? "没有企业额度" : "没有积分包")));
     const glance = el("span", "wb-glance"), r = today(a, now);
     if (r) { const holder = el("span", "wb-rings-box"); holder.title = `今日活跃${r.active ? "✓" : "✗"}${r.trip === null ? "" : ` · 猫猫旅行 ${Math.round(r.trip * 100)}%`} · 成长任务 ${a.tasks ? `${a.tasks.claimed}/${a.tasks.total}` : "—"}`; holder.append(rings(r)); glance.append(holder); }
     else glance.append(el("span", "wb-rings-box"));
@@ -1612,7 +1616,7 @@
           card.type = "button";
           const done = r ? goals(r).filter(v => v >= 1).length : 0, all = r ? goals(r).length : 0;
           card.append(r ? rings(r, true) : el("div", "wb-ring-none", "企业账号"), el("strong", undefined, a.name),
-            el("span", "wb-sub", a.balance?.size ? `${num(a.balance.balance)} 积分${a.enterprise ? ` / 每月 ${num(a.balance.size)}` : ""}` : a.enterprise ? "没有企业额度" : "没有积分包"),
+            el("span", "wb-sub", a.balance?.size ? `${num(a.balance.balance)} 积分${a.enterprise ? ` / 每月 ${num(a.balance.size)}` : ""}` : !a.balance && !a.errors?.balance ? "待手动刷新" : a.enterprise ? "没有企业额度" : "没有积分包"),
             el("span", "wb-sub", r ? (done === all ? "今日全部完成" : `今日完成 ${done}/${all}`) : `近 7 天 ${num(a.usage?.credit)} 积分`));
           const value = earnedValue(earningsOf(a, day), filter);
           if (value != null) card.append(el("span", "wb-gain", `${earnedLabel.get(filter) || "今日获得"} ${earnedText(value)}`));
@@ -1639,7 +1643,7 @@
     }
     const side = el("div", "wb-b-side"), money = el("div", "wb-card");
     const amount = el("div", "wb-hero");
-    amount.append(el("strong", undefined, a.balance?.size ? num(a.balance.balance) : "—"), el("span", "wb-sub", a.balance?.size ? `/ ${num(a.balance.size)} 积分` : a.enterprise ? "没有企业额度" : "没有积分包"));
+    amount.append(el("strong", undefined, a.balance?.size ? num(a.balance.balance) : "—"), el("span", "wb-sub", a.balance?.size ? `/ ${num(a.balance.size)} 积分` : !a.balance && !a.errors?.balance ? "待手动刷新" : a.enterprise ? "没有企业额度" : "没有积分包"));
     money.append(amount);
     if (a.balance?.packages.length) money.append(timeline(a.balance, now));
     const use = el("div", "wb-card"), u = a.usage;
@@ -1702,7 +1706,7 @@
         h.className += " wb-w-realm";
         credits.append(h);
       }
-      if (!a.balance?.size) { credits.append(el("div", "wb-sub", `${a.name}：${a.enterprise ? "没有企业额度" : "没有积分包"}`)); continue; }
+      if (!a.balance?.size) { credits.append(el("div", "wb-sub", `${a.name}：${!a.balance && !a.errors?.balance ? "待手动刷新" : a.enterprise ? "没有企业额度" : "没有积分包"}`)); continue; }
       const row = el("div", "wb-w-acct");
       const headline = line(el("span", "wb-name", a.name), el("span", "wb-num", num(a.balance.balance)));
       const received = earnedValue(earningsOf(a, day));
@@ -2796,5 +2800,55 @@
 
   function showRecords() { prizeRecord = null; workTab = "runs"; recordChannel = "all"; recordsFailed = false; goTab("schedule"); }
 
-  globalThis.WBBoard = { showRecords, render, renderKey, when, showVersion, serviceStatus, boardPlaceholder, keepHeaderMenusInBounds, picker, zonePicker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges, navOrder, navigationOrderEditor };
+  function refreshEditor(root, onChange = () => {}) {
+    if (!root) return;
+    const entries = [
+      ["boardAuto", "看板自动刷新"],
+      ["boardBalance", "账号余额", "剩余积分、积分包、企业额度", 3],
+      ["boardUsage", "最新消费记录", "新增扣费明细、用量统计", 1],
+      ["boardActivity", "成长与活动状态", "成长任务、猫猫旅行、签到、连续活跃、活动、补偿和盲盒", 3]
+    ];
+    const normalize = config => Object.fromEntries(entries.map(([key]) => [key, config[key] !== false]));
+    let values = normalize({});
+    const summary = el("p", "hint wb-refresh-summary");
+    summary.setAttribute("role", "status");
+    const controls = entries.map(([key, title, detail, minutes]) => {
+      const line = el("div", minutes ? "wb-refresh-row" : "wb-refresh-head");
+      const text = el("div"), label = el("label", "toggle"), input = el("input"), note = el("span");
+      text.append(el("strong", "", title));
+      if (detail) text.append(el("p", "hint", detail));
+      input.type = "checkbox";
+      input.setAttribute("role", "switch");
+      input.setAttribute("aria-label", minutes ? title + "自动刷新" : title + "总开关");
+      input.onchange = () => { values[key] = input.checked; paint(); onChange(); };
+      const description = minutes ? note : summary;
+      description.id = key + "-note";
+      input.setAttribute("aria-describedby", description.id);
+      if (minutes) label.append(note);
+      label.append(input, el("i", "knob"));
+      line.append(text, label);
+      root.append(line);
+      if (!minutes) root.append(summary);
+      return { key, minutes, input, note };
+    });
+    const tasks = el("p", "wb-refresh-tasks");
+    tasks.append(el("strong", "", "定时任务独立运行"), "关闭看板自动刷新后，已开启的任务仍按计划执行。");
+    root.append(tasks);
+    function paint() {
+      let count = 0;
+      for (const { key, minutes, input, note } of controls) {
+        input.disabled = !!minutes && !values.boardAuto;
+        input.checked = !input.disabled && values[key];
+        if (minutes && input.checked) count++;
+        note.textContent = input.checked ? `约每 ${minutes} 分钟` : "仅手动";
+      }
+      const hint = !values.boardAuto ? "三项均为仅手动，保留上次数据。重新开启总开关可恢复各项选择。"
+        : count ? `已开启 ${count} 项。关闭总开关可暂停全部，再开启时恢复各项选择。` : "三项均为仅手动。打开任一分项即可自动刷新。";
+      if (summary.textContent !== hint) summary.textContent = hint;
+    }
+    paint();
+    return { normalize, load(config) { values = normalize(config); paint(); }, value: () => ({ ...values }) };
+  }
+
+  globalThis.WBBoard = { refreshEditor, balanceStatus, showRecords, render, renderKey, when, showVersion, serviceStatus, boardPlaceholder, keepHeaderMenusInBounds, picker, zonePicker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges, navOrder, navigationOrderEditor };
 })();

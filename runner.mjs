@@ -5,7 +5,7 @@ import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { accounts, calendar, checkins, initialize, intlSchedules, loadState, MagpieAccountSwitchError, magpieDir, magpieTimezone, maskProxy, plan, proxyFor, publicAccount, publicConfig, readJSON, settle, validateConfig, version, workbuddyRenewalIssues, writeJSON } from "./storage.mjs";
+import { accounts, boardRefreshDefaults, calendar, checkins, initialize, intlSchedules, loadState, MagpieAccountSwitchError, magpieDir, magpieTimezone, maskProxy, plan, proxyFor, publicAccount, publicConfig, readJSON, settle, validateConfig, version, workbuddyRenewalIssues, writeJSON } from "./storage.mjs";
 import { WorkBuddyClient } from "./client.mjs";
 import { actions, perform } from "./engine.mjs";
 import { checkin, collect, usageSince, usageWindow, writePage } from "./board.mjs";
@@ -59,6 +59,7 @@ export function magpieDataDir(bin, query = spawnSync) {
 }
 
 const boardSource = (config, a) => [config.magpieDir, a.id, a.key, a.auth.enterpriseId, a.auth.domain];
+const refreshKeys = Object.keys(boardRefreshDefaults);
 const usageScope = (config, a) => JSON.stringify(boardSource(config, a));
 function recentUsage(first, other, oldestDay) {
   const rows = new Map([...other, ...first].map(r => [r.rid, r]));
@@ -205,6 +206,7 @@ export class Runner {
     this.pageFile = pageFile;
     this.repoRequests = new Map();
     this.board = { at: 0, accounts: [] };
+    this.refreshRevision = 0;
     this.boardStale = true;
     this.usageSamples = new Map();
     this.usageHistory = new UsageHistory(dir);
@@ -243,6 +245,10 @@ export class Runner {
     const file = join(this.dir, "config.json"), current = settle(readJSON(file));
     const config = validateConfig({ ...current, ...changes }, current);
     writeJSON(file, config);
+    if (refreshKeys.some(key => current[key] !== config[key])) {
+      this.boardStale = true;
+      this.refreshRevision++;
+    }
     this.wake();
     return publicConfig(config);
   }
@@ -345,9 +351,9 @@ export class Runner {
       (isToday ? jobs : pastPrizeJobs).push({ id: job.id, actions: job.actions, ...(job.task ? { task: job.task } : {}), status: ["queued", "running", "interrupted"].includes(job.status) ? job.status : outcome.status, accounts: job.accounts, queue: job.queue, retries: job.retries, retryOf: job.retryOf, attempt: job.attempt, counts: outcome.counts, trigger: job.trigger, created: job.created, started: job.started, finished: job.finished, logs: job.logs });
     }
     return {
-      version, magpieTimezone: hostZone, generated: at.toISOString(), panel: this.panel, at: this.board.at, refreshing: !!this.boarding, enabled: config.enabled && !schedulePaused, intlEnabled: config.intlEnabled && !schedulePaused, schedules: config.schedules, intlSchedules: intlSchedules(config), sync,
+      version, magpieTimezone: hostZone, generated: at.toISOString(), panel: this.panel, at: this.board.at, balanceAt: this.board.balanceAt, refreshing: !!this.boarding, enabled: config.enabled && !schedulePaused, intlEnabled: config.intlEnabled && !schedulePaused, schedules: config.schedules, intlSchedules: intlSchedules(config), sync,
       // What Magpie's page shows in its settings, for installs whose local panel can't be reached (Docker).
-      settings: { navOrder: config.navOrder, timezone: preference, spread: this.spread(config), proxy: maskProxy(config.proxy), intlProxy: maskProxy(config.intlProxy || ""), intlWebModel: config.intlWebModel || "auto", intlWeb: config.intlWeb !== false, campaignApp: config.campaignApp === true, skillShare: config.skillShare, buddyAuto: config.buddyAuto === true, concurrency: config.concurrency, tasksCacheTtl: config.tasksCacheTtl, progressCacheHours: config.progressCacheHours },
+      settings: { ...Object.fromEntries(refreshKeys.map(key => [key, config[key]])), navOrder: config.navOrder, timezone: preference, spread: this.spread(config), proxy: maskProxy(config.proxy), intlProxy: maskProxy(config.intlProxy || ""), intlWebModel: config.intlWebModel || "auto", intlWeb: config.intlWeb !== false, campaignApp: config.campaignApp === true, skillShare: config.skillShare, buddyAuto: config.buddyAuto === true, concurrency: config.concurrency, tasksCacheTtl: config.tasksCacheTtl, progressCacheHours: config.progressCacheHours },
       usageHistory, usageBackfill: this.usageBackfillState ?? (this.usageHistory.readOnly ? { storage: true } : null),
       accounts: rows.map(({ key, reloginTarget: selected, ...a }) => {
         const row = this.withLedger(a, key, found, checkinDay, now);
@@ -514,7 +520,7 @@ export class Runner {
         // Refresh after it, even on targeted failure, without enabling jobs.
         const refresh = () => {
           this.boardStale = true; this.modelSnapshot = null;
-          try { return Promise.resolve(this.refreshBoard()); } catch (e) { return Promise.reject(e); }
+          try { return Promise.resolve(this.refreshBoard(3 * 60_000)); } catch (e) { return Promise.reject(e); }
         };
         const reading = this.boarding;
         (reading ? Promise.resolve(reading).then(refresh, refresh) : refresh()).catch(e => {
@@ -582,7 +588,7 @@ export class Runner {
       if (!guard.stopped) {
         try {
           if (round?.switchError) throw round.switchError;
-          if (this.pollAccount(config, account)) return;
+          if ((!round?.automatic || round.revision === this.refreshRevision) && this.pollAccount(config, account)) return;
         } catch (e) {
           if (round && e instanceof MagpieAccountSwitchError) round.switchError = e;
         }
@@ -592,12 +598,14 @@ export class Runner {
     } };
     return guard;
   }
-  async refreshModels(config, round = {}) {
+  async refreshModels(config, round = {}, read = true) {
     const list = this.list(config).filter(a => !a.magpieOff);
     const mine = list.find(a => a.realm === "cn" && !a.enterprise), firm = list.find(a => a.realm === "cn" && a.enterprise), abroad = list.find(a => a.realm === "intl");
     const now = Date.now();
     const scope = JSON.stringify([firm, mine, abroad].map(a => a && [...boardSource(config, a), a.name, a.auth.expires, a.auth.expires > 0 && a.auth.expires <= now]));
     const saved = this.modelSnapshot;
+    // Catalogs also query the account’s resource summary.
+    if (!read) return saved?.scope === scope ? saved.models : undefined;
     if (saved?.scope === scope && now < saved.until) return saved.models;
     const models = { at: now };
     const client = (account, beforeSend) => new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions, beforeSend });
@@ -620,6 +628,7 @@ export class Runner {
     for (const [kind, account] of sources) {
       if (account && !this.pollAccount(config, account)) { delete models[kind]; interrupted = true; }
     }
+    if (round.automatic && round.revision !== this.refreshRevision) return;
     const offers = Object.values(models).flatMap(r => r.models || []).map(m => m.promo?.until).filter(t => t > now);
     this.modelSnapshot = interrupted ? null : { scope, models, until: Math.min(now + MODELS_MAX_AGE, ...offers) };
     if (interrupted) this.boardStale = true;
@@ -646,7 +655,11 @@ export class Runner {
     }
     const active = list.filter(a => !a.magpieOff);
     if (ids?.some(id => !active.some(a => a.id === id))) throw new Error("账号列表无效");
-    if (this.boarding) return this.boarding;
+    if (this.boarding) {
+      // A partial background read cannot satisfy a manual refresh.
+      if (!maxAge && this.partialPoll) return this.boarding.then(() => this.refreshBoard(0, ids));
+      return this.boarding;
+    }
     // Show Magpie login additions, removals and expiry changes at the next
     // beat rather than waiting for the cached board to expire.
     const fingerprint = (id, key, expires) => JSON.stringify([id, key, expires]);
@@ -654,7 +667,13 @@ export class Runner {
     const current = active.map(a => fingerprint(a.id, a.key, a.auth.expires)).sort().join();
     if (!this.boardStale && current === shown && Date.now() - this.board.at < maxAge) return Promise.resolve(this.board);
     this.boardStale = false;
-    const round = {};
+    // A positive cache age denotes a background beat. Explicit refreshes bypass all four switches.
+    const automatic = maxAge > 0;
+    const round = { automatic, revision: this.refreshRevision };
+    const readBalance = !automatic || (config.boardAuto && config.boardBalance);
+    const readUsage = !automatic || (config.boardAuto && config.boardUsage);
+    const readActivity = !automatic || (config.boardAuto && config.boardActivity);
+    this.partialPoll = !readBalance || !readActivity || !readUsage;
     // A round started before a failed attempt must not verify its recovery,
     // even if its snapshot gets a newer timestamp when the round completes.
     const failedSignin = this.signin?.status === "failed" ? this.signin : null;
@@ -680,7 +699,7 @@ export class Runner {
       }
       const targets = active.filter(a => !ids?.length || ids.includes(a.id));
       const checking = new Set(targets.map(a => reloginTarget(config, a)).filter(account => this.reloginChecks.has(account)));
-      for (const account of checking) this.setReloginCheck(account, "checking");
+      if (readBalance) for (const account of checking) this.setReloginCheck(account, "checking");
       const collected = new Array(targets.length);
       const limit = Math.max(1, Math.min(3, Number(config.concurrency) || 1, targets.length || 1));
       let cursor = 0;
@@ -691,19 +710,23 @@ export class Runner {
           try { guard.beforeSend(); } catch { this.boardStale = true; continue; }
           const generation = loginGeneration(account);
           const at = Date.now(), day = calendar(new Date(at), config.timezone).day;
-          const saved = samples.get(account.id), history = saved?.day !== day || at - saved.at >= HISTORY_MAX_AGE;
-          const row = await collect(account, new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions, taskCache: this.taskCache, beforeSend: guard.beforeSend }), config, memory[account.id] ||= {}, undefined, { history, usageIds: true });
+          const saved = samples.get(account.id);
+          const previous = saved && this.partialPoll && this.board.accounts.find(a => a.id === account.id && a.key === account.key);
+          const history = readUsage && ((!automatic && (!config.boardAuto || !config.boardUsage)) ||
+            saved?.day !== day || at - saved.at >= HISTORY_MAX_AGE);
+          const row = await collect(account, new WorkBuddyClient(account, config, { gap: 300, ...this.clientOptions, taskCache: this.taskCache, beforeSend: guard.beforeSend }), config, memory[account.id] ||= {}, undefined, { history, usageIds: true, readBalance, readActivity, previous });
           // Preserve completed reads in the archive but do not cache a partial board row.
-          this.usageHistory.observe(config, account, { days: row.usage?.archiveDays, grants: row.balance?.archiveGrants, stamp: at });
-          if (row.balance) delete row.balance.archiveGrants;
+          this.usageHistory.observe(config, account, { days: row.usage?.archiveDays, grants: readBalance ? row.balance?.archiveGrants : undefined, stamp: at });
+          if (readBalance && row.balance) delete row.balance.archiveGrants;
           if (guard.stopped) { this.boardStale = true; continue; }
           // The long cache is display-only, used on a failed read. Execution never
           // trusts it for accepting or claiming tasks.
           const snapshots = this.state.taskSnapshots ||= {};
-          if (row.tasks) snapshots[account.id] = { at: Date.now(), tasks: row.tasks };
-          else if (row.errors.tasks && snapshots[account.id] && Date.now() - snapshots[account.id].at < config.progressCacheHours * 3600_000) {
+          if (readActivity && row.tasks) snapshots[account.id] = { at: Date.now(), tasks: row.tasks };
+          else if (readActivity && row.errors.tasks && snapshots[account.id] && Date.now() - snapshots[account.id].at < config.progressCacheHours * 3600_000) {
             row.tasks = { ...snapshots[account.id].tasks, cachedAt: snapshots[account.id].at };
           }
+          if (!readUsage) row.usage = previous?.usage;
           collected[index] = { row, key: account.key, selected: reloginTarget(config, account), generation, saved, history, at, day };
         }
       }));
@@ -711,7 +734,8 @@ export class Runner {
       for (const id of Object.keys(this.state.taskSnapshots || {})) if (!list.some(a => a.id === id)) delete this.state.taskSnapshots[id];
       this.save();
       if (round.switchError) throw round.switchError;
-      const models = await this.refreshModels(config, round);
+      const models = await this.refreshModels(config, round, readBalance);
+      if (automatic && round.revision !== this.refreshRevision) return this.board;
       const latest = new Map(this.list(config).filter(a => !a.magpieOff).map(a => [a.id, a]));
       // Commit the summaries with the board. A heartbeat that finished while
       // these reads were in flight already added its deductions to saved.recent.
@@ -727,7 +751,7 @@ export class Runner {
           } else if (saved?.day !== day) delete sample.summary;
           sample.day = day;
         }
-        row.usage = usageView(sample);
+        if (readUsage) row.usage = usageView(sample);
         if (sample.error) row.errors.usage = sample.error;
         samples.set(row.id, sample);
         rows.push({ ...row, key, reloginTarget: selected });
@@ -735,7 +759,9 @@ export class Runner {
       this.usageSamples = new Map([...samples].filter(([id, sample]) => latest.has(id) && sample.scope === usageScope(config, latest.get(id))));
       const visibleRows = rows.filter(row => latest.get(row.id)?.key === row.key);
       if (visibleRows.length !== rows.length) this.boardStale = true;
-      this.board = { at: Date.now(), accounts: visibleRows, models };
+      const updated = Date.now();
+      this.board = { at: updated, balanceAt: readBalance ? updated : this.board.balanceAt || 0, accounts: visibleRows, models };
+      if (!readBalance) return this.board;
       for (const { row, selected, generation } of collected.filter(Boolean)) {
         const live = latest.get(row.id);
         // An old round can have a newer board timestamp. Compare credential generations instead.
@@ -754,6 +780,7 @@ export class Runner {
       return this.board;
     })().catch(keepBoard).finally(() => {
       this.boarding = null;
+      this.partialPoll = false;
       for (const [account, state] of this.reloginChecks) if (state === "checking") this.setReloginCheck(account, "unverified");
       this.publish();
     });
@@ -807,7 +834,8 @@ export class Runner {
   async heartbeat() {
     if (this.boarding) return this.board; // a full refresh is already reading; skip this beat
     const config = this.config(), board = this.board;
-    if (!board?.accounts?.length) return board;
+    if (!config.boardAuto || !config.boardUsage || !board?.accounts?.length) return board;
+    const round = { automatic: true, revision: this.refreshRevision };
     // The board carries no credentials, so the reads run over the real logins;
     // each is matched back to its board row by id to fold the result on.
     let logins;
@@ -819,7 +847,7 @@ export class Runner {
       if (login.enabled === false || sample?.scope !== usageScope(config, login) || Date.now() < (skipped[k] || 0)) return;
       // A cursor older than an hour, or none at all, starts a fresh window.
       const since = sample.lastAt && Date.now() - sample.synced < 3600_000 ? sample.lastAt : "";
-      const guard = this.pollGuard(config, login);
+      const guard = this.pollGuard(config, login, round);
       try {
         const { rows } = await usageSince(new WorkBuddyClient(login, config, { gap: 300, ...this.clientOptions, beforeSend: guard.beforeSend }), billingTimezone, since);
         delete skipped[k];
@@ -833,7 +861,7 @@ export class Runner {
       }
     }));
     // Discard a superseded poll before it can update either the board or its usage cache.
-    if (this.board !== board) return this.board;
+    if (this.board !== board || round.revision !== this.refreshRevision) return this.board;
     const accounts = new Map(board.accounts.map(a => [a.id, a]));
     let touched = false;
     for (const result of results) {
@@ -924,7 +952,7 @@ export class Runner {
         if (Object.hasOwn(given, "navOrder")) changes.navOrder = given.navOrder;
         for (const key of ["schedules", "intlSchedules", "intlWebModel"]) if (given[key]) changes[key] = given[key];
         for (const key of ["intlWeb", "campaignApp", "skillShare", "buddyAuto"]) if (typeof given[key] === "boolean") changes[key] = given[key];
-        for (const key of ["timezone", "proxy", "intlProxy", "concurrency", "tasksCacheTtl", "progressCacheHours", "spread"]) if (given[key] !== undefined) changes[key] = given[key];
+        for (const key of [...refreshKeys, "timezone", "proxy", "intlProxy", "concurrency", "tasksCacheTtl", "progressCacheHours", "spread"]) if (given[key] !== undefined) changes[key] = given[key];
         this.updateConfig(changes);
       }
       else if (request.action === "retry") note.job = this.retry(request.job, note).id;

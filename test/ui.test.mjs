@@ -129,7 +129,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   assert.match(html, /class="wb-header-brand"[^>]*>\s*<button[^>]*id="wb-nav-toggle"/);
   assert.doesNotMatch(html.match(/<header>[\s\S]*?<\/header>/)[0], /<img\b/, "the panel title has no logo");
   const buttons = buttonNames.map(action => { const b = new Element("button"); b.dataset.action = action; return b; });
-  for (const id of ["error", "accounts", "jobs", "updated", "config-form", "schedule-fields", "intl-schedule-fields", "intl-fields", "intl-conversation", "intl-model-pick", "tz-pick", "tz-custom", "cn-state", "intl-state", "saved", "board", "board-state", "board-refresh", "add-menu", "open-settings", "close-settings", "settings", "sched-pill", "run-scope-note", "wb-nav-toggle", "plugin-version"]) nodes.set(id, new Element("div"));
+  for (const id of ["board-refresh-settings", "error", "accounts", "jobs", "updated", "config-form", "schedule-fields", "intl-schedule-fields", "intl-fields", "intl-conversation", "intl-model-pick", "tz-pick", "tz-custom", "cn-state", "intl-state", "saved", "board", "board-state", "board-refresh", "add-menu", "open-settings", "close-settings", "settings", "sched-pill", "run-scope-note", "wb-nav-toggle", "plugin-version"]) nodes.set(id, new Element("div"));
   nodes.get("add-menu").contains = () => false;
   const form = nodes.get("config-form"), saveButton = new Element("button");
   form.elements = {}; form.querySelector = () => saveButton;
@@ -648,8 +648,21 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   assert.equal(form.elements.intlWeb.checked, true, "the switch shows the saved setting");
   form.elements.intlWeb.checked = false;
   form.elements.campaignApp.checked = true;
+  const refreshRows = nodes.get("board-refresh-settings").children;
+  const master = refreshRows[0].lastChild.children[0];
+  const items = refreshRows.slice(2, 5).map(row => row.lastChild.children[1]);
+  const toggleRefresh = input => { input.checked = !input.checked; input.onchange(); };
+  toggleRefresh(items[0]);
+  toggleRefresh(master);
+  assert.ok(items.every(input => input.disabled && !input.checked));
+  toggleRefresh(master);
+  assert.deepEqual(items.map(input => input.checked), [false, true, true]);
+  toggleRefresh(master);
   await form.onsubmit({ preventDefault() {}, currentTarget: form });
   const saved = calls.filter(c => c.path === "/api/config").at(-1).body;
+  assert.equal(saved.boardAuto, false);
+  assert.equal(saved.boardBalance, false);
+  assert.ok(!("boardUsage" in saved) && !("boardActivity" in saved));
   assert.equal(saved.timezone, "America/Los_Angeles");
   assert.ok(!Object.hasOwn(saved, "intlCheckin"));
   assert.deepEqual([saved.schedules.daily, saved.schedules.sweep, saved.intlSchedules.web, saved.intlSchedules.daily, saved.intlWebModel, saved.intlWeb, saved.campaignApp, saved.intlProxy], [["09:00", "21:00"], ["10:01", "22:11"], ["10:30", "11:00"], ["09:01", "21:01"], "hy3", false, true, "direct"]);
@@ -762,7 +775,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
     get lastChild() { return this.children.at(-1); }
   }
   const nodes = new Map(), requests = [], syncRequests = [];
-  for (const id of ["state", "note", "request-status", "request-title", "request-hint", "request-check", "request-records", "board", "jobs", "panel", "cn-state", "intl-state", "sched-pill", "intl-model-pick", "tz-pick", "tz-custom", "settings", "settings-form", "open-settings", "close-settings", "save-settings", "save-status", "wb-nav-toggle", "plugin-version"]) nodes.set(id, new Element("div"));
+  for (const id of ["board-refresh-settings", "state", "note", "request-status", "request-title", "request-hint", "request-check", "request-records", "board", "jobs", "panel", "cn-state", "intl-state", "sched-pill", "intl-model-pick", "tz-pick", "tz-custom", "settings", "settings-form", "open-settings", "close-settings", "save-settings", "save-status", "wb-nav-toggle", "plugin-version"]) nodes.set(id, new Element("div"));
   const repoAddress = Object.assign(new Element("input"), {
     value: "https://github.com/sabercomo/magpie-workbuddy-plus",
     select() { this.selected = true; }
@@ -1000,11 +1013,16 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   assert.equal(options[1].getAttribute("aria-selected"), "true");
   options[0].onclick();
   assert.equal(form.elements.timezone.value, "magpie");
+  const usageSwitch = nodes.get("board-refresh-settings").children[3].lastChild.children[1];
+  usageSwitch.checked = false;
+  usageSwitch.onchange();
+  vm.runInContext("paint()", context);
+  assert.equal(usageSwitch.checked, false, "toggling a refresh switch alone keeps the draft across polls");
   const button = nodes.get("save-settings");
   assert.match(readFileSync(new URL("../page/index.html", import.meta.url), "utf8"), /<button type="button" id="save-settings">/);
   await button.onclick({ currentTarget: button });
   const savedPage = requests.filter(r => r.action === "config").at(-1);
-  assert.deepEqual(JSON.parse(JSON.stringify(savedPage.config)), { campaignApp: true, intlProxy: "direct", timezone: "magpie" }, "the Magpie form only sends settings changed since it was filled");
+  assert.deepEqual(JSON.parse(JSON.stringify(savedPage.config)), { boardUsage: false, campaignApp: true, intlProxy: "direct", timezone: "magpie" }, "the Magpie form only sends settings changed since it was filled");
   assert.equal(nodes.get("settings").hidden, false, "a successful submission must not close Settings");
   assert.match(nodes.get("save-status").textContent, /等待后台保存/);
   vm.runInContext("paint()", context);
@@ -1774,4 +1792,58 @@ test("shared usage panel identifies retained legacy gains but never presents the
   assert.doesNotMatch(text(pending), /已核实入账 0 积分/);
   assert.ok(!audit(context.WBUsage.render([{ ...one, enterprise: true }], view, now)));
   assert.match(text(kpis[2]), /净变化.*—/);
+
+  // Changing the date range must not bypass manual mode.
+  context.setTimeout = () => 1;
+  let reads = 0;
+  const renderUsage = () => context.WBUsage.render([one], view, now, () => { reads++; });
+  view.settings = { boardUsage: false };
+  all(renderUsage()).find(n => n.dataset?.usageControl === "时间周期:30d").onclick();
+  assert.equal(reads, 0);
+  view.settings = { boardAuto: false, boardUsage: true };
+  all(renderUsage()).find(n => n.dataset?.usageControl === "时间周期:180d").onclick();
+  assert.equal(reads, 0);
+  all(renderUsage()).find(n => n.dataset?.usageControl === "history:retry").onclick();
+  assert.equal(reads, 1);
+});
+
+test("unread balance shows pending manual refresh instead of failure or empty packages", () => {
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.dataset = {}; this.style = { setProperty() {} }; this.textContent = ""; this.className = ""; this.classList = { toggle() {}, add() {}, remove() {}, contains() { return false; } }; }
+    get lastChild() { return this.children.at(-1); }
+    get firstChild() { return this.children[0]; }
+    append(...nodes) { this.children.push(...nodes); }
+    replaceChildren(...nodes) { this.children = [...nodes]; }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return this.attrs[k]; }
+    addEventListener() {}
+    querySelectorAll() { return []; }
+    querySelector() { return null; }
+  }
+  const doc = { body: { dataset: {}, classList: { toggle() {} } }, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), getElementById: () => null, addEventListener() {} };
+  const context = vm.createContext({ document: doc, ResizeObserver: class { observe() {} }, console, Date, Intl, Math, Number, String, Array, Object, Map, Set, JSON });
+  vm.runInContext(readFileSync(new URL("../page/board.js", import.meta.url), "utf8"), context);
+  const all = node => [node, ...(node?.children || []).flatMap(all)];
+  const text = node => all(node).map(n => typeof n === "string" ? n : n?.textContent || "").join(" ").replace(/\s+/g, " ");
+  const now = Date.parse("2026-12-25T10:00:00Z");
+  const view = {
+    version: "0.8.57", generated: new Date(now).toISOString(), at: now, balanceAt: 0,
+    accounts: [{ id: "cn:cold", name: "冷启动账号", realm: "cn", enterprise: false, enabled: true, errors: {}, health: { status: "ok", failures: 0 } }],
+    jobs: [], prizeReminders: [], today: { slots: [] }
+  };
+  assert.equal(context.WBBoard.balanceStatus(view), "余额待手动刷新");
+  const mount = new Element("div");
+  for (const mode of ["list", "rings", "widgets"]) {
+    context.WBBoard.goTab("board");
+    context.WBBoard.setMode(mode);
+    context.WBBoard.render(mount, view, now);
+    assert.match(text(mount), /待手动刷新/);
+    assert.doesNotMatch(text(mount), /积分读取失败|没有积分包/);
+  }
+  context.WBBoard.goTab("accounts");
+  context.WBBoard.render(mount, view, now);
+  assert.match(text(mount), /余额待手动刷新/);
+  assert.doesNotMatch(text(mount), /积分读取失败/);
+  context.WBBoard.goTab("board");
+  context.WBBoard.setMode("list");
 });

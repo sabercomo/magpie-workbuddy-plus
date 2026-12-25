@@ -10,7 +10,11 @@ const completeNavOrder = value => {
   const keys = new Set(Array.isArray(value) ? value.filter(k => navigationTabs.includes(k)) : []);
   return [...keys, ...navigationTabs.filter(k => !keys.has(k))];
 };
+export const boardRefreshDefaults = Object.freeze({
+  boardAuto: true, boardBalance: true, boardUsage: true, boardActivity: true
+});
 export const defaults = {
+  ...boardRefreshDefaults,
   // Each build's schedule has its own switch: China's, then WorkBuddy AI's.
   // Off, its slots don't run; its buttons still do.
   enabled: false,
@@ -279,7 +283,7 @@ export function intlSchedules(config) {
 export function settle(config) {
   const { intl: _, autoUpdate: _legacyUpdate, intlCheckin: _legacyCheckin, ...rest } = config;
   const schedules = { ...defaults.schedules, ...withoutKeepalive(rest.schedules || {}) };
-  return { ...rest, navOrder: completeNavOrder(rest.navOrder), concurrency: rest.concurrency ?? 1, tasksCacheTtl: rest.tasksCacheTtl ?? 20, progressCacheHours: rest.progressCacheHours ?? 6, campaignApp: rest.campaignApp === true, skillShare: rest.skillShare !== false, intlProxy: typeof rest.intlProxy === "string" ? rest.intlProxy : "", schedules, intlEnabled: intlOn(config), intlSchedules: intlSchedules({ ...rest, schedules }), disabledAccounts: Array.isArray(rest.disabledAccounts) ? rest.disabledAccounts : [], pausedAccounts: Array.isArray(rest.pausedAccounts) ? rest.pausedAccounts : [] };
+  return { ...boardRefreshDefaults, ...rest, navOrder: completeNavOrder(rest.navOrder), concurrency: rest.concurrency ?? 1, tasksCacheTtl: rest.tasksCacheTtl ?? 20, progressCacheHours: rest.progressCacheHours ?? 6, campaignApp: rest.campaignApp === true, skillShare: rest.skillShare !== false, intlProxy: typeof rest.intlProxy === "string" ? rest.intlProxy : "", schedules, intlEnabled: intlOn(config), intlSchedules: intlSchedules({ ...rest, schedules }), disabledAccounts: Array.isArray(rest.disabledAccounts) ? rest.disabledAccounts : [], pausedAccounts: Array.isArray(rest.pausedAccounts) ? rest.pausedAccounts : [] };
 }
 
 // Every kind of slot, the build it serves and what it runs. WorkBuddy AI's
@@ -332,6 +336,9 @@ export function validateConfig({ autoUpdate: _legacyUpdate, intlCheckin: _legacy
   if (!Array.isArray(value.disabledAccounts) || value.disabledAccounts.some(a => typeof a !== "string")) throw new Error("账号停用列表无效");
   if (!Array.isArray(value.pausedAccounts) || value.pausedAccounts.some(a => typeof a !== "string")) throw new Error("暂停任务列表无效");
   if (value.intlWebModel !== undefined && !(typeof value.intlWebModel === "string" && /^[\w.:-]{1,80}$/.test(value.intlWebModel))) throw new Error("国际版网页会话模型无效");
+  for (const key of Object.keys(boardRefreshDefaults)) {
+    if (value[key] !== undefined && typeof value[key] !== "boolean") throw new Error("看板自动刷新开关无效");
+  }
   if (value.navOrder !== undefined) {
     if (!Array.isArray(value.navOrder) || value.navOrder.length > navigationTabs.length ||
         new Set(value.navOrder).size !== value.navOrder.length || value.navOrder.some(k => !navigationTabs.includes(k)))
