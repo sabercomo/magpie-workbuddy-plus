@@ -6,6 +6,7 @@ const saveButton = $("config-form").querySelector('button[type="submit"]');
 saveButton.disabled = true;
 
 let current, initialSettings, modelField = null, compatibility = "", lastAccountsKey, lastBoardKey;
+const refreshEditor = WBBoard.refreshEditor?.($("board-refresh-settings"));
 const navEditor = WBBoard.navigationOrderEditor?.($("nav-order-settings"));
 const selected = new Set(), accountChecks = new Map();
 function element(tag, text, className) { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; }
@@ -131,12 +132,20 @@ async function refresh() {
     $("config-form").elements.campaignApp.checked = config.campaignApp === true;
     $("config-form").elements.skillShare.checked = config.skillShare !== false;
     navEditor?.load(config.navOrder);
+    refreshEditor?.load(config);
     initialSettings = readSettings($("config-form"));
     saveButton.disabled = false;
   }
   if (!blocked && initialSettings && $("config-form").elements.timezone.value === initialSettings.timezone) {
     WBBoard.zonePicker($("config-form"), config.timezone, current.magpieTimezone);
     initialSettings.timezone = config.timezone;
+  }
+  if (!blocked && refreshEditor && initialSettings) {
+    const draft = refreshEditor.value();
+    if (Object.keys(draft).every(key => draft[key] === initialSettings[key])) {
+      refreshEditor.load(config);
+      Object.assign(initialSettings, refreshEditor.value());
+    }
   }
   if (!blocked && navEditor && initialSettings && !navEditor.changed()) initialSettings.navOrder = navEditor.load(config.navOrder);
   if (modelField && (current.intlModels || []).length !== modelField.count && !modelField.host.lastChild.open) {
@@ -177,7 +186,7 @@ async function board(view) {
     });
     lastBoardKey = boardKey;
   }
-  $("board-state").textContent = view.refreshing ? "正在读取…" : view.at ? `余额更新于 ${WBBoard.when(view.at)}` : "";
+  $("board-state").textContent = view.refreshing ? "正在读取…" : WBBoard.balanceStatus(view);
 }
 
 $("board-refresh").onclick = () => api("/api/board", {}).then(board).catch(failure);
@@ -213,6 +222,7 @@ function readSettings(form) {
   return {
     schedules: Object.fromEntries(Object.keys(scheduleNames).map(key => [key, scheduleTimes(fields[`schedule-${key}`].value)])),
     intlSchedules: Object.fromEntries(Object.keys(intlNames).map(key => [key, scheduleTimes(fields[`intl-${key}`].value)])),
+    ...refreshEditor?.value(),
     ...(navEditor ? { navOrder: navEditor.value() } : {}),
     intlWebModel: fields["intl-model"].value || "auto", timezone: fields.timezone.value.trim(), proxy: fields.proxy.value.trim(),
     ...(fields.intlProxy ? { intlProxy: fields.intlProxy.value.trim() } : {}),

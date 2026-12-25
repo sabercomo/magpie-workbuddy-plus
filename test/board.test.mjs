@@ -272,7 +272,7 @@ test("page snapshot carries no credentials and repeating the last request does n
 
   // Settings saved from Magpie's page, for installs whose local panel can't be reached.
   writeJSON(join(dir, "config.json"), { ...runner.config(), proxy: "http://user:secret@proxy.example:8080" });
-  assert.deepEqual(runner.boardView().settings, { navOrder: ["board", "usage", "accounts", "tasks", "schedule", "models"], timezone: "Asia/Shanghai", spread: 10, proxy: "http://***@proxy.example:8080", intlProxy: "", intlWebModel: "auto", intlWeb: true, campaignApp: false, skillShare: true, buddyAuto: false, concurrency: 1, tasksCacheTtl: 20, progressCacheHours: 6 });
+  assert.deepEqual(runner.boardView().settings, { boardAuto: true, boardBalance: true, boardUsage: true, boardActivity: true, navOrder: ["board", "usage", "accounts", "tasks", "schedule", "models"], timezone: "Asia/Shanghai", spread: 10, proxy: "http://***@proxy.example:8080", intlProxy: "", intlWebModel: "auto", intlWeb: true, campaignApp: false, skillShare: true, buddyAuto: false, concurrency: 1, tasksCacheTtl: 20, progressCacheHours: 6 });
   assert.ok(!JSON.stringify(runner.boardView()).includes("secret"));
   const schedules = { daily: ["08:30"], tasks: ["08:40", "20:40"], sweep: ["10:20", "22:20"], night: [] };
   assert.equal(runner.pageRequest({ id: "c1", action: "config", at: Date.now(), config: { schedules, spread: 5, timezone: "Asia/Shanghai", proxy: "http://***@proxy.example:8080" } }).ok, true);
@@ -823,4 +823,157 @@ test("refreshBoard respects config.concurrency across accounts while keeping acc
   const parallel = await runWith(2);
   assert.equal(parallel.peak, 2);
   assert.deepEqual(parallel.ids, ["cn:u1", "cn:u2", "cn:u3", "cn:u4"]);
+});
+
+test("dashboard master pauses all polling without changing jobs or forgetting individual choices", async t => {
+  const { dir } = heartbeatFixture(t), calls = [];
+  const fetcher = async url => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (path.endsWith("/get-user-resource")) return ok({ Accounts: [{ PackageName: "fixture", CapacityRemain: 42 }] });
+    return ok({ data: [] });
+  };
+  const start = () => new Runner(dir, { gap: 0, fetcher });
+  const file = join(dir, "config.json"), legacy = readJSON(file);
+  const flags = ["boardAuto", "boardBalance", "boardUsage", "boardActivity"];
+  for (const key of flags) delete legacy[key];
+  writeJSON(file, legacy);
+  let runner = start();
+  assert.ok(flags.every(key => runner.config()[key] === true));
+  assert.throws(() => runner.updateConfig({ boardAuto: "false" }), /开关/);
+  runner.updateConfig({ enabled: true, boardBalance: false });
+  assert.equal(runner.pageRequest({ id: "pause-board", action: "config", at: Date.now(), config: { boardAuto: false } }).ok, true);
+  runner = start();
+  const beat = async () => { calls.length = 0; await runner.refreshBoard(180000); await runner.heartbeat(); };
+  await beat();
+  assert.deepEqual(calls, []);
+  assert.equal(runner.config().enabled, true);
+  assert.equal(runner.boardView().settings.boardBalance, false);
+  await runner.refreshBoard();
+  assert.ok(calls.some(p => p.endsWith("/get-user-resource")));
+  assert.ok(calls.some(p => p.endsWith("/get-user-request-usage")));
+  assert.ok(calls.some(p => p.includes("/growth/")));
+  const before = runner.boardView();
+  runner.updateConfig({ boardAuto: true });
+  await beat();
+  assert.ok(calls.some(p => p.includes("/growth/")));
+  assert.ok(calls.some(p => p.endsWith("/get-user-request-usage")));
+  assert.ok(!calls.some(p => p.includes("get-user-resource") || p === "/v3/config"));
+  assert.equal(runner.boardView().accounts[0].balance.balance, 42);
+  assert.equal(runner.boardView().balanceAt, before.balanceAt);
+  const lastUsage = runner.boardView().accounts[0].usage;
+  runner.updateConfig({ boardUsage: false, boardActivity: false, boardBalance: true });
+  await beat();
+  assert.ok(calls.some(p => p.endsWith("/get-user-resource")));
+  assert.ok(!calls.some(p => p.includes("/growth/") || p.endsWith("/get-user-request-usage")));
+  assert.deepEqual(runner.boardView().accounts[0].usage, lastUsage);
+  runner.updateConfig({ boardBalance: false });
+  await beat();
+  assert.deepEqual(calls, []);
+  runner.updateConfig({ boardUsage: true });
+  await beat();
+  assert.ok(calls.length && calls.every(p => p.endsWith("/get-user-request-usage")));
+});
+
+test("saving manual mode stops subsequent requests in a running dashboard poll", async t => {
+  const { dir } = heartbeatFixture(t);
+  let calls = 0;
+  const runner = new Runner(dir, { gap: 0, fetcher: async () => {
+    if (++calls === 1) runner.updateConfig({ boardAuto: false });
+    return ok({});
+  } });
+  await runner.refreshBoard(180000);
+  await runner.refreshBoard(180000);
+  await runner.heartbeat();
+  assert.equal(calls, 1);
+});
+
+test("a manual refresh during a partial beat reads the paused sections too", async t => {
+  const { dir } = heartbeatFixture(t);
+  const calls = [];
+  const runner = new Runner(dir, { gap: 0, fetcher: async url => {
+    calls.push(new URL(url).pathname);
+    return ok({ data: [], Accounts: [] });
+  } });
+  runner.updateConfig({ boardAuto: false });
+  await Promise.all([runner.refreshBoard(180000), runner.refreshBoard()]);
+  assert.equal(calls.filter(p => p.endsWith("/get-user-resource")).length, 1);
+  assert.equal(calls.filter(p => p.endsWith("/get-user-request-usage")).length, 1);
+  assert.equal(runner.config().boardAuto, false);
+});
+
+test("saving manual mode stops pagination and updates in a running heartbeat", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-29T04:00:00Z") });
+  const { dir } = heartbeatFixture(t);
+  let phase = "seed", usageCalls = 0;
+  const fullPage = Array.from({ length: 200 }, (_, i) => ({
+    requestId: `p${i}`, credit: 1, model: "glm", requestTime: `2026-10-29 11:59:${String(i % 60).padStart(2, "0")}`
+  }));
+  const runner = new Runner(dir, { gap: 0, fetcher: async url => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/get-user-resource")) return ok({ Accounts: [{ PackageName: "fixture", CapacityRemain: 10 }] });
+    if (path.endsWith("/get-user-request-usage")) {
+      if (phase === "seed") return ok({ data: [{ requestId: "seed", credit: 1, model: "glm", requestTime: "2026-10-29 11:55:00" }] });
+      usageCalls++;
+      if (usageCalls === 1) runner.updateConfig({ boardAuto: false });
+      return ok({ data: fullPage });
+    }
+    return ok({});
+  } });
+  await runner.refreshBoard();
+  const sample = runner.usageSamples.get("cn:u1");
+  const prevSynced = sample.synced, prevLastAt = sample.lastAt, prevUsage = runner.boardView().accounts[0].usage;
+  phase = "beat";
+  await runner.heartbeat();
+  assert.equal(usageCalls, 1);
+  assert.equal(sample.synced, prevSynced);
+  assert.equal(sample.lastAt, prevLastAt);
+  assert.deepEqual(runner.boardView().accounts[0].usage, prevUsage);
+});
+
+test("paused activity and usage sections keep their previous data intact", async t => {
+  const { dir } = heartbeatFixture(t), calls = [];
+  const fetcher = async url => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (path.endsWith("/get-user-resource")) return ok({ Accounts: [{ PackageName: "fixture", CapacityRemain: 77 }] });
+    if (path.endsWith("/get-user-request-usage")) return ok({ data: [] });
+    if (path.endsWith("/streak")) return ok({ streak: { days: 5 } });
+    if (path.endsWith("/checkin-activity-status")) return ok({ active: true, today_checked_in: true, today_credit: 20, streak_days: 5 });
+    if (path.endsWith("/buddy/info")) return ok({ buddy: { name: "Mochi" } });
+    if (path === "/v3/config") return ok({ agents: [{ name: "cli", models: ["glm"] }] });
+    return ok({});
+  };
+  const runner = new Runner(dir, { gap: 0, fetcher });
+  await runner.refreshBoard();
+  const initial = runner.boardView();
+  const row0 = initial.accounts[0];
+  assert.equal(row0.streak.days, 5);
+  assert.equal(row0.checkin.outcome, "claimed");
+  assert.equal(runner.board.accounts[0].checkinUpstream.checked, true);
+  assert.ok(initial.models?.cn);
+
+  calls.length = 0;
+  runner.updateConfig({ boardActivity: false });
+  await runner.refreshBoard(180000);
+  assert.ok(!calls.some(p => p.includes("/growth/") || p.includes("checkin-activity-status")));
+  assert.deepEqual(runner.boardView().accounts[0].streak, row0.streak);
+  assert.deepEqual(runner.boardView().accounts[0].checkin, row0.checkin);
+  assert.deepEqual(runner.board.accounts[0].checkinUpstream, { active: true, checked: true, credit: 20, streak: 5, at: runner.board.accounts[0].checkinUpstream.at });
+
+  calls.length = 0;
+  runner.updateConfig({ boardUsage: false });
+  await runner.refreshBoard(180000);
+  await runner.heartbeat();
+  assert.ok(!calls.some(p => p.endsWith("/get-user-request-usage")));
+  assert.deepEqual(runner.boardView().accounts[0].usage, row0.usage);
+
+  const beforeBalance = runner.boardView();
+  calls.length = 0;
+  runner.updateConfig({ boardBalance: false });
+  await runner.refreshBoard(180000);
+  assert.deepEqual(calls, []);
+  assert.equal(runner.boardView().balanceAt, beforeBalance.balanceAt);
+  assert.equal(runner.boardView().accounts[0].balance.balance, 77);
+  assert.deepEqual(runner.boardView().models, beforeBalance.models);
 });
