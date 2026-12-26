@@ -986,6 +986,11 @@ details[open]>:is(.wb-alert-bar,.wb-quota-summary)>.wb-chevron{transform:rotate(
   .wb-board .wb-nav-order-control{width:38px}
 }
 
+/* Task and conversation settings · align switches with dashboard refresh. */
+.wb-task-settings .toggle>span:last-child{flex:1;min-width:0}
+.wb-task-settings .toggle>.knob{order:1}
+.settings-model-field{max-width:520px}
+
 /* General settings · dashboard refresh */
 .wb-refresh{border-top:1px solid var(--wb-line);padding-top:15px}
 .wb-refresh-head,.wb-refresh-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
