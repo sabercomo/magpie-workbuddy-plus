@@ -578,6 +578,13 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.60 changes**
+
+- Backend logs, run history and errors now support Chinese and English. The Magpie sidebar and local panel can show the same record in different languages. Switching languages neither reruns tasks nor rewrites history. Recognized older records are translated; other historical text and upstream content stay unchanged.
+- All five MCP tools support localized descriptions, parameter hints and results. Tool names, arguments and error codes are unchanged. The CLI follows the environment language, and HTTP errors follow the request language.
+- Fixed the English dashboard reporting a credited WorkBuddy AI daily activity reward as missing. Restored edition names when both network routes are paused, updated save and action errors after language changes, and preserved account names in the sync list.
+- Improved redaction of sign-in credentials, proxy passwords and request bodies echoed by upstream errors to keep them out of message parameters, logs, the dashboard and MCP.
+
 **v0.8.59 changes**
 
 - The sidebar follows Magpie’s language and the standalone panel follows the browser. Chinese locales use Chinese, other locales use English, and an unavailable locale defaults to Chinese. Switching languages preserves unsaved settings.
