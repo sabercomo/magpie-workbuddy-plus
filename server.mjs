@@ -8,21 +8,27 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Runner } from "./runner.mjs";
 import { dataDir, newer, version } from "./storage.mjs";
+import { cleanText, envLocale, error as i18nError, localizeError, requestLocale, text } from "./i18n.mjs";
 
 export { validateConfig } from "./storage.mjs";
 
 export function createService({ dir = dataDir, runner = new Runner(dir), stop = () => {} } = {}) {
   const root = new URL("./public/", import.meta.url), shared = new URL("./page/", import.meta.url);
   const handler = async (request, response) => {
+    const locale = requestLocale(request.headers);
+    const fail = (code, id, params = {}, extra = {}) => send(code, {
+      error: text(locale, id, params), ...(locale === "en" ? { errorZh: text("zh", id, params) } : {}),
+      errorMsgId: id, errorMsgParams: params, ...extra
+    });
     const send = (code, body) => {
       response.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
       response.end(JSON.stringify(body));
     };
     try {
       const host = request.headers.host;
-      if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host || "")) return send(403, { error: "只接受本机访问" });
+      if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host || "")) return fail(403, "server.localOnly");
       const origin = request.headers.origin;
-      if (origin && ![`http://${host}`].includes(origin)) return send(403, { error: "拒绝跨站请求" });
+      if (origin && ![`http://${host}`].includes(origin)) return fail(403, "server.crossSite");
       const url = new URL(request.url, `http://${host}`);
       if (request.method === "GET" && url.pathname === "/api/status") return send(200, runner.status());
       if (request.method === "GET" && url.pathname === "/api/board") return send(200, runner.boardView());
@@ -33,16 +39,17 @@ export function createService({ dir = dataDir, runner = new Runner(dir), stop = 
         // The board renderer is shared with Magpie's page, which may only load files from page/.
         return response.end(readFileSync(new URL(file, /^(board|usage)\./.test(file) || file === "icon.svg" || file === "i18n.js" ? shared : root)));
       }
-      if (request.method !== "POST") return send(404, { error: "未知地址" });
-      if (request.headers["x-workbuddy-plus"] !== "1" || !request.headers["content-type"]?.startsWith("application/json")) return send(403, { error: "缺少操作请求头" });
+      if (request.method !== "POST") return fail(404, "server.notFound");
+      if (request.headers["x-workbuddy-plus"] !== "1" || !request.headers["content-type"]?.startsWith("application/json")) return fail(403, "server.missingHeader");
       let body = "";
       for await (const chunk of request) {
         body += chunk;
-        if (Buffer.byteLength(body) > 65536) return send(413, { error: "请求过大" });
+        if (Buffer.byteLength(body) > 65536) return fail(413, "server.tooLarge");
       }
-      const value = JSON.parse(body);
+      let value;
+      try { value = JSON.parse(body); } catch (e) { if (e instanceof SyntaxError) return fail(400, "server.invalidJson"); throw e; }
       if (url.pathname === "/api/run") {
-        if (value.accounts !== undefined && (!Array.isArray(value.accounts) || value.accounts.some(a => typeof a !== "string"))) throw new Error("账号列表无效");
+        if (value.accounts !== undefined && (!Array.isArray(value.accounts) || value.accounts.some(a => typeof a !== "string"))) throw i18nError("server.invalidAccounts");
         return send(202, runner.submit(value.actions || [value.action], value.accounts, "manual", { task: value.task }));
       }
       if (url.pathname === "/api/config") {
@@ -69,18 +76,21 @@ export function createService({ dir = dataDir, runner = new Runner(dir), stop = 
       // A plugin updated to a newer version asks this service to step aside so
       // it can start its own code; never with a job in flight.
       if (url.pathname === "/api/handoff") {
-        if (!newer(value.version, version)) return send(409, { error: `当前服务已是 ${version}`, version });
-        if (runner.working()) return send(409, { error: "有任务正在执行，稍后再换新版本", version, busy: true });
+        if (!newer(value.version, version)) return fail(409, "server.alreadyVersion", { version }, { version });
+        if (runner.working()) return fail(409, "server.handoffBusy", {}, { version, busy: true });
         send(202, { stopping: true, version });
         return stop();
       }
-      return send(404, { error: "未知地址" });
-    } catch (e) { send(400, { error: e.message }); }
+      return fail(404, "server.notFound");
+    } catch (e) {
+      if (e?.msgId) return fail(400, e.msgId, e.msgParams);
+      send(400, { error: cleanText(localizeError(locale, e)) });
+    }
   };
   return { server: createServer(handler), runner, handler };
 }
 
-export const portTaken = (port, why) => `端口 ${port} 无法使用（${why}），也没有 WorkBuddy Plus 在上面应答：可能被其他程序占用，或在 Windows 系统保留的端口范围内（netsh interface ipv4 show excludedportrange protocol=tcp 可查看）。换一个端口：magpie plugin options <magpie plugin list 中的插件名> '{"port":4389}'，或设置环境变量 WORKBUDDY_PLUS_PORT`;
+export const portTaken = (port, why, locale = "zh") => text(locale, "server.portTaken", { port, why });
 
 // Whether the service on port is a WorkBuddy Plus: anything else there, or nothing, is not.
 export async function answering(port, fetcher = fetch) {
@@ -135,15 +145,15 @@ function claimDataDir(dir, port) {
 // current versions starting while the marker is being moved.
 export function recoverLegacyLock(dir) {
   const flock = kernelLock();
-  if (!flock) throw new Error("恢复旧锁需要 Linux 的 flock");
+  if (!flock) throw i18nError("server.legacyLockNeedsFlock");
   const lock = join(dir, ".service-lock");
-  if (!lstatSync(lock, { throwIfNoEntry: false })?.isDirectory()) throw new Error("没有可恢复的旧版后台锁目录");
+  if (!lstatSync(lock, { throwIfNoEntry: false })?.isDirectory()) throw i18nError("server.legacyLockMissing");
   const unlock = holdLease(dir, flock);
-  if (!unlock) throw new Error("仍在使用数据目录：先停止所有共用该目录的后台");
+  if (!unlock) throw i18nError("server.legacyLockInUse");
   try {
     const { owner, name } = readLock(lock);
     if (!name || !owner || typeof owner.host !== "string" || !owner.host || !Number.isInteger(owner.pid) || owner.pid <= 0 || owner.lock !== undefined) {
-      throw new Error("不是可识别的旧版后台锁，未移动任何文件");
+      throw i18nError("server.legacyLockUnrecognized");
     }
     // A visible live PID is reason to refuse, but an invisible PID is never
     // proof that an older container on the same volume has stopped.
@@ -151,7 +161,7 @@ export function recoverLegacyLock(dir) {
       let alive = true;
       try { process.kill(owner.pid, 0); }
       catch (e) { if (e.code === "ESRCH") alive = false; else throw e; }
-      if (alive) throw new Error("旧版后台可能仍在使用数据目录，未移动锁");
+      if (alive) throw i18nError("server.legacyLockAlive");
     }
     const backup = mkdtempSync(join(dir, ".service-lock-backup-"));
     const target = join(backup, ".service-lock");
@@ -234,6 +244,7 @@ export function claimMarker(dir, port, kernel = false, {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const locale = envLocale();
   const port = Number(process.env.WORKBUDDY_PLUS_PORT || 3439);
   // The port is taken before the runner is made: making one marks running
   // jobs interrupted, which must not happen to another service's jobs. Both
@@ -251,12 +262,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (e.code === "EADDRINUSE" && await answering(port)) {
       // Independent Windows launches can race. Only the listener needs to live.
       if (process.env.WORKBUDDY_PLUS_WINDOWS_LAUNCH === "1") process.exit(0);
-      if (!waiting) console.log(`端口 ${port} 已有 WorkBuddy Plus 在运行，本进程待命，等它退出后接手`);
+      if (!waiting) console.log(text(locale, "server.standby", { port }));
       waiting = true;
       setTimeout(() => server.listen(port, "127.0.0.1"), 5000);
       return;
     }
-    console.error(portTaken(port, e.code));
+    console.error(portTaken(port, e.code, locale));
     process.exit(1);
   });
   const start = async () => {
@@ -270,17 +281,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         ownership = claimDataDir(dataDir, port);
       }
     } catch (e) {
-      console.error(`WorkBuddy Plus 无法锁定数据目录（${e.code || e.name}）`);
+      console.error(text(locale, "server.lockFailed", { reason: e.code || e.name }));
       process.exit(1);
     }
     if (!ownership.release) {
-      console.error("WorkBuddy Plus 数据目录已被另一个后台使用：请让 Magpie 和后台使用同一端口，或为不同实例分别设置 WORKBUDDY_PLUS_DIR。");
-      if (ownership.legacyLock) console.error("发现旧版后台锁。仅在确认所有共用此数据目录的旧后台都已停止后，才可移走旧的 .service-lock 目录再启动；不需要删除配置或状态文件。");
+      console.error(text(locale, "server.dirInUse"));
+      if (ownership.legacyLock) console.error(text(locale, "server.legacyLockNotice"));
       process.exit(1);
     }
     process.once("exit", () => { try { ownership.release(); } catch {} });
     const stop = () => {
-      console.log(`WorkBuddy Plus ${version}：插件已更新到新版本，本进程退出，由新版接手`);
+      console.log(text(locale, "server.handoffExit", { version }));
       clearInterval(interval);
       server.close(() => process.exit(0));
       setTimeout(() => process.exit(0), 3000).unref();

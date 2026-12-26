@@ -22,6 +22,24 @@ const sources = [
 ];
 const amountOf = message => { const m = String(message).match(/([\d.]+)\s*积分/); return m ? Number(m[1]) : null; };
 
+// New logs carry a stable message id and parameters; older logs only have the
+// Chinese message text, which the patterns below still recognize.
+function structuredSource(log) {
+  const params = log.msgParams || {};
+  switch (log.msgId) {
+    case "engine.travelClaimed": return { label: "猫猫旅行", amount: Number(params.credit) };
+    case "engine.rewardClaimed": return { label: "成长任务", amount: Number(params.credit) };
+    case "engine.giftClaimed": return { label: "新手礼包", amount: Number(params.credit) };
+    case "engine.compClaimedAmount": return { label: "活动补偿", amount: Number(params.credit) };
+    case "engine.lotteryDraw": {
+      const prize = typeof params.prize === "string" ? params.prize : "";
+      const m = /^\+?([\d.]+)\s*积分/.exec(prize) || /^\{"prize_name":"\+?([\d.]+)\s*积分/.exec(prize);
+      return m ? { label: "成长抽奖", amount: Number(m[1]) } : null;
+    }
+    default: return null;
+  }
+}
+
 // A success record can explain at most one grant. Do not break time ties
 // by input order, or reassign an unused record to its next-best candidate.
 function nearestGrants(grants, credit, time, useStart) {
@@ -39,9 +57,13 @@ function nearestGrants(grants, credit, time, useStart) {
 function matchSources(grants, logs, signed) {
   const best = new Map();
   for (const log of logs) {
-    const hit = sources.find(([pattern]) => pattern.test(log.message));
-    if (!hit) continue;
-    const { gap, indices } = nearestGrants(grants, amountOf(log.message), Date.parse(log.at), true);
+    const structured = structuredSource(log);
+    const fallback = structured ? null : sources.find(([pattern]) => pattern.test(log.message));
+    if (!structured && !fallback) continue;
+    const hit = structured ? { 1: structured.label } : fallback;
+    const credit = structured ? structured.amount : amountOf(log.message);
+    if (structured && !Number.isFinite(credit)) continue;
+    const { gap, indices } = nearestGrants(grants, credit, Date.parse(log.at), true);
     for (const i of indices) {
       const previous = best.get(i);
       if (!previous || gap < previous.gap) best.set(i, { gap, label: indices.length === 1 ? hit[1] : "" });
@@ -68,7 +90,7 @@ function matchRedemptions(grants, logs, tiers) {
   if (!credits.size) return matched;
   const broad = grants.filter(g => g.grantReason === "成长计划奖励");
   for (const log of logs) {
-    const tier = /^已兑换连登 (\d+d) 档位$/.exec(log.message)?.[1], credit = credits.get(tier);
+    const tier = log.msgId === "engine.streakRedeemed" ? String(log.msgParams?.tier || "") : /^已兑换连登 (\d+d) 档位$/.exec(log.message)?.[1], credit = credits.get(tier);
     if (!(credit > 0)) continue;
     const time = Date.parse(log.at);
     const candidates = broad.filter(g => g.credit === credit &&

@@ -5,8 +5,16 @@ import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { dataDir, initialize } from "./storage.mjs";
 import { proxyEnvironment } from "./network.mjs";
+import { envLocale, error, text } from "./i18n.mjs";
 
-if (process.platform !== "darwin") throw new Error("此自用安装器目前支持 macOS；其他平台可直接运行 server.mjs 并自行配置后台服务");
+const locale = envLocale();
+const fail = (id, params) => {
+  const err = error(id, params);
+  err.message = text(locale, id, params);
+  return err;
+};
+
+if (process.platform !== "darwin") throw fail("install.macOnly");
 const source = dirname(fileURLToPath(import.meta.url));
 const destination = join(homedir(), "Applications", "Magpie-WorkBuddy-Plus");
 initialize();
@@ -43,7 +51,7 @@ for (const file of readdirSync(dirname(plist))) {
   if (!file.endsWith(".plist") || other === plist || !readFileSync(other, "utf8").includes(server)) continue;
   spawnSync("launchctl", ["bootout", `gui/${process.getuid()}`, other], { stdio: "ignore" });
   renameSync(other, `${other}.replaced`);
-  console.log(`已停用重复的后台服务：${file}（原文件改名为 ${file}.replaced）`);
+  console.log(text(locale, "install.replacedDuplicate", { file }));
 }
 const target = `gui/${process.getuid()}/${label}`;
 const loaded = () => spawnSync("launchctl", ["print", target], { stdio: "ignore" }).status === 0;
@@ -57,8 +65,8 @@ if (loaded()) {
 for (let attempt = 1; ; attempt++) {
   const started = spawnSync("launchctl", ["bootstrap", `gui/${process.getuid()}`, plist], { encoding: "utf8" });
   if (started.status === 0) break;
-  if (attempt === 5) throw new Error(`后台服务启动失败：${(started.stderr || "").trim() || `launchctl 退出码 ${started.status}`}`);
+  if (attempt === 5) throw fail("install.startFailed", { detail: (started.stderr || "").trim() || text(locale, "install.launchctlExit", { code: started.status }) });
   pause(500 * attempt);
 }
 execFileSync("magpie", ["plugin", "add", destination], { stdio: "inherit" });
-console.log(`已安装 WorkBuddy Plus：${destination}\n面板：http://127.0.0.1:${process.env.WORKBUDDY_PLUS_PORT || 3439}`);
+console.log(text(locale, "install.installed", { destination, port: process.env.WORKBUDDY_PLUS_PORT || 3439 }));

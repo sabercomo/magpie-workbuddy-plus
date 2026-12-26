@@ -7,14 +7,16 @@ import { dropped } from "./network.mjs";
 import { fallback, pickModel, webActivity } from "./webagent.mjs";
 import { campaign } from "./campaign.mjs";
 import { createSkillShare, skillShareEvents } from "./skills.mjs";
+import { error as i18nError, legacy, cleanParams, ref, text } from "./i18n.mjs";
 
 export const actions = ["all", "activity", "tasks", "sweep", "task", "travel", "buddy", "bonus", "compensation", "night", "web", "inspect"];
 
 const finderFollow = "wb_finder_follow";
 
 // A round whose every failure was a rate limit is deferred, not failed.
-function roundError(message, errors, counts) {
+function roundError(message, errors, counts, info) {
   const e = new Error(message);
+  if (info) { e.msgId = info.msgId; e.msgParams = cleanParams(info.msgParams); }
   e.limited = errors.length > 0 && errors.every(x => x.limited);
   if (counts?.succeeded && counts.failed) {
     e.partial = true;
@@ -28,6 +30,15 @@ const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.pa
 
 export async function perform(action, client, context) {
   const { account, config, state, log, checkpoint } = context;
+  const say = (id, params, level = "info") => {
+    const msgParams = cleanParams(params);
+    const message = text("zh", id, msgParams);
+    log(message, level, { msgId: id, msgParams });
+    return message;
+  };
+  const outcomeOf = e => e.partial ? ref("engine.outcomePartial") : e.limited ? ref("engine.outcomeLimited") : ref("engine.outcomeFailed");
+  const WHY_KEY = { "设置指定": "setting", "当前免费": "free", "没有免费模型": "noFree", "备用": "fallback" };
+  const actionRef = name => ["all", "activity", "tasks", "sweep", "task", "travel", "buddy", "compensation", "bonus", "night", "web", "inspect"].includes(name) ? ref(`action.${name}`) : name;
   const runCampaign = options => campaign(client, {
     poll: context.campaignPoll ?? 3000, sleep: context.campaignSleep ?? delay, observe: context.observeCampaign, ...options
   });
@@ -35,14 +46,14 @@ export async function perform(action, client, context) {
   const reportKey = code => `${account.id}:${code}:${today()}`;
   const daily = async (name, run) => {
     const key = `${account.id}:${name}`;
-    if (state.daily[key] === today()) { log(`${{ activity: "连登活跃", web: "国际版网页会话" }[name] || name}：今天已完成`); return { skipped: true }; }
+    if (state.daily[key] === today()) { say("engine.dailyDone", { name: name === "activity" ? ref("action.activity") : name === "web" ? ref("label.webSession") : name }); return { skipped: true }; }
     const result = await run();
     state.daily[key] = today();
     checkpoint();
     return result;
   };
-  const intl = account.realm === "intl", where = intl ? "国际版" : "国内";
-  if (account.enterprise) { log("企业账号没有个人成长奖励，跳过"); return { skipped: true, reason: "enterprise" }; }
+  const intl = account.realm === "intl";
+  if (account.enterprise) { say("engine.enterpriseNoGrowth"); return { skipped: true, reason: "enterprise" }; }
   // The mini program's own tasks are listed, accepted and claimed only as
   // a mini-program client; `mp` asks that way.
   const as = mp => mp ? { extra: miniProgram } : {};
@@ -53,12 +64,12 @@ export async function perform(action, client, context) {
     try { await client.request(subscribeStatusPath, as(true)); }
     catch (e) {
       if (e.restricted || e.limited || dropped(e) || context.signal?.aborted) throw e;
-      log("关注状态核对失败，仍按上游任务列表处理");
+      say("engine.followCheckFailed");
     }
   };
   const tasks = async mp => {
     const result = await client.request("/v2/activity/growth/tasks", as(mp));
-    if (!Array.isArray(result?.tasks)) throw new Error("成长任务接口缺少 tasks 列表");
+    if (!Array.isArray(result?.tasks)) throw i18nError("board.growthMissingTasks");
     return growthTasks(result.tasks).map(t => mp ? { ...t, mp: true } : t);
   };
   const claim = async task => {
@@ -67,7 +78,7 @@ export async function perform(action, client, context) {
     try { got = await client.request(path, { body: {}, ...as(task.mp) }); }
     // Some mini-program tasks are claimed the ordinary way instead.
     catch (e) { if (!task.mp || e.status !== 400) throw e; got = await client.request(path, { body: {} }); }
-    log(`${task.title || task.task_code}：已领奖，${got?.credit ?? 0} 积分 / ${got?.energy ?? 0} 能量`);
+    say("engine.rewardClaimed", { title: task.title || task.task_code, credit: got?.credit ?? 0, energy: got?.energy ?? 0 });
     return got;
   };
   const completed = task => task.accept_status === "completed" || (task.progress?.target > 0 && task.progress.current >= task.progress.target);
@@ -81,13 +92,13 @@ export async function perform(action, client, context) {
       state.shares ||= {};
       state.shares[key] = share;
       checkpoint();
-      log("分享一个技能给好友：分享渠道已创建，等待上游计分");
+      say("engine.shareWaiting");
     }
     await client.report(skillShareEvents(share), "desktop");
     for (let attempt = 0; attempt < 4; attempt++) {
       await delay(context.pollDelay ?? 3000, undefined, { signal: context.signal });
       const updated = (await tasks()).find(t => t.task_code === "skill_share");
-      if (!updated) throw new Error("skill_share 在进度查询中消失");
+      if (!updated) throw i18nError("engine.shareDisappeared");
       if (updated.accept_status === "claimed") {
         delete state.shares[key];
         checkpoint();
@@ -100,7 +111,7 @@ export async function perform(action, client, context) {
         return "claimed";
       }
     }
-    log("分享一个技能给好友：上游进度尚未落账，未领奖");
+    say("engine.shareNotCredited");
     return "open";
   };
   const progress = async task => {
@@ -114,7 +125,7 @@ export async function perform(action, client, context) {
     if (task.intl || task.locked === true || unreachable.has(code)) return "skip";
     if (code === finderFollow) return "open";
     if (code === "skill_share" && config.skillShare === false && action !== "task") {
-      log("自动分享技能已关闭；可在「任务」里手动执行");
+      say("engine.shareOff");
       return "skip";
     }
     let spec = specs[code];
@@ -124,38 +135,38 @@ export async function perform(action, client, context) {
       const expert = dynamicExpert(task);
       if (expert) {
         spec = { kind: "expert", expert };
-        log(`${task.title || code}：已识别为专家任务，按真实 expertId 自动完成`);
+        say("engine.expertRecognized", { title: task.title || code });
       }
     }
-    if (!spec) { log(`${task.title || code}：尚未适配此任务${task.jump_url ? `（${task.jump_url}）` : ""}`); return "manual"; }
+    if (!spec) { say("engine.unsupportedTask", { title: task.title || code, url: task.jump_url || "" }); return "manual"; }
     if (spec.night) {
       const hour = calendar(new Date(), config.timezone).hour;
-      if (hour >= 8 && hour < 23) { log("夜猫子任务：等待 23:00–08:00 时段"); return "open"; }
+      if (hour >= 8 && hour < 23) { say("engine.nightWait"); return "open"; }
     }
     if (task.accept_status === "not_accepted" && task.task_type !== "auto") {
       let accepted;
       try { accepted = await client.request("/v2/activity/growth/tasks/accept", { body: { task_codes: [code] }, ...as(task.mp) }); }
       // The mini program's tasks open one after another, a day apart.
-      catch (e) { if (!task.mp || e.limited || dropped(e)) throw e; log(`${task.title || code}：还不能接取（${e.message}）`); return "open"; }
+      catch (e) { if (!task.mp || e.limited || dropped(e)) throw e; say("engine.notAcceptable", { title: task.title || code, detail: legacy(e.message) }); return "open"; }
       const result = accepted?.results?.find(r => r.task_code === code);
       if (task.mp) {
         // An accept can answer OK without taking: read the task back.
         task = (await tasks(true)).find(t => t.task_code === code) || task;
-        if (task.accept_status === "not_accepted") { log(`${task.title || code}：还不能接取${result?.message ? `（${result.message}）` : ""}`); return "open"; }
+        if (task.accept_status === "not_accepted") { say("engine.notAcceptable", { title: task.title || code, detail: result?.message ? legacy(result.message) : "" }); return "open"; }
         if (task.accept_status === "claimed") return "done";
         if (completed(task)) return claim(task).then(() => "claimed");
       }
-      else if (!["accepted", "already_accepted"].includes(result?.status)) throw new Error(`${code} 接取失败：${result?.message || result?.status || "响应缺少任务回执"}`);
+      else if (!["accepted", "already_accepted"].includes(result?.status)) throw i18nError("engine.acceptFailed", { code, detail: result?.message || result?.status || ref("engine.missingAcceptReceipt") });
     }
     if (code === "skill_share") return shareSkill(task);
     // A mini-program task not yet counted has no progress to read; its own target stands in.
     const had = task.progress?.target > 0 ? task.progress : spec.target ? { current: 0, target: spec.target } : null;
-    if (!had) throw new Error(`${code} 缺少有效进度信息`);
+    if (!had) throw i18nError("engine.missingProgress", { code });
     const key = reportKey(code);
     const amount = spec.night ? 1 : Math.max(0, had.target - had.current);
     const reporting = state.reports[key] || { sent: 0, total: amount, base: had.current };
-    if (reporting.sent) log(`${task.title || code}：今天已上报 ${reporting.sent} 次，核对上游进度`);
-    if (spec.pace && reporting.sent < reporting.total) log(`${task.title || code}：要按真人节奏上报，约需 ${Math.ceil((reporting.total - reporting.sent) * (context.pace ?? spec.pace + 5000) / 60_000)} 分钟`);
+    if (reporting.sent) say("engine.reportedToday", { title: task.title || code, count: reporting.sent });
+    if (spec.pace && reporting.sent < reporting.total) say("engine.paceWait", { title: task.title || code, minutes: Math.ceil((reporting.total - reporting.sent) * (context.pace ?? spec.pace + 5000) / 60_000) });
     for (let i = reporting.sent; i < reporting.total; i++) {
       // Reports sent in a burst are counted, then rolled back: wait before each, the first too.
       if (spec.pace) await delay(context.pace ?? spec.pace + Math.random() * 10_000, undefined, { signal: context.signal });
@@ -164,14 +175,14 @@ export async function perform(action, client, context) {
       state.reports[key] = reporting;
       checkpoint();
     }
-    log(`${task.title || code}：累计已上报 ${reporting.sent} 次`);
+    say("engine.reportedTotal", { title: task.title || code, count: reporting.sent });
     for (let attempt = 0; attempt < 3; attempt++) {
       const updated = (await tasks(task.mp)).find(t => t.task_code === code);
-      if (!updated) throw new Error(`${code} 在进度查询中消失`);
+      if (!updated) throw i18nError("engine.progressDisappeared", { code });
       if (updated.accept_status === "claimed") return "done";
       if (completed(updated)) return claim(updated).then(() => "claimed");
       if (attempt < 2) await delay(context.pollDelay ?? 1500, undefined, { signal: context.signal });
-      else log(`${task.title || code}：上游进度 ${updated.progress?.current ?? 0}/${updated.progress?.target ?? had.target}，尚未达成，未领奖`);
+      else say("engine.progressPending", { title: task.title || code, current: updated.progress?.current ?? 0, target: updated.progress?.target ?? had.target });
     }
     return "open";
   };
@@ -183,10 +194,10 @@ export async function perform(action, client, context) {
     // The mini program's tasks come only in its own list; each is done after the one before it.
     if (!intl && !onlyNight) {
       try { list.push(...(await tasks(true)).filter(t => !list.some(x => x.task_code === t.task_code)).sort((a, b) => String(a.task_code).localeCompare(String(b.task_code)))); }
-      catch (e) { if (e.limited || dropped(e)) throw e; log(`小程序任务列表读取失败：${e.message}`); }
+      catch (e) { if (e.limited || dropped(e)) throw e; say("engine.miniListFailed", { detail: legacy(e.message) }); }
     }
     if (onlyNight && !list.some(t => t.task_code === "black_cat")) {
-      log("当前任务中心没有夜猫子任务");
+      say("engine.noNightTask");
       return { checked: 0, inactive: true };
     }
     // first_buddy unlocks acceptance of the other tasks and supplies the pet.
@@ -199,7 +210,7 @@ export async function perform(action, client, context) {
       // A report the server keeps rejecting for its format is paused after
       // three days; a manual run still tries it.
       if (!onlyNight && context.trigger !== "manual" && stop?.days >= 3 && stop.last && daysBetween(stop.last, today()) <= 1) {
-        log(`${task.title || task.task_code}：连续 ${stop.days} 天上报失败，已暂停自动上报；手动执行可重试`);
+        say("engine.reportPaused", { title: task.title || task.task_code, days: stop.days });
         outcome.stopped++;
         continue;
       }
@@ -211,7 +222,7 @@ export async function perform(action, client, context) {
       }
       catch (e) {
         if (e.restricted || dropped(e)) throw e;
-        failures.push(`${task.task_code}：${e.message}`); errors.push(e); log(failures.at(-1));
+        const failure = say("engine.taskFailed", { code: task.task_code, detail: legacy(e.message) }); failures.push(failure); errors.push(e);
         // Only a report format rejection counts; a network blip or a rate
         // limit must not pause a task for days.
         if (e.status === 400 && /\/v2\/report/.test(e.message)) {
@@ -226,49 +237,60 @@ export async function perform(action, client, context) {
     if (!intl && !onlyNight) {
       try {
         const got = await runCampaign({ includeApp: config.campaignApp === true });
-        if (!got.tasks && !got.errors.length) log("活动：当前不在活动期");
-        else log([`活动：完成 ${got.ready} 项`, `领取 ${got.claimed} 项${got.earned ? ` +${got.earned} 积分` : ""}`,
-          got.pending && `${got.pending} 项待上游落账`, got.manual && `${got.manual} 项需手动`,
-          got.appSkipped && `${got.appSkipped} 项 App 对话按设置跳过`].filter(Boolean).join("，"));
-        for (const e of got.errors || []) log(`活动执行失败：${e}`);
+        if (!got.tasks && !got.errors.length) say("engine.campaignNone");
+        else {
+          const items = [ref("engine.campaignDone", { count: got.ready }), ref("engine.campaignClaimed", { count: got.claimed, earned: got.earned })];
+          if (got.pending) items.push(ref("engine.campaignPending", { count: got.pending }));
+          if (got.manual) items.push(ref("engine.campaignManual", { count: got.manual }));
+          if (got.appSkipped) items.push(ref("engine.campaignAppSkipped", { count: got.appSkipped }));
+          say("engine.campaignSummary", { items });
+        }
+        for (const e of got.errors || []) say("engine.campaignError", { detail: legacy(e) });
       } catch (e) {
         if (e.restricted || dropped(e)) throw e;
-        log(`活动任务读取失败：${e.message}`);
+        say("engine.campaignReadFailed", { detail: legacy(e.message) });
       }
     }
-    if (failures.length) throw roundError(`部分任务失败：${failures.join("；")}`, errors, {
-      succeeded: list.length - failures.length,
-      failed: failures.length,
-      limited: errors.filter(e => e.limited).length,
-      total: list.length
-    });
+    if (failures.length) {
+      const items = failures.map(item => legacy(item));
+      throw roundError(text("zh", "engine.roundPartial", { items }), errors, {
+        succeeded: list.length - failures.length,
+        failed: failures.length,
+        limited: errors.filter(e => e.limited).length,
+        total: list.length
+      }, { msgId: "engine.roundPartial", msgParams: { items } });
+    }
     // The job row shows the last line, so it says what this run left undone.
-    if (!onlyNight) log([`本次领奖 ${outcome.claimed} 项`, outcome.open && `${outcome.open} 项未达成`,
-      outcome.manual.length && `${outcome.manual.length} 项尚未适配：${outcome.manual.join("、")}`,
-      outcome.stopped && `${outcome.stopped} 项已暂停`].filter(Boolean).join("；"));
+    if (!onlyNight) {
+      const items = [ref("engine.claimSummaryHead", { count: outcome.claimed })];
+      if (outcome.open) items.push(ref("engine.claimOpen", { count: outcome.open }));
+      if (outcome.manual.length) items.push(ref("engine.claimManual", { count: outcome.manual.length, items: outcome.manual }));
+      if (outcome.stopped) items.push(ref("engine.claimStopped", { count: outcome.stopped }));
+      say("engine.claimSummary", { items });
+    }
     return { checked: list.length };
   };
 
   // One task picked from the board's task center: the same accept, report and
   // claim path as a full round, without touching the account's other tasks.
   const oneTask = async code => {
-    if (!code) throw new Error("单任务执行缺少任务码");
+    if (!code) throw i18nError("engine.missingTaskCode");
     if (code === finderFollow || code === "wb_wechat_oa_subscribe_task") await verifySubscription();
     let task = (await tasks()).find(t => t.task_code === code);
     if (!task && !intl) {
       try { task = (await tasks(true)).find(t => t.task_code === code); }
       catch (e) { if (e.limited || dropped(e)) throw e; }
     }
-    if (!task) throw new Error(`任务 ${code} 不在当前任务列表`);
+    if (!task) throw i18nError("engine.taskNotInList", { code });
     const got = await progress(task);
-    log(`${task.title || code}：${got === "claimed" ? "已领奖" : got === "done" ? "已经领过" : got === "manual" ? "需要手动完成" : got === "skip" ? "当前不处理" : "未达成，未领奖"}`);
+    say("engine.singleStatus", { title: task.title || code, status: got === "claimed" ? ref("engine.singleClaimed") : got === "done" ? ref("engine.singleDone") : got === "manual" ? ref("engine.singleManual") : got === "skip" ? ref("engine.singleSkip") : ref("engine.singleOpen") });
     return { task: code, outcome: got };
   };
 
   // Claim-only sweep: accept pending tasks and claim what is already reached,
   // without sending any task's behavior reports or running its actions.
   const sweep = async () => {
-    if (intl) { log("国际版没有可补领的成长任务"); return { skipped: true, reason: "intl" }; }
+    if (intl) { say("engine.intlNoSweep"); return { skipped: true, reason: "intl" }; }
     await verifySubscription();
     const merged = new Map();
     for (const task of await tasks()) merged.set(task.task_code, task);
@@ -276,7 +298,7 @@ export async function perform(action, client, context) {
       for (const task of await tasks(true)) if (!merged.has(task.task_code)) merged.set(task.task_code, task);
     } catch (e) {
       if (e.limited || dropped(e)) throw e;
-      log(`小程序任务列表读取失败：${e.message}`);
+      say("engine.miniListFailed", { detail: legacy(e.message) });
     }
     let accepted = 0, claimed = 0, credit = 0, energy = 0;
     const failures = [];
@@ -295,28 +317,34 @@ export async function perform(action, client, context) {
         }
       } catch (e) {
         if (e.restricted || dropped(e)) throw e;
-        failures.push(`${task.task_code}：${e.message}`);
-        log(`${task.task_code} 补领失败：${e.message}`);
+        failures.push(text("zh", "engine.taskFailed", { code: task.task_code, detail: legacy(e.message) }));
+        say("engine.sweepTaskFailed", { code: task.task_code, detail: legacy(e.message) });
       }
     }
     let campaigns;
     try {
       campaigns = await runCampaign({ execute: false });
       for (const e of campaigns.errors || []) {
-        failures.push(`活动：${e}`);
-        log(`活动补领失败：${e}`);
+        failures.push(text("zh", "engine.campaignFailure", { detail: legacy(e) }));
+        say("engine.campaignSweepFailed", { detail: legacy(e) });
       }
     } catch (e) {
       if (e.restricted || dropped(e)) throw e;
-      failures.push(`活动：${e.message}`);
-      log(`活动补领失败：${e.message}`);
+      failures.push(text("zh", "engine.campaignFailure", { detail: legacy(e.message) }));
+      say("engine.campaignSweepFailed", { detail: legacy(e.message) });
     }
     const campaignClaimed = campaigns?.claimed || 0, campaignCredit = campaigns?.earned || 0;
-    log([`补领：接取 ${accepted} 项`, `领取 ${claimed + campaignClaimed} 项${credit + campaignCredit ? ` +${credit + campaignCredit} 积分` : ""}${energy ? ` / ${energy} 能量` : ""}`,
-      failures.length && `${failures.length} 项失败`].filter(Boolean).join("；"));
-    if (failures.length) throw roundError(`补领有失败：${failures.join("；")}`, [], {
-      succeeded: accepted + claimed + campaignClaimed, failed: failures.length, limited: 0, total: accepted + claimed + campaignClaimed + failures.length
-    });
+    {
+      const items = [ref("engine.sweepAccepted", { accepted }), ref("engine.sweepClaimed", { count: claimed + campaignClaimed, credit: credit + campaignCredit, energy })];
+      if (failures.length) items.push(ref("engine.sweepFailed", { count: failures.length }));
+      say("engine.sweepSummary", { items });
+    }
+    if (failures.length) {
+      const items = failures.map(item => legacy(item));
+      throw roundError(text("zh", "engine.sweepHadFailures", { items }), [], {
+        succeeded: accepted + claimed + campaignClaimed, failed: failures.length, limited: 0, total: accepted + claimed + campaignClaimed + failures.length
+      }, { msgId: "engine.sweepHadFailures", msgParams: { items } });
+    }
     return { accepted, claimed: claimed + campaignClaimed, credit: credit + campaignCredit, energy };
   };
 
@@ -324,8 +352,8 @@ export async function perform(action, client, context) {
   const report = () => daily("activity", async () => {
     await client.request("/v2/report", { body: [buildEvent(account.auth.uid, { kind: "chat", ...(intl ? { model: ["deepseek-v4.1-flash-sg", "Deepseek-V4.1-Flash"] } : {}) })] });
     const got = await client.request("/activity/growth/streak");
-    if (!(got?.streak?.days > 0)) throw new Error("活跃已上报，但上游连登仍为 0，尚未确认生效");
-    log(`${where}活跃已生效，连续 ${got.streak.days} 天`);
+    if (!(got?.streak?.days > 0)) throw i18nError("engine.streakNotConfirmed");
+    say("engine.activityEffective", { where: intl ? ref("label.realmIntl") : ref("label.realmCnShort"), days: got.streak.days });
     return got.streak;
   });
   const activity = report;
@@ -336,18 +364,18 @@ export async function perform(action, client, context) {
   // runs it instead.
   const web = async () => {
     if (!intl) return { skipped: true, reason: "cn" };
-    if (config.intlWeb === false) { log("国际版网页会话已关闭"); return { skipped: true, reason: "off" }; }
+    if (config.intlWeb === false) { say("engine.webOff"); return { skipped: true, reason: "off" }; }
     const paused = state.webPaused?.[account.id];
     if (paused?.day === today() && context.trigger !== "manual") {
-      log(`国际版网页会话今天已暂停：${paused.message}`);
+      say("engine.webPaused", { detail: legacy(paused.message) });
       return { skipped: true, reason: "paused" };
     }
     return daily("web", async () => {
       const chosen = pickModel(context.models, config.intlWebModel);
       const reportCleanup = cleanup => {
         if (!cleanup) return;
-        const missing = [!cleanup.stop && "结束会话", cleanup.delete === false && "删除未完成会话"].filter(Boolean).join("、");
-        if (missing) log(`国际版网页会话远程清理未确认（${missing}）；如网页仍有活跃会话，请在 workbuddy.ai 手动结束`);
+        const missing = [!cleanup.stop && ref("engine.webCleanupStop"), cleanup.delete === false && ref("engine.webCleanupDelete")].filter(Boolean);
+        if (missing.length) say("engine.webCleanupUnconfirmed", { missing });
       };
       const attempt = async model => {
         try {
@@ -358,9 +386,9 @@ export async function perform(action, client, context) {
           reportCleanup(e.webCleanup);
           if (e.code === 10034) {
             state.webPaused ||= {};
-            state.webPaused[account.id] = { day: today(), at: new Date().toISOString(), message: e.message.slice(0, 240) };
+            state.webPaused[account.id] = { day: today(), at: new Date().toISOString(), message: e.message.slice(0, 240), ...(e.msgId ? { msgId: e.msgId, msgParams: e.msgParams } : {}) };
             checkpoint();
-            log("国际版网页会话缺少 CODEBUDDY_API_KEY，今天的自动网页会话已暂停");
+            say("engine.webMissingKey");
           }
           throw e;
         }
@@ -369,7 +397,7 @@ export async function perform(action, client, context) {
       try { got = await attempt(chosen.id); }
       catch (e) {
         if (!e.modelRefused || chosen.id === fallback) throw e;
-        log(`国际版网页会话用 ${chosen.id} 没跑完（${e.message}），改用 ${fallback}`);
+        say("engine.webFallback", { model: chosen.id, detail: legacy(e.message), fallback });
         got = await attempt(fallback);
       }
       if (state.webPaused?.[account.id]) {
@@ -377,7 +405,7 @@ export async function perform(action, client, context) {
         checkpoint();
       }
       const why = got.model === chosen.id ? chosen.why : "备用";
-      log(`国际版网页会话已跑完（${got.model}${why ? `，${why}` : ""}，${Math.round(got.ms / 1000)} 秒），每日活跃奖励通常次日凌晨到账`);
+      say("engine.webDone", { model: got.model, why: why ? ref(`webagent.why.${WHY_KEY[why] || "fallback"}`) : "", seconds: Math.round(got.ms / 1000) });
       return got;
     });
   };
@@ -393,8 +421,8 @@ export async function perform(action, client, context) {
       const pet = (await client.request("/activity/growth/buddy/info"))?.buddy;
       if (pet === null || (typeof pet === "object" && !Array.isArray(pet) && Object.keys(pet).length === 0)) return true;
     }
-    const reason = travelState === "traveling" ? "猫猫正在旅行" : travelState === "arrived" ? "猫猫已归来，旅行奖励待领取" : "旅行状态无法确认";
-    log(`Buddy 盲盒：${reason}，跳过开盒`);
+    const reason = travelState === "traveling" ? ref("engine.traveling") : travelState === "arrived" ? ref("engine.travelArrived") : ref("engine.travelUnknown");
+    say("engine.buddySkipped", { reason });
     return false;
   };
   const buddy = async (travelStatus) => {
@@ -404,7 +432,7 @@ export async function perform(action, client, context) {
     const quota = await client.request("/v2/activity/growth/buddy/quota");
     const affordable = Math.max(0, Number(quota?.affordable) || 0);
     const maxOpen = Math.max(1, Number(quota?.max_open_count) || 1);
-    if (affordable <= 0) { log("成长能量不足以开启 Buddy 盲盒"); return { opened: 0 }; }
+    if (affordable <= 0) { say("engine.buddyNoEnergy"); return { opened: 0 }; }
     const count = Math.min(affordable, maxOpen);
     // Quota is another round trip. Recheck the trip before spending energy.
     // The upstream open endpoint must still enforce its own atomic guard.
@@ -412,7 +440,7 @@ export async function perform(action, client, context) {
     const got = await client.request("/v2/activity/growth/buddy/open", { body: { count, client_token: randomUUID() } });
     const raw = got?.buddy || got?.name || got?.buddies || "新 Buddy";
     const name = (Array.isArray(raw) ? raw : [raw]).map(value => typeof value === "object" ? value.name || value.nickname || "新 Buddy" : String(value)).join("、");
-    log(`Buddy 盲盒：开启 ${count} 个（${name}）`);
+    say("engine.buddyOpened", { count, names: name.split("、").map(item => item === "新 Buddy" ? ref("engine.newBuddy") : item) });
     return { opened: count, name };
   };
   const travel = async () => {
@@ -425,22 +453,22 @@ export async function perform(action, client, context) {
       opened = result.opened > 0;
       if (opened) status = await client.request(travelBase + "/status");
     }
-    if (!status?.state) { log("还没有可旅行的猫猫，跳过"); return { skipped: true }; }
+    if (!status?.state) { say("engine.noTravelBuddy"); return { skipped: true }; }
     if (status.state === "arrived") {
       const claimPath = travelBase + "/claim";
       let reward;
       try { reward = await client.request(claimPath, { body: {} }); }
       catch (e) {
         if (!(e instanceof UpstreamError) || e.code !== 403 || e.message !== `${claimPath}: HTTP 403，no unclaimed travel`) throw e;
-        log("没有可领取的旅行奖励，本轮跳过");
+        say("engine.noTravelReward");
         return { skipped: true };
       }
-      log(`猫猫归来：已领取 ${reward?.reward_credit ?? 0} 积分`);
+      say("engine.travelClaimed", { credit: reward?.reward_credit ?? 0 });
       status = await client.request(travelBase + "/status");
     }
-    if (status.state === "traveling") { log("猫猫正在旅行"); return status; }
-    if (status.state !== "idle") throw new Error(`未知猫猫状态：${status.state}`);
-    if (status.daily_limit_reached) { log("猫猫今日旅行已完成"); return status; }
+    if (status.state === "traveling") { say("engine.traveling"); return status; }
+    if (status.state !== "idle") throw i18nError("engine.unknownTravelState", { state: status.state });
+    if (status.daily_limit_reached) { say("engine.travelDoneToday"); return status; }
     if (config.buddyAuto === true && !opened) {
       await buddy(status);
       status = await client.request(travelBase + "/status");
@@ -448,11 +476,11 @@ export async function perform(action, client, context) {
     }
     const configuration = await client.request(travelBase + "/config");
     const location = configuration?.locations?.[0];
-    if (location?.id === undefined) throw new Error("旅行配置没有可用目的地");
+    if (location?.id === undefined) throw i18nError("engine.travelNoDestination");
     const first = (await tasks()).find(t => t.task_code === "first_buddy");
     if (first && first.accept_status !== "claimed") await progress(first);
     const departed = await client.request(travelBase + "/depart", { body: { location_id: location.id } });
-    log(`猫猫已出发：${location.name || location.id}`);
+    say("engine.travelStarted", { location: location.name || location.id });
     return departed;
   };
   // Query the limited-time compensation before claiming it. active=false is
@@ -463,11 +491,11 @@ export async function perform(action, client, context) {
     const status = await client.request("/billing/meter/compensation-status", { billing: true, body: {} });
     const active = status?.active === true, claimed = status?.claimed === true;
     const credit = Math.max(0, Number(status?.credit_num) || 0);
-    if (!active) { log("官方补偿：当前没有补偿活动"); return { active: false }; }
-    if (claimed) { log("官方补偿：已经领取"); return { active: true, claimed: true }; }
-    if (credit <= 0) { log("官方补偿：没有可领额度"); return { active: true, credit: 0 }; }
+    if (!active) { say("engine.compNone"); return { active: false }; }
+    if (claimed) { say("engine.compClaimed"); return { active: true, claimed: true }; }
+    if (credit <= 0) { say("engine.compZero"); return { active: true, credit: 0 }; }
     const got = await client.request("/billing/meter/claim-compensation", { billing: true, body: {} });
-    log(`官方补偿：已领取 ${got?.credit ?? credit} 积分`);
+    say("engine.compClaimedAmount", { credit: got?.credit ?? credit });
     return { active: true, claimed: true, credit: got?.credit ?? credit };
   };
   const bonus = async () => {
@@ -477,7 +505,7 @@ export async function perform(action, client, context) {
     const cell = heatmap?.cells?.find(c => c.date === yesterday);
     if (cell && cell.score === 0 && streak.makeup_cards?.balance > 0) {
       await client.request("/activity/growth/makeup-cards/use", { body: { target_date: yesterday } });
-      log(`已使用 1 张补签卡补签 ${yesterday}`);
+      say("engine.makeupSigned", { date: yesterday });
       streak = await client.request("/activity/growth/streak");
     }
     const redemption = streak.redemption_status;
@@ -485,7 +513,7 @@ export async function perform(action, client, context) {
       const status = redemption[`tier_${tier.tier}_status`];
       if (["available", "claimable", "unlocked", "ready"].includes(status)) {
         await client.request("/activity/growth/redeem", { body: { tier: tier.tier, client_token: randomUUID() } });
-        log(`已兑换连登 ${tier.tier} 档位`);
+        say("engine.streakRedeemed", { tier: tier.tier });
       }
     }
     const lottery = await client.request("/activity/growth/lottery/summary");
@@ -497,13 +525,13 @@ export async function perform(action, client, context) {
         result = await client.request(drawPath, { body: { client_token: randomUUID() } });
       } catch (e) {
         if (!(e instanceof UpstreamError) || e.message !== `${drawPath}: HTTP 400，lottery disabled`) throw e;
-        log("成长抽奖未开放，已跳过");
+        say("engine.lotteryClosed");
         break;
       }
       const prize = [result?.prize_name, result?.prize?.name, result?.prize, result?.name]
-        .find(name => typeof name === "string" && name.trim())?.trim() || "奖品名称未返回";
+        .find(name => typeof name === "string" && name.trim())?.trim();
       const physical = result?.prize_type === "physical" || result?.need_address === true || result?.require_address === true;
-      log(`成长抽奖 ${draws + 1}/${lottery.chances}：${prize}${physical ? "（实物奖，请到成长中心填写收件信息）" : ""}`);
+      say("engine.lotteryDraw", { draw: draws + 1, total: lottery.chances, prize: prize || ref("engine.prizeFallback"), physical });
     }
     // The starter gift and compensation are China's billing; WorkBuddy AI has neither.
     for (const [path, title] of intl ? [] : [["claim-gift", "新手礼包"]]) {
@@ -511,17 +539,17 @@ export async function perform(action, client, context) {
       if (state.daily[key] === "settled") continue;
       try {
         const gift = await client.request(`/billing/meter/${path}`, { billing: true, body: {} });
-        log(`${title}：已领取 ${gift?.credit ?? 0} 积分`);
+        say("engine.giftClaimed", { title: ref("label.giftNewcomer"), credit: gift?.credit ?? 0 });
         state.daily[key] = "settled";
       } catch (e) {
         if (!(e instanceof UpstreamError) || !/已领取|限领一次|无.*活动|活动.*结束|未开启|已过期|不符合|未满足/.test(e.message)) throw e;
-        log(`${title}：${e.message}`);
+        say("engine.giftClaimError", { title: ref("label.giftNewcomer"), detail: legacy(e.message) });
         if (/已领取|限领一次/.test(e.message)) state.daily[key] = "settled";
       }
       checkpoint();
     }
     if (!intl) await compensation();
-    log("连登兑换、补签与抽奖检查完毕");
+    say("engine.lotteryChecked");
     return { days: streak.streak?.days, draws };
   };
   if (action === "inspect") return {
@@ -549,9 +577,14 @@ export async function perform(action, client, context) {
       errors.push(e);
       const add = e.partial ? e.counts : { succeeded: 0, failed: 1, limited: e.limited ? 1 : 0, total: 1 };
       for (const key of Object.keys(counts)) counts[key] += add[key] || 0;
-      log(`${name} ${e.partial ? "部分失败" : e.limited ? "被限流" : "失败"}：${e.message}`);
+      say("engine.actionOutcome", { name, label: actionRef(name), outcome: outcomeOf(e), detail: legacy(e.message) });
     }
   }
-  if (failures.length) throw roundError(`本轮有${counts.succeeded ? "部分" : ""}${counts.limited === counts.failed ? "被限流的" : "失败"}项目：${failures.join("、")}；详见执行记录`, errors, counts);
+  if (failures.length) {
+    const limited = counts.limited === counts.failed, partial = !!counts.succeeded;
+    const id = limited ? "engine.roundLimited" : "engine.roundFailed";
+    const items = failures.map(name => actionRef(name));
+    throw roundError(text("zh", id, { partial, items }), errors, counts, { msgId: id, msgParams: { partial, items } });
+  }
   return results;
 }

@@ -1055,6 +1055,868 @@
     "最近扣分明细 · {count} 条": ({ count }) => count === 1 ? "Recent charges · 1 entry" : `Recent charges · ${count} entries`,
     "当前没有扣分明细": "No charge details for this range",
   };
+  // Backend message catalog. Chinese is the source language stored in state and
+  // history; English is rendered at display/output time. Never persist English.
+  const MESSAGES = {
+    // Action names (engine / runner)
+    "action.all": { zh: "全部任务", en: "All tasks" },
+    "action.activity": { zh: "连登活跃", en: "Streak activity" },
+    "action.tasks": { zh: "成长任务", en: "Growth tasks" },
+    "action.sweep": { zh: "补领奖励", en: "Claim-only sweep" },
+    "action.task": { zh: "单项任务", en: "Single task" },
+    "action.travel": { zh: "猫猫旅行", en: "Buddy travel" },
+    "action.buddy": { zh: "Buddy 盲盒", en: "Buddy blind box" },
+    "action.compensation": { zh: "官方补偿", en: "Official compensation" },
+    "action.bonus": { zh: "连登福利", en: "Streak rewards" },
+    "action.night": { zh: "夜猫子", en: "Night-owl" },
+    "action.web": { zh: "网页会话", en: "Web session" },
+    "action.inspect": { zh: "状态查询", en: "Status check" },
+
+    // Realm and source labels
+    "label.realmCn": { zh: "国内版", en: "China" },
+    "label.realmIntl": { zh: "国际版", en: "International" },
+    "label.realmCnShort": { zh: "国内", en: "China" },
+    "label.giftNewcomer": { zh: "新手礼包", en: "Newcomer gift" },
+    "label.enterprisePlan": { zh: "企业", en: "Enterprise" },
+    "label.offPeak": { zh: "非高峰", en: "off-peak" },
+    "source.checkin": { zh: "每日签到", en: "Daily check-in" },
+    "source.buddyCheckin": { zh: "Buddy 加油站签到", en: "Buddy Station check-in" },
+    "source.growth": { zh: "成长任务", en: "Growth tasks" },
+    "source.campaign": { zh: "运营活动", en: "Campaigns" },
+    "source.activityGrant": { zh: "活动发放", en: "Campaign rewards" },
+    "source.officialActivityGrant": { zh: "官方活动发放", en: "Official campaign rewards" },
+    "source.travel": { zh: "猫猫旅行", en: "Buddy travel" },
+    "source.streak": { zh: "连登福利", en: "Streak rewards" },
+    "source.streakReward": { zh: "连登奖励", en: "Streak rewards" },
+    "source.active": { zh: "每日活跃奖励", en: "Daily activity reward" },
+    "source.growthPlan": { zh: "成长计划奖励", en: "Growth plan reward" },
+    "source.unconfirmed": { zh: "来源未确认", en: "Source unconfirmed" },
+    "source.gift": { zh: "新手礼包", en: "Newcomer gift" },
+    "source.compensation": { zh: "活动补偿", en: "Campaign compensation" },
+    "source.lottery": { zh: "成长抽奖", en: "Growth lottery" },
+    "source.campaignGift": { zh: "Campaign gift", en: "Campaign gift" },
+    "campaign.label.starbucks": { zh: "星巴克协作", en: "Starbucks Collab" },
+    "campaign.label.reporter": { zh: "记者节福利活动", en: "Journalists' Day Rewards" },
+    "campaign.task.starbucks.ai_chat": { zh: "与 AI 对话 3 次", en: "Chat with AI 3 times" },
+    "campaign.task.starbucks.expert": { zh: "召唤专家并对话", en: "Summon an expert and chat" },
+    "campaign.task.starbucks.app": { zh: "解锁 App 强大能力", en: "Unlock App capabilities" },
+    "campaign.task.starbucks.invite": { zh: "邀请好友", en: "Invite friends" },
+    "campaign.task.reporter.expert_chat": { zh: "体验「媒体工作助理」专家", en: "Try the “Media Work Assistant” expert" },
+    "campaign.task.reporter.skill_use": { zh: "体验「采访素材整理」技能", en: "Try the “Interview Material Organizer” skill" },
+    "campaign.task.reporter.desktop_same": { zh: "体验「内容发布排期」灵感", en: "Try the “Content Publishing Schedule” inspiration" },
+
+    // Engine logs
+    "engine.dailyDone": { zh: ({ name }) => `${name}：今天已完成`, en: ({ name }) => `${name}: already done today`, legacy: [/^(.+?)：今天已完成$/] },
+    "engine.enterpriseNoGrowth": { zh: "企业账号没有个人成长奖励，跳过", en: "Enterprise accounts have no personal growth rewards; skipped" },
+    "engine.followCheckFailed": { zh: "关注状态核对失败，仍按上游任务列表处理", en: "Could not verify follow status; continuing with the upstream task list" },
+    "engine.growthMissingTasks": { zh: "成长任务接口缺少 tasks 列表", en: "Growth task API response is missing the tasks list" },
+    "engine.rewardClaimed": { zh: ({ title, credit, energy }) => `${title}：已领奖，${credit} 积分 / ${energy} 能量`, en: ({ title, credit, energy }) => `${title}: claimed, ${credit} credits / ${energy} energy`, legacy: [/^(.+?)：已领奖，([\d.]+) 积分 \/ ([\d.]+) 能量$/] },
+    "engine.shareWaiting": { zh: "分享一个技能给好友：分享渠道已创建，等待上游计分", en: "Shared a skill with a friend: share channel created; waiting for upstream credit" },
+    "engine.shareDisappeared": { zh: "skill_share 在进度查询中消失", en: "skill_share disappeared from the progress response" },
+    "engine.shareNotCredited": { zh: "分享一个技能给好友：上游进度尚未落账，未领奖", en: "Shared a skill with a friend: not credited upstream yet; reward not claimed" },
+    "engine.shareOff": { zh: "自动分享技能已关闭；可在「任务」里手动执行", en: "Auto skill sharing is off; you can run it manually under Tasks" },
+    "engine.expertRecognized": { zh: ({ title }) => `${title}：已识别为专家任务，按真实 expertId 自动完成`, en: ({ title }) => `${title}: recognized as an expert task; completing automatically with the real expertId`, legacy: [/^(.+?)：已识别为专家任务，按真实 expertId 自动完成$/] },
+    "engine.unsupportedTask": { zh: ({ title, url }) => `${title}：尚未适配此任务${url ? `（${url}）` : ""}`, en: ({ title, url }) => `${title}: this task is not supported yet${url ? ` (${url})` : ""}`, legacy: [/^(.+?)：尚未适配此任务(?:（(.+)）)?$/] },
+    "engine.nightWait": { zh: "夜猫子任务：等待 23:00–08:00 时段", en: "Night-owl task: waiting for the 23:00–08:00 window" },
+    "engine.notAcceptable": { zh: ({ title, detail }) => `${title}：还不能接取${detail ? `（${detail}）` : ""}`, en: ({ title, detail }) => `${title}: not available to accept yet${detail ? ` (${detail})` : ""}`, legacy: [/^(.+?)：还不能接取(?:（(.+)）)?$/] },
+    "engine.acceptFailed": { zh: ({ code, detail }) => `${code} 接取失败：${detail}`, en: ({ code, detail }) => `Could not accept ${code}: ${detail}`, legacy: [/^(\S+) 接取失败：(.+)$/] },
+    "engine.missingAcceptReceipt": { zh: "响应缺少任务回执", en: "response is missing the task receipt" },
+    "engine.missingProgress": { zh: ({ code }) => `${code} 缺少有效进度信息`, en: ({ code }) => `${code} is missing valid progress data`, legacy: [/^(\S+) 缺少有效进度信息$/] },
+    "engine.reportedToday": { zh: ({ title, count }) => `${title}：今天已上报 ${count} 次，核对上游进度`, en: ({ title, count }) => `${title}: reported ${count} ${count === 1 ? "time" : "times"} today; checking upstream progress`, legacy: [/^(.+?)：今天已上报 (\d+) 次，核对上游进度$/] },
+    "engine.paceWait": { zh: ({ title, minutes }) => `${title}：要按真人节奏上报，约需 ${minutes} 分钟`, en: ({ title, minutes }) => `${title}: reports follow a human-like pace; about ${minutes} min`, legacy: [/^(.+?)：要按真人节奏上报，约需 (\d+) 分钟$/] },
+    "engine.reportedTotal": { zh: ({ title, count }) => `${title}：累计已上报 ${count} 次`, en: ({ title, count }) => `${title}: ${count} ${count === 1 ? "report" : "reports"} sent in total`, legacy: [/^(.+?)：累计已上报 (\d+) 次$/] },
+    "engine.progressDisappeared": { zh: ({ code }) => `${code} 在进度查询中消失`, en: ({ code }) => `${code} disappeared from the progress response`, legacy: [/^(\S+) 在进度查询中消失$/] },
+    "engine.progressPending": { zh: ({ title, current, target }) => `${title}：上游进度 ${current}/${target}，尚未达成，未领奖`, en: ({ title, current, target }) => `${title}: upstream progress ${current}/${target}; not reached, reward not claimed`, legacy: [/^(.+?)：上游进度 (\d+)\/(\d+)，尚未达成，未领奖$/] },
+    "engine.miniListFailed": { zh: ({ detail }) => `小程序任务列表读取失败：${detail}`, en: ({ detail }) => `Could not read the mini-program task list: ${detail}`, legacy: [/^小程序任务列表读取失败：([\s\S]+)$/] },
+    "engine.noNightTask": { zh: "当前任务中心没有夜猫子任务", en: "No night-owl task in the task center right now" },
+    "engine.reportPaused": { zh: ({ title, days }) => `${title}：连续 ${days} 天上报失败，已暂停自动上报；手动执行可重试`, en: ({ title, days }) => `${title}: reporting failed ${days} ${days === 1 ? "day" : "days"} in a row; auto-reporting paused (manual runs can retry)`, legacy: [/^(.+?)：连续 (\d+) 天上报失败，已暂停自动上报；手动执行可重试$/] },
+    "engine.campaignNone": { zh: "活动：当前不在活动期", en: "Campaigns: no campaign is active right now" },
+    "engine.campaignDone": { zh: ({ count }) => `活动：完成 ${count} 项`, en: ({ count }) => `Campaigns: ${count} completed` },
+    "engine.campaignClaimed": { zh: ({ count, earned }) => `领取 ${count} 项${earned ? ` +${earned} 积分` : ""}`, en: ({ count, earned }) => `claimed ${count}${earned ? `, +${earned} credits` : ""}` },
+    "engine.campaignPending": { zh: ({ count }) => `${count} 项待上游落账`, en: ({ count }) => `${count} awaiting upstream credit` },
+    "engine.campaignManual": { zh: ({ count }) => `${count} 项需手动`, en: ({ count }) => `${count} need manual action` },
+    "engine.campaignAppSkipped": { zh: ({ count }) => `${count} 项 App 对话按设置跳过`, en: ({ count }) => `${count} App chats skipped by setting` },
+    "engine.campaignSummary": { zh: ({ items }) => items.join("，"), en: ({ items }) => items.join(", ") },
+    "engine.campaignError": { zh: ({ detail }) => `活动执行失败：${detail}`, en: ({ detail }) => `Campaign run failed: ${detail}`, legacy: [/^活动执行失败：([\s\S]+)$/] },
+    "engine.campaignReadFailed": { zh: ({ detail }) => `活动任务读取失败：${detail}`, en: ({ detail }) => `Could not read campaign tasks: ${detail}`, legacy: [/^活动任务读取失败：([\s\S]+)$/] },
+    "engine.roundPartial": { zh: ({ items }) => `部分任务失败：${items.join("；")}`, en: ({ items }) => `Some tasks failed: ${items.join("; ")}`, legacy: [/^部分任务失败：([\s\S]+)$/] },
+    "engine.claimSummaryHead": { zh: ({ count }) => `本次领奖 ${count} 项`, en: ({ count }) => `Claimed ${count} ${count === 1 ? "reward" : "rewards"} this run` },
+    "engine.claimOpen": { zh: ({ count }) => `${count} 项未达成`, en: ({ count }) => `${count} not reached` },
+    "engine.claimManual": { zh: ({ count, items }) => `${count} 项尚未适配：${items.join("、")}`, en: ({ count, items }) => `${count} not supported yet: ${items.join(", ")}` },
+    "engine.claimStopped": { zh: ({ count }) => `${count} 项已暂停`, en: ({ count }) => `${count} paused` },
+    "engine.claimSummary": { zh: ({ items }) => items.join("；"), en: ({ items }) => items.join("; ") },
+    "engine.missingTaskCode": { zh: "单任务执行缺少任务码", en: "Single-task run is missing a task code" },
+    "engine.taskNotInList": { zh: ({ code }) => `任务 ${code} 不在当前任务列表`, en: ({ code }) => `Task ${code} is not in the current task list`, legacy: [/^任务 (\S+) 不在当前任务列表$/] },
+    "engine.singleStatus": { zh: ({ title, status }) => `${title}：${status}`, en: ({ title, status }) => `${title}: ${status}` },
+    "engine.singleClaimed": { zh: "已领奖", en: "reward claimed" },
+    "engine.singleDone": { zh: "已经领过", en: "already claimed" },
+    "engine.singleManual": { zh: "需要手动完成", en: "needs manual completion" },
+    "engine.singleSkip": { zh: "当前不处理", en: "skipped for now" },
+    "engine.singleOpen": { zh: "未达成，未领奖", en: "not reached; reward not claimed" },
+    "engine.intlNoSweep": { zh: "国际版没有可补领的成长任务", en: "International has no growth tasks to re-claim" },
+    "engine.sweepTaskFailed": { zh: ({ code, detail }) => `${code} 补领失败：${detail}`, en: ({ code, detail }) => `Could not re-claim ${code}: ${detail}`, legacy: [/^(\S+) 补领失败：([\s\S]+)$/] },
+    "engine.campaignFailure": { zh: ({ detail }) => `活动：${detail}`, en: ({ detail }) => `Campaigns: ${detail}`, legacy: [/^活动：([\s\S]+)$/] },
+    "engine.campaignSweepFailed": { zh: ({ detail }) => `活动补领失败：${detail}`, en: ({ detail }) => `Campaign re-claim failed: ${detail}`, legacy: [/^活动补领失败：([\s\S]+)$/] },
+    "engine.sweepAccepted": { zh: ({ accepted }) => `补领：接取 ${accepted} 项`, en: ({ accepted }) => `Re-claim: ${accepted} accepted` },
+    "engine.sweepClaimed": { zh: ({ count, credit, energy }) => `领取 ${count} 项${credit ? ` +${credit} 积分` : ""}${energy ? ` / ${energy} 能量` : ""}`, en: ({ count, credit, energy }) => `claimed ${count}${credit || energy ? ` (${[credit ? `+${credit} credits` : "", energy ? `${energy} energy` : ""].filter(Boolean).join(" / ")})` : ""}` },
+    "engine.sweepFailed": { zh: ({ count }) => `${count} 项失败`, en: ({ count }) => `${count} failed` },
+    "engine.sweepSummary": { zh: ({ items }) => items.join("；"), en: ({ items }) => items.join("; ") },
+    "engine.sweepHadFailures": { zh: ({ items }) => `补领有失败：${items.join("；")}`, en: ({ items }) => `Re-claim had failures: ${items.join("; ")}`, legacy: [/^补领有失败：([\s\S]+)$/] },
+    "engine.taskFailed": { zh: ({ code, detail }) => `${code}：${detail}`, en: ({ code, detail }) => `${code}: ${detail}`, legacy: [/^([A-Za-z0-9_.-]+)：([\s\S]+)$/] },
+    "engine.streakNotConfirmed": { zh: "活跃已上报，但上游连登仍为 0，尚未确认生效", en: "Activity was reported, but the upstream streak is still 0; not confirmed yet" },
+    "engine.activityEffective": { zh: ({ where, days }) => `${where}活跃已生效，连续 ${days} 天`, en: ({ where, days }) => `${where} activity is active; ${days}-day streak`, legacy: [/^(国际版|国内版|国内)活跃已生效，连续 (\d+) 天$/] },
+    "engine.webOff": { zh: "国际版网页会话已关闭", en: "WorkBuddy AI web session is turned off" },
+    "engine.webPaused": { zh: ({ detail }) => `国际版网页会话今天已暂停：${detail}`, en: ({ detail }) => `WorkBuddy AI web session is paused today: ${detail}`, legacy: [/^国际版网页会话今天已暂停：([\s\S]+)$/] },
+    "engine.webCleanupStop": { zh: "结束会话", en: "End sessions" },
+    "engine.webCleanupDelete": { zh: "删除未完成会话", en: "Delete unfinished sessions" },
+    "engine.webCleanupUnconfirmed": { zh: ({ missing }) => `国际版网页会话远程清理未确认（${Array.isArray(missing) ? missing.join("、") : missing}）；如网页仍有活跃会话，请在 workbuddy.ai 手动结束`, en: ({ missing }) => `Remote cleanup for the WorkBuddy AI web session is not confirmed (${Array.isArray(missing) ? missing.join(", ") : missing}); if active sessions remain on the web, end them manually at workbuddy.ai`, legacy: [/^国际版网页会话远程清理未确认（(.+?)）；如网页仍有活跃会话，请在 workbuddy\.ai 手动结束$/] },
+    "engine.webMissingKey": { zh: "国际版网页会话缺少 CODEBUDDY_API_KEY，今天的自动网页会话已暂停", en: "WorkBuddy AI web session is missing CODEBUDDY_API_KEY; today's automatic web session is paused" },
+    "engine.webFallback": { zh: ({ model, detail, fallback }) => `国际版网页会话用 ${model} 没跑完（${detail}），改用 ${fallback}`, en: ({ model, detail, fallback }) => `WorkBuddy AI web session did not finish with ${model} (${detail}); falling back to ${fallback}`, legacy: [/^国际版网页会话用 (.+?) 没跑完（([\s\S]+)），改用 (.+)$/] },
+    "engine.webDone": { zh: ({ model, why, seconds }) => `国际版网页会话已跑完（${model}${why ? `，${why}` : ""}，${seconds} 秒），每日活跃奖励通常次日凌晨到账`, en: ({ model, why, seconds }) => `WorkBuddy AI web session finished (${model}${why ? `, ${why}` : ""}; ${seconds}s). The daily activity reward usually arrives early the next morning.`, legacy: [/^国际版网页会话已跑完（([^，]+?)(?:，(.+?))?，(\d+) 秒），每日活跃奖励通常次日凌晨到账$/] },
+    "engine.traveling": { zh: "猫猫正在旅行", en: "Buddy is traveling" },
+    "engine.travelArrived": { zh: "猫猫已归来，旅行奖励待领取", en: "Buddy is back; travel reward ready to claim" },
+    "engine.travelUnknown": { zh: "旅行状态无法确认", en: "travel status could not be confirmed" },
+    "engine.buddySkipped": { zh: ({ reason }) => `Buddy 盲盒：${reason}，跳过开盒`, en: ({ reason }) => `Buddy blind box: ${reason}; skipped`, legacy: [/^Buddy 盲盒：(.+?)，跳过开盒$/] },
+    "engine.buddyNoEnergy": { zh: "成长能量不足以开启 Buddy 盲盒", en: "Not enough growth energy to open a Buddy blind box" },
+    "engine.newBuddy": { zh: "新 Buddy", en: "New Buddy" },
+    "engine.buddyOpened": { zh: ({ count, names }) => `Buddy 盲盒：开启 ${count} 个（${Array.isArray(names) ? names.join("、") : names}）`, en: ({ count, names }) => `Buddy blind box: opened ${count} (${Array.isArray(names) ? names.join(", ") : names})`, legacy: [/^Buddy 盲盒：开启 (\d+) 个（(.+)）$/] },
+    "engine.noTravelBuddy": { zh: "还没有可旅行的猫猫，跳过", en: "No Buddy is available to travel yet; skipped" },
+    "engine.noTravelReward": { zh: "没有可领取的旅行奖励，本轮跳过", en: "No travel rewards to claim; skipped this run" },
+    "engine.travelClaimed": { zh: ({ credit }) => `猫猫归来：已领取 ${credit} 积分`, en: ({ credit }) => `Buddy returned: claimed ${credit} credits`, legacy: [/^猫猫归来：已领取 ([\d.]+) 积分$/] },
+    "engine.unknownTravelState": { zh: ({ state }) => `未知猫猫状态：${state}`, en: ({ state }) => `Unknown Buddy state: ${state}`, legacy: [/^未知猫猫状态：(.+)$/] },
+    "engine.travelDoneToday": { zh: "猫猫今日旅行已完成", en: "Today's Buddy travel is already done" },
+    "engine.travelNoDestination": { zh: "旅行配置没有可用目的地", en: "Travel configuration has no available destination" },
+    "engine.travelStarted": { zh: ({ location }) => `猫猫已出发：${location}`, en: ({ location }) => `Buddy set off: ${location}`, legacy: [/^猫猫已出发：(.+)$/] },
+    "engine.compNone": { zh: "官方补偿：当前没有补偿活动", en: "Official compensation: no compensation event right now" },
+    "engine.compClaimed": { zh: "官方补偿：已经领取", en: "Official compensation: already claimed" },
+    "engine.compZero": { zh: "官方补偿：没有可领额度", en: "Official compensation: no amount to claim" },
+    "engine.compClaimedAmount": { zh: ({ credit }) => `官方补偿：已领取 ${credit} 积分`, en: ({ credit }) => `Official compensation: claimed ${credit} credits`, legacy: [/^官方补偿：已领取 ([\d.]+) 积分$/] },
+    "engine.makeupSigned": { zh: ({ date }) => `已使用 1 张补签卡补签 ${date}`, en: ({ date }) => `Used 1 make-up card to sign in for ${date}`, legacy: [/^已使用 1 张补签卡补签 (\d{4}-\d{2}-\d{2})$/] },
+    "engine.streakRedeemed": { zh: ({ tier }) => `已兑换连登 ${tier} 档位`, en: ({ tier }) => `Redeemed streak tier ${tier}`, legacy: [/^已兑换连登 (\d+d) 档位$/] },
+    "engine.lotteryClosed": { zh: "成长抽奖未开放，已跳过", en: "Growth lottery is not open; skipped" },
+    "engine.prizeFallback": { zh: "奖品名称未返回", en: "Prize name not returned" },
+    "engine.lotteryDraw": { zh: ({ draw, total, prize, physical }) => `成长抽奖 ${draw}/${total}：${prize}${physical ? "（实物奖，请到成长中心填写收件信息）" : ""}`, en: ({ draw, total, prize, physical }) => `Growth lottery ${draw}/${total}: ${prize}${physical ? " (physical prize; enter shipping details in the Growth Center)" : ""}`, legacy: [/^成长抽奖 (\d+)\/(\d+)：([\s\S]+?)(（实物奖，请到成长中心填写收件信息）)?$/] },
+    "engine.giftClaimed": { zh: ({ title, credit }) => `${title}：已领取 ${credit} 积分`, en: ({ title, credit }) => `${title}: claimed ${credit} credits`, legacy: [/^(新手礼包)：已领取 ([\d.]+) 积分$/] },
+    "engine.giftClaimError": { zh: ({ title, detail }) => `${title}：${detail}`, en: ({ title, detail }) => `${title}: ${detail}`, legacy: [/^(新手礼包)：([\s\S]+)$/] },
+    "engine.lotteryChecked": { zh: "连登兑换、补签与抽奖检查完毕", en: "Streak redemptions, make-up sign-ins and lottery checked" },
+    "engine.actionOutcome": { zh: ({ name, label, outcome, detail }) => `${name} ${outcome}：${detail}`, en: ({ name, label, outcome, detail }) => `${label || name} ${outcome}: ${detail}` },
+    "engine.outcomePartial": { zh: "部分失败", en: "partially failed" },
+    "engine.outcomeLimited": { zh: "被限流", en: "was rate-limited" },
+    "engine.outcomeFailed": { zh: "失败", en: "failed" },
+    "engine.roundLimited": { zh: ({ partial, items }) => `本轮有${partial ? "部分" : ""}被限流的项目：${items.join("、")}；详见执行记录`, en: ({ partial, items }) => `${partial ? "Some tasks were" : "Tasks were"} rate-limited this round: ${items.join(", ")}; see the run history`, legacy: [/^本轮有(部分)?被限流的项目：(.+)；详见执行记录$/] },
+    "engine.roundFailed": { zh: ({ partial, items }) => `本轮有${partial ? "部分" : ""}失败的项目：${items.join("、")}；详见执行记录`, en: ({ partial, items }) => `${partial ? "Some tasks" : "Tasks"} failed this round: ${items.join(", ")}; see the run history`, legacy: [/^本轮有(部分)?失败的项目：(.+)；详见执行记录$/] },
+
+    // Runner logs and page actions
+    "runner.restartInterrupted": { zh: "服务重启中断了执行；定时任务会在重试窗口补跑", en: "The service restarted and interrupted this run; scheduled tasks will catch up within the retry window" },
+    "runner.settingsObject": { zh: "设置应为对象", en: "Settings must be an object" },
+    "runner.networkNotice": { zh: ({ realms, time, detail }) => `${Array.isArray(realms) ? realms.join("、") : realms}：${time ? `暂停至 ${time}；` : ""}${detail || "手动执行仍可用"}`, en: ({ realms, time, detail }) => `${Array.isArray(realms) ? realms.join(", ") : realms}: ${time ? `paused until ${time}; ` : ""}${detail || "manual runs still work"}` },
+    "runner.networkNoticeMulti": { zh: ({ items }) => items.join("；"), en: ({ items }) => items.join("; ") },
+    "label.webSession": { zh: "国际版网页会话", en: "WorkBuddy AI web session" },
+    "runner.notPageDir": { zh: "不是 WorkBuddy Plus 的页面目录", en: "Not a WorkBuddy Plus page directory" },
+    "runner.snapshotFailed": { zh: "当前页面快照写入失败", en: "Could not write the current page snapshot" },
+    "runner.unknownRealm": { zh: "未知的登录版本", en: "Unknown sign-in edition" },
+    "runner.invalidAccount": { zh: "请选择有效的重登账号", en: "Choose a valid account to sign in again" },
+    "runner.invalidBrowserOption": { zh: "无效的浏览器选择", en: "Invalid browser option" },
+    "runner.loginInProgress": { zh: "已有其他登录正在进行，请先完成它", en: "Another sign-in is already in progress; finish it first" },
+    "runner.noMagpieCommand": { zh: "找不到 magpie 命令，请在 Magpie 的供应商页登录 WorkBuddy", en: "Could not find the magpie command; sign in to WorkBuddy on Magpie's provider page" },
+    "runner.noAccountList": { zh: "无法读取 Magpie 账号列表，请在供应商页检查", en: "Could not read Magpie's account list; check the provider page" },
+    "runner.accountUnavailable": { zh: "账号不存在、已被 Magpie 停用或版本不匹配，请刷新账号列表", en: "Account does not exist, is disabled in Magpie, or the version does not match; refresh the account list" },
+    "runner.credentialsSaved": { zh: "新登录凭据已保存，请先刷新看板核验登录状态，或到 Magpie 供应商页检查", en: "New sign-in credentials were saved; refresh the dashboard to verify sign-in or check Magpie's provider page" },
+    "runner.noLoginDir": { zh: "无法确认 Magpie 登录目录，请更新 Magpie 或在供应商页重登", en: "Could not confirm Magpie's sign-in directory; update Magpie or sign in again on the provider page" },
+    "runner.magpieExit": { zh: ({ code }) => `magpie 退出码 ${code}`, en: ({ code }) => `magpie exited with code ${code}`, legacy: [/^magpie 退出码 (\d+)$/] },
+    "runner.otherAccount": { zh: "浏览器登录了其他账号，目标账号未确认恢复。请在无痕窗口打开新的登录地址。", en: "The browser signed in to a different account; the target account is not confirmed recovered. Open the new sign-in address in a private window." },
+    "runner.reloginIncomplete": { zh: "Magpie 重登未完成，请检查官方供应商页（需支持 --account 和 --no-open）。", en: "Magpie sign-in did not finish; check the official provider page (it must support --account and --no-open)." },
+    "runner.reloginUnconfirmed": { zh: "Magpie 已结束登录，但目标账号的新凭据尚未确认，请核对官方供应商页。", en: "Magpie finished sign-in, but new credentials for the target account are not confirmed yet; check the official provider page." },
+    "runner.snapshotTargetFailed": { zh: ({ index, code }) => `快照目标 ${index} 写入失败：${code}`, en: ({ index, code }) => `Could not write snapshot target ${index}: ${code}`, legacy: [/^快照目标 (\d+) 写入失败：(.+)$/] },
+    "runner.accountDisabledOrUnreadable": { zh: "账号已停用或无法读取 Magpie 账号开关", en: "Account is disabled or Magpie's account switches could not be read" },
+    "runner.invalidAccounts": { zh: "账号列表无效", en: "Invalid account list" },
+    "runner.backfillClosedDaysOnly": { zh: "历史回填只读取已结束的日期", en: "Backfill only reads completed days" },
+    "runner.backfillRunning": { zh: "正在补读历史用量", en: "Usage history backfill is already running" },
+    "runner.backfillThrottled": { zh: "刚检查过这个区间，请稍后再试", en: "This range was just checked; try again later" },
+    "runner.noBrowser": { zh: "无法打开浏览器", en: "Could not open the browser" },
+    "runner.requestExpired": { zh: "页面请求已过期", en: "Page request expired" },
+    "runner.oldRequestUnconfirmed": { zh: "旧请求的执行结果无法确认；本次没有重发", en: "The older request's result cannot be confirmed; it was not sent again" },
+    "runner.accountMissing": { zh: "账号不存在", en: "Account does not exist" },
+    "runner.invalidActions": { zh: "无效的操作", en: "Invalid action" },
+    "runner.invalidTask": { zh: "无效的任务", en: "Invalid task" },
+    "runner.noBuddyAccounts": { zh: "没有选择可开盲盒的账号", en: "No accounts selected for opening blind boxes" },
+    "runner.accountsUnavailable": { zh: "所选账号不存在或已停用", en: "Selected accounts do not exist or are disabled" },
+    "runner.accountsBusy": { zh: "所选账号已有任务正在执行或排队", en: "A selected account already has a task running or queued" },
+    "runner.nothingToRetry": { zh: "没有需要重试的操作", en: "Nothing to retry" },
+    "runner.skipDisabled": { zh: "账号已停用或登录已变更，跳过本次操作", en: "Account disabled or sign-in changed; skipping this action" },
+    "runner.stopUnreadable": { zh: "无法读取 Magpie 账号开关，停止后续操作", en: "Could not read Magpie's account switches; stopping subsequent actions" },
+    "runner.stopDisabled": { zh: "账号已停用或登录已变更，停止后续操作", en: "Account disabled or sign-in changed; stopping subsequent actions" },
+    "runner.notRunning": { zh: "该执行记录未在运行", en: "This run is not running" },
+    "runner.userStopped": { zh: "用户停止了执行", en: "Stopped by user" },
+    "runner.syncPausedSkip": { zh: "账号同步已暂停定时，跳过后续操作", en: "Account sync paused schedules; skipping remaining actions" },
+    "runner.tasksPausedSkip": { zh: "任务已暂停，跳过后续操作", en: "Tasks are paused; skipping remaining actions" },
+    "runner.startAction": { zh: ({ action }) => `开始${action}`, en: ({ action }) => `Starting ${action}`, legacy: [/^开始(全部任务|连登活跃|成长任务|补领奖励|单项任务|猫猫旅行|Buddy 盲盒|官方补偿|连登福利|夜猫子|网页会话|状态查询)$/] },
+    "runner.restrictionCleared": { zh: "账号限制标记已清除", en: "Account restriction flag cleared" },
+    "runner.networkRecovered": { zh: "网络/代理已恢复，自动任务暂停已解除", en: "Network/proxy recovered; automatic task pause lifted" },
+    "runner.networkPausedUntil": { zh: ({ count, time }) => `网络/代理连续失败 ${count} 次，自动任务暂停到 ${time}；手动执行仍可`, en: ({ count, time }) => `Network/proxy failed ${count} times in a row; automatic tasks paused until ${time}; manual runs still work`, legacy: [/^网络\/代理连续失败 (\d+) 次，自动任务暂停到 (.+?)；手动执行仍可$/] },
+    "runner.networkFailure": { zh: ({ action, count, max, detail, diagnostic }) => `${action}网络/代理失败（${count}/${max}）：${detail}${diagnostic ? `（${diagnostic}）` : ""}`, en: ({ action, count, max, detail, diagnostic }) => `${action}: network/proxy failure (${count}/${max}): ${detail}${diagnostic ? ` (${diagnostic})` : ""}`, legacy: [/^(.+?)网络\/代理失败（(\d+)\/(\d+)）：([\s\S]+)$/] },
+    "runner.restricted": { zh: ({ action, detail }) => `${action}被上游限制：${detail}；今天暂停这个账号的自动任务`, en: ({ action, detail }) => `${action} was restricted by upstream: ${detail}; automatic tasks for this account are paused for today`, legacy: [/^(.+?)被上游限制：([\s\S]+)；今天暂停这个账号的自动任务$/] },
+    "runner.actionOutcome": { zh: ({ action, label, outcome, detail }) => `${action} ${outcome}：${detail}`, en: ({ action, label, outcome, detail }) => `${label || action} ${outcome}: ${detail}` },
+    "runner.notDispatched": { zh: ({ action }) => `${action}未下发，夜间窗口内稍后重试`, en: ({ action }) => `${action} not dispatched; will retry later in the night window`, legacy: [/^(.+?)未下发，夜间窗口内稍后重试$/] },
+    "runner.actionDone": { zh: ({ action }) => `${action}已完成`, en: ({ action }) => `${action} completed`, legacy: [/^(.+?)已完成$/] },
+
+    // Client network errors
+    "client.rateLimited": { zh: ({ path }) => `${path}: 上游限流（HTTP 429），稍后会自动重试`, en: ({ path }) => `${path}: upstream rate limit (HTTP 429); retrying automatically later`, legacy: [/^(\S+): 上游限流（HTTP 429），稍后会自动重试$/] },
+    "client.proxyNeedsBun": { zh: "HTTP 代理需要使用 Bun 启动 WorkBuddy Plus", en: "HTTP proxy requires starting WorkBuddy Plus with Bun" },
+    "client.proxyUnreachable": { zh: ({ host, code }) => `HTTP 代理无法连接 ${host}（${code}）。请检查代理节点和分流；可直连时，到设置清空对应代理再刷新。`, en: ({ host, code }) => `Cannot connect to the HTTP proxy for ${host} (${code}). Check the proxy node and routing rules; if direct access works, clear the matching proxy in Settings and refresh.`, legacy: [/^HTTP 代理无法连接 (\S+)（(.+?)）。请检查代理节点和分流；可直连时，到设置清空对应代理再刷新。$/] },
+    "client.proxyConnect": { zh: ({ host }) => `代理 ${host} 连不上，检查代理设置或清空代理`, en: ({ host }) => `Cannot connect to proxy ${host}; check the proxy settings or clear the proxy`, legacy: [/^代理 (\S+) 连不上，检查代理设置或清空代理$/] },
+    "client.httpError": { zh: ({ path, status, detail }) => `${path}: HTTP ${status}，${detail}`, en: ({ path, status, detail }) => `${path}: HTTP ${status}: ${detail}`, legacy: [/^(\S+): HTTP (\d{3})，([\s\S]+)$/] },
+    "client.httpNotJson": { zh: ({ path, status, type }) => `${path}: HTTP ${status}，上游返回 ${type || "未知类型"}，不是 JSON`, en: ({ path, status, type }) => `${path}: HTTP ${status}; upstream returned ${type || "an unknown content type"} instead of JSON`, legacy: [/^(\S+): HTTP (\d{3})，上游返回 (.+)，不是 JSON$/] },
+
+    // Board read errors and labels
+    "board.packageFallback": { zh: "积分包", en: "Credit package" },
+    "board.enterpriseQuota": { zh: "企业月度额度", en: "Enterprise monthly quota" },
+    "board.creditsMissingAccounts": { zh: "积分接口缺少 Accounts 列表", en: "Credits API response is missing the Accounts list" },
+    "board.enterpriseUsageMissingData": { zh: "企业每日用量接口缺少 data 列表", en: "Enterprise daily usage API response is missing the data list" },
+    "board.usageMissingData": { zh: "用量接口缺少 data 列表", en: "Usage API response is missing the data list" },
+    "board.unknownModel": { zh: "未知", en: "Unknown" },
+    "board.taskUnsupportedNote": { zh: "尚未适配此任务，欢迎到 GitHub 提 issue", en: "This task is not supported yet; feel free to open a GitHub issue" },
+    "board.growthMissingTasks": { zh: "成长任务接口缺少 tasks 列表", en: "Growth task API response is missing the tasks list" },
+
+    // Storage validation and account switches
+    "storage.recoveredState": { zh: "WorkBuddy Plus：已恢复状态文件，原文件已备份。", en: "WorkBuddy Plus: restored the state file; the original is backed up." },
+    "storage.unreadableState": { zh: "WorkBuddy Plus：状态记录无法读取，原文件已备份；今天的自动任务暂停，明天恢复。", en: "WorkBuddy Plus: the state file could not be read; the original is backed up, and today's automatic tasks are paused until tomorrow." },
+    "storage.accountSwitchUnreadable": { zh: "无法读取 Magpie 账号开关", en: "Could not read Magpie's account switches" },
+    "storage.accountSwitchInvalid": { zh: "Magpie 账号开关格式无效", en: "Invalid format for Magpie's account switches" },
+    "storage.invalidScheduleCategory": { zh: "定时任务类别无效", en: "Invalid schedule category" },
+    "storage.invalidScheduleTimes": { zh: "时间应为 HH:MM，每类最多 24 个；留空可关闭该类定时", en: "Times must be HH:MM, at most 24 per category; leave empty to turn that category off" },
+    "storage.invalidConfigBasic": { zh: "开关、代理或 Magpie 路径无效", en: "Invalid switch, proxy, or Magpie path" },
+    "storage.proxyScheme": { zh: "代理需要 http:// 或 https:// 地址", en: "Proxy must be an http:// or https:// address" },
+    "storage.invalidIntlProxy": { zh: "国际版代理无效", en: "Invalid International proxy" },
+    "storage.intlProxyScheme": { zh: "国际版代理需要 http:// 或 https:// 地址，或留空 / direct", en: "The International proxy needs an http:// or https:// address, or leave it empty / direct" },
+    "storage.timezoneRequired": { zh: "请填写任务时区", en: "Enter a task timezone" },
+    "storage.invalidTimezone": { zh: "任务时区无效，请填写如 Asia/Tokyo 的时区名称", en: "Invalid task timezone; enter a timezone name such as Asia/Tokyo" },
+    "storage.invalidIntlEnabled": { zh: "国际版定时开关无效", en: "Invalid International schedule switch" },
+    "storage.invalidIntlWeb": { zh: "国际版网页会话开关无效", en: "Invalid International web session switch" },
+    "storage.invalidCampaignApp": { zh: "活动 App 对话开关无效", en: "Invalid campaign App chat switch" },
+    "storage.invalidBuddyAuto": { zh: "自动开盲盒开关无效", en: "Invalid auto blind box switch" },
+    "storage.invalidSkillShare": { zh: "自动分享技能开关无效", en: "Invalid auto skill share switch" },
+    "storage.invalidConcurrency": { zh: "账号并发应为 1–3", en: "Account concurrency must be 1–3" },
+    "storage.invalidTasksCacheTtl": { zh: "任务列表缓存应为 0–120 秒", en: "Task list cache must be 0–120 seconds" },
+    "storage.invalidProgressCacheHours": { zh: "展示进度缓存应为 0–24 小时", en: "Displayed progress cache must be 0–24 hours" },
+    "storage.invalidSpread": { zh: "随机错开应为 0–60 分钟", en: "Random spread must be 0–60 minutes" },
+    "storage.invalidDisabledAccounts": { zh: "账号停用列表无效", en: "Invalid disabled account list" },
+    "storage.invalidPausedAccounts": { zh: "暂停任务列表无效", en: "Invalid paused task list" },
+    "storage.invalidIntlWebModel": { zh: "国际版网页会话模型无效", en: "Invalid International web session model" },
+    "storage.invalidBoardAuto": { zh: "看板自动刷新开关无效", en: "Invalid dashboard auto-refresh switch" },
+    "storage.invalidNavOrder": { zh: "导航顺序无效", en: "Invalid navigation order" },
+    "storage.proxyChanged": { zh: "代理设置已更改，请刷新后重试，或填写完整地址", en: "Proxy settings changed; refresh and try again, or enter the full address" },
+
+    // HTTP service
+    "server.localOnly": { zh: "只接受本机访问", en: "Local access only" },
+    "server.crossSite": { zh: "拒绝跨站请求", en: "Cross-site requests are rejected" },
+    "server.notFound": { zh: "未知地址", en: "Not found" },
+    "server.invalidJson": { zh: "请求内容不是有效的 JSON", en: "Request body is not valid JSON" },
+    "server.missingHeader": { zh: "缺少操作请求头", en: "Missing operation request header" },
+    "server.tooLarge": { zh: "请求过大", en: "Request too large" },
+    "server.invalidAccounts": { zh: "账号列表无效", en: "Invalid account list" },
+    "server.alreadyVersion": { zh: ({ version }) => `当前服务已是 ${version}`, en: ({ version }) => `The service is already at ${version}`, legacy: [/^当前服务已是 (.+)$/] },
+    "server.handoffBusy": { zh: "有任务正在执行，稍后再换新版本", en: "A task is running; try switching versions later" },
+    "server.portTaken": { zh: ({ port, why }) => `端口 ${port} 无法使用（${why}），也没有 WorkBuddy Plus 在上面应答：可能被其他程序占用，或在 Windows 系统保留的端口范围内（netsh interface ipv4 show excludedportrange protocol=tcp 可查看）。换一个端口：magpie plugin options <magpie plugin list 中的插件名> '{"port":4389}'，或设置环境变量 WORKBUDDY_PLUS_PORT`, en: ({ port, why }) => `Port ${port} is unavailable (${why}) and no WorkBuddy Plus is answering on it: another program may be using it, or it may be in a Windows reserved port range (check with netsh interface ipv4 show excludedportrange protocol=tcp). Use another port: magpie plugin options <plugin name from magpie plugin list> '{"port":4389}', or set WORKBUDDY_PLUS_PORT` },
+    "server.legacyLockNeedsFlock": { zh: "恢复旧锁需要 Linux 的 flock", en: "Recovering the legacy lock requires Linux flock" },
+    "server.legacyLockMissing": { zh: "没有可恢复的旧版后台锁目录", en: "No legacy backend lock directory to recover" },
+    "server.legacyLockInUse": { zh: "仍在使用数据目录：先停止所有共用该目录的后台", en: "Data directory is still in use: stop every backend sharing it first" },
+    "server.legacyLockUnrecognized": { zh: "不是可识别的旧版后台锁，未移动任何文件", en: "Not a recognizable legacy backend lock; no files were moved" },
+    "server.legacyLockAlive": { zh: "旧版后台可能仍在使用数据目录，未移动锁", en: "The legacy backend may still be using the data directory; the lock was not moved" },
+    "server.standby": { zh: ({ port }) => `端口 ${port} 已有 WorkBuddy Plus 在运行，本进程待命，等它退出后接手`, en: ({ port }) => `Port ${port} already has WorkBuddy Plus running; this process is standing by to take over when it exits` },
+    "server.lockFailed": { zh: ({ reason }) => `WorkBuddy Plus 无法锁定数据目录（${reason}）`, en: ({ reason }) => `WorkBuddy Plus could not lock the data directory (${reason})` },
+    "server.dirInUse": { zh: "WorkBuddy Plus 数据目录已被另一个后台使用：请让 Magpie 和后台使用同一端口，或为不同实例分别设置 WORKBUDDY_PLUS_DIR。", en: "The WorkBuddy Plus data directory is already used by another backend: have Magpie and the backend use the same port, or set WORKBUDDY_PLUS_DIR separately for each instance." },
+    "server.legacyLockNotice": { zh: "发现旧版后台锁。仅在确认所有共用此数据目录的旧后台都已停止后，才可移走旧的 .service-lock 目录再启动；不需要删除配置或状态文件。", en: "Legacy backend lock found. Only after confirming every old backend sharing this data directory has stopped may you move the old .service-lock directory and start; there is no need to delete config or state files." },
+    "server.handoffExit": { zh: ({ version }) => `WorkBuddy Plus ${version}：插件已更新到新版本，本进程退出，由新版接手`, en: ({ version }) => `WorkBuddy Plus ${version}: the plugin has been updated; this process is exiting for the new version to take over`, legacy: [/^WorkBuddy Plus (\S+)：插件已更新到新版本，本进程退出，由新版接手$/] },
+
+    // Plugin host and MCP
+    "index.noResponse": { zh: ({ base, log, win32 }) => `后台无响应：访问 ${base} 超时，请查看 ${log}。${win32 ? "若端口仍在监听且本机 TCP 测试失败，请检查 Windows 防火墙或终端安全软件对 magpie-bun.exe 的规则。" : ""}`, en: ({ base, log, win32 }) => `Backend not responding: timed out accessing ${base}; see ${log}.${win32 ? " If the port is still listening and local TCP tests fail, check Windows Firewall or endpoint security rules for magpie-bun.exe." : ""}` },
+    "index.serviceNotStarted": { zh: ({ file }) => `后台服务未启动，请查看 ${file}`, en: ({ file }) => `Backend service did not start; see ${file}`, legacy: [/^后台服务未启动，请查看 (.+)$/] },
+    "index.backendHttp": { zh: ({ status }) => `后台服务返回 HTTP ${status}`, en: ({ status }) => `Backend service returned HTTP ${status}`, legacy: [/^后台服务返回 HTTP (\d+)$/] },
+    "index.faultUnresponsive": { zh: "后台无响应", en: "Backend not responding" },
+    "index.faultStartFailed": { zh: "后台启动失败", en: "Backend failed to start" },
+    "index.faultBlockedUnresponsive": { zh: "后台没有响应，暂时不能操作", en: "The backend is not responding; actions are unavailable for now" },
+    "index.faultBlockedNotRunning": { zh: "当前没有后台在运行", en: "No backend is currently running" },
+    "index.handoffFailed": { zh: "未能自动交接旧后台，请按页面提示处理。", en: "Could not hand off the old backend automatically; follow the page instructions." },
+    "index.connectionReset": { zh: ({ log }) => `后台连接被重置：请查看 ${log}。`, en: ({ log }) => `The backend connection was reset; see ${log}.`, legacy: [/^后台连接被重置：请查看 (.+)。$/] },
+    "index.versionUnconfirmed": { zh: ({ base }) => `无法确认 ${base} 上的后台版本，未请求交接。`, en: ({ base }) => `Could not confirm the backend version at ${base}; handoff was not requested.`, legacy: [/^无法确认 (.+) 上的后台版本，未请求交接。$/] },
+    "mcp.syncNow.description": { zh: "按照本机已保存的主从角色立即同步 WorkBuddy 账号；不会开启已关闭的同步、切换角色，也不会返回凭据。", en: "Immediately sync WorkBuddy accounts using the local master/follower role; does not enable disabled sync, switch roles, or return credentials." },
+    "mcp.status.description": { zh: "WorkBuddy Plus 的国内版与国际版账号、执行记录、定时设置。成长任务、猫猫旅行、连登福利；本机面板默认 http://127.0.0.1:3439（端口可在插件选项 port 中修改）。不会返回登录密钥。", en: "WorkBuddy Plus accounts for WorkBuddy China and WorkBuddy AI, run history, and schedule settings. Growth tasks, Buddy travel, and streak rewards. The local panel defaults to http://127.0.0.1:3439 (change the port with the plugin option port). Never returns sign-in secrets." },
+    "mcp.run.description": { zh: "启动 WorkBuddy Plus 账号操作（国内版与国际版），返回执行编号，随后用 status 查看结果。all 包含连登活跃、成长任务、猫猫旅行和连登福利（国际版另含领每日活跃奖励的网页会话；web 只跑这次网页会话，每天一次）。国内个人账号可用 buddy 消耗成长能量开盲盒，用 compensation 查询并领取官方补偿。两版每日签到均由 Magpie 官方 WorkBuddy 插件负责。", en: "Start WorkBuddy Plus account actions for WorkBuddy China and WorkBuddy AI and return a run ID; check the result with status. all includes streak activity, growth tasks, Buddy travel, and streak rewards (International also runs the web session for the daily activity reward; web runs only that session, once a day). Personal China accounts can use buddy to spend growth energy on a blind box and compensation to check and claim official compensation. Magpie's official WorkBuddy plugin handles daily check-in for both editions." },
+    "mcp.run.accounts": { zh: "status 返回的账号 id；不填代表全部已启用账号", en: "Account IDs returned by status; omit to use all enabled accounts" },
+    "mcp.run.task": { zh: "action=task 时的任务码，来自 board 的任务列表", en: "Task code for action=task, from the board task list" },
+    "mcp.board.description": { zh: "WorkBuddy Plus 国内版与国际版账号的积分余额与积分包到期、近 7 天官方用量、猫猫旅行状态和连登天数。余额约每 3 分钟、近 7 天用量约每 15 分钟刷新；不会返回登录密钥。", en: "Credit balances and package expirations for WorkBuddy Plus accounts in WorkBuddy China and WorkBuddy AI, official usage for the last 7 days, Buddy travel status, and streak days. Balances refresh about every 3 minutes and last-7-day usage about every 15 minutes. Never returns sign-in secrets." },
+    "mcp.schedules.description": { zh: "查看或开关 WorkBuddy Plus 的定时执行：enabled 是国内版的定时，intlEnabled 是国际版的定时，关掉只停定时、手动执行不受影响。国内版与国际版各有自己的时段（schedules 与 intlSchedules），在本机面板或 Magpie 页面的「设置」中调整，已开始的手动任务不受开关影响。", en: "View or toggle WorkBuddy Plus schedules: enabled is the China schedule and intlEnabled is the International schedule; turning one off pauses only its schedule, not manual runs. China and International each have their own times (schedules and intlSchedules), adjusted under Settings in either panel. Manual runs already started are not affected by these switches." },
+
+    // Web session, campaigns, skills, models, events, usage history, sync
+    "webagent.why.setting": { zh: "设置指定", en: "set in settings" },
+    "webagent.why.free": { zh: "当前免费", en: "currently free" },
+    "webagent.why.noFree": { zh: "没有免费模型", en: "no free model" },
+    "webagent.why.fallback": { zh: "备用", en: "fallback" },
+    "webagent.notJson": { zh: ({ status }) => `网页会话：HTTP ${status}，不是 JSON`, en: ({ status }) => `Web session: HTTP ${status} returned non-JSON`, legacy: [/^网页会话：HTTP (\d+)，不是 JSON$/] },
+    "webagent.needsKey": { zh: "网页会话：需要可用的 CODEBUDDY_API_KEY。当前 OAuth 登录没有提供该 Key，免费账号也无法创建个人 API Key；请使用已有 Key 的付费账号", en: "Web session: a valid CODEBUDDY_API_KEY is required. The current OAuth sign-in does not provide this key, and free accounts cannot create a personal API key; use a paid account that already has a key." },
+    "webagent.sessionsFull": { zh: "网页会话：活跃会话已满 10 条，请到 workbuddy.ai 网页端结束几条旧对话", en: "Web session: all 10 active session slots are in use; end some old conversations on workbuddy.ai." },
+    "webagent.httpError": { zh: ({ status, detail }) => `网页会话：HTTP ${status}，${detail}`, en: ({ status, detail }) => `Web session: HTTP ${status}: ${detail}`, legacy: [/^网页会话：HTTP (\d+)，([\s\S]+)$/] },
+    "webagent.noId": { zh: "网页会话：建会话没有返回 id", en: "Web session: session creation returned no id" },
+    "webagent.sandboxNotReady": { zh: "网页会话：沙箱没有就绪", en: "Web session: sandbox is not ready" },
+    "webagent.sandboxStream": { zh: ({ status, connection }) => `网页会话：沙箱事件流 HTTP ${status}${connection ? "" : "，没有 Acp-Connection-Id"}`, en: ({ status, connection }) => `Web session: sandbox event stream HTTP ${status}${connection ? "" : " (missing Acp-Connection-Id)"}`, legacy: [/^网页会话：沙箱事件流 HTTP (\d+)(，没有 Acp-Connection-Id)?$/] },
+    "webagent.sandboxStatus": { zh: ({ method, status }) => `网页会话：${method} HTTP ${status}`, en: ({ method, status }) => `Web session: ${method} HTTP ${status}`, legacy: [/^网页会话：(\S+) HTTP (\d+)$/] },
+    "webagent.sandboxRejected": { zh: ({ method }) => `网页会话：沙箱拒绝了 ${method}`, en: ({ method }) => `Web session: sandbox rejected ${method}`, legacy: [/^网页会话：沙箱拒绝了 (.+)$/] },
+    "webagent.sessionState": { zh: ({ status }) => `网页会话：会话状态 ${status}`, en: ({ status }) => `Web session: session state ${status}`, legacy: [/^网页会话：会话状态 (.+)$/] },
+    "webagent.timeout": { zh: ({ seconds, status }) => `网页会话：${seconds} 秒内没有跑完（状态 ${status || "未知"}）`, en: ({ seconds, status }) => `Web session: did not finish within ${seconds}s (state: ${status || "unknown"})`, legacy: [/^网页会话：(\d+) 秒内没有跑完（状态 (.+)）$/] },
+    "campaign.appCreateFailed": { zh: ({ detail }) => `App 建会话失败：${detail}`, en: ({ detail }) => `App session creation failed: ${detail}`, legacy: [/^App 建会话失败：([\s\S]+)$/] },
+    "campaign.appMissingSession": { zh: "App 建会话响应缺少 boxUrl 或 token", en: "App session creation response is missing boxUrl or token" },
+    "campaign.appUntrustedBox": { zh: "App 建会话返回了不受信任的 boxUrl", en: "App session creation returned an untrusted boxUrl" },
+    "campaign.appBootstrapFailed": { zh: ({ detail }) => `App ACP bootstrap 失败：${detail}`, en: ({ detail }) => `App ACP bootstrap failed: ${detail}`, legacy: [/^App ACP bootstrap 失败：([\s\S]+)$/] },
+    "campaign.appBootstrapHttp": { zh: ({ status }) => `App ACP bootstrap 失败：HTTP ${status}`, en: ({ status }) => `App ACP bootstrap failed: HTTP ${status}`, legacy: [/^App ACP bootstrap 失败：HTTP (\d+)$/] },
+    "campaign.appNoEndTurn": { zh: "App 会话没有跑到 end_turn", en: "App session did not reach end_turn" },
+    "campaign.checkFailed": { zh: ({ campaign, task, detail }) => `${campaign}/${task}：查看失败 ${detail}`, en: ({ campaign, task, detail }) => `${campaign}/${task}: check failed: ${detail}`, legacy: [/^([^/\n]+)\/([^：\n]+)：查看失败 ([\s\S]+)$/] },
+    "campaign.taskFailed": { zh: ({ campaign, task, detail }) => `${campaign}/${task}：${detail}`, en: ({ campaign, task, detail }) => `${campaign}/${task}: ${detail}` },
+    "campaign.campaignFailed": { zh: ({ campaign, detail }) => `${campaign}：${detail}`, en: ({ campaign, detail }) => `${campaign}: ${detail}` },
+    "skills.marketNoSkill": { zh: "技能市场没有返回可分享的技能", en: "Skill marketplace returned no shareable skill" },
+    "skills.marketMissingId": { zh: "技能市场返回的技能缺少 id", en: "Skill returned by the marketplace is missing an id" },
+    "skills.receiptMissing": { zh: "分享渠道回执缺少渠道编号、分享码或链接", en: "Share channel receipt is missing the channel ID, share code, or link" },
+    "models.intlExpired": { zh: "国际版登录已过期，请在 Magpie 重新登录 WorkBuddy AI", en: "International sign-in expired; sign in to WorkBuddy AI in Magpie again" },
+    "events.unknownKind": { zh: ({ kind }) => `未知事件类型：${kind}`, en: ({ kind }) => `Unknown event type: ${kind}`, legacy: [/^未知事件类型：(.+)$/] },
+    "events.intlUsageNote": { zh: "按 WorkBuddy AI 客户端里的实际使用计入", en: "Counts actual usage in the WorkBuddy AI client" },
+    "usageHistory.invalidRange": { zh: "请选择有效的时间范围（每次最多回填 366 天）", en: "Choose a valid date range (up to 366 days per backfill)" },
+    "sync.stateFailed": { zh: "无法读取或保存账号同步状态", en: "Could not read or save account sync state" },
+    "sync.deviceName": { zh: ({ id }) => `设备 ${id}`, en: ({ id }) => `Device ${id}` },
+    "sync.keyName": { zh: ({ id }) => `密钥 ${id}`, en: ({ id }) => `Key ${id}` },
+
+    // CLI and installer
+    "cli.confirmAllStopped": { zh: "先停止所有共用此数据目录的后台，再运行：bun cli.mjs recover-legacy-lock --confirm-all-stopped", en: "Stop every backend sharing this data directory first, then run: bun cli.mjs recover-legacy-lock --confirm-all-stopped" },
+    "cli.legacyLockBackedUp": { zh: ({ dir }) => `已备份旧版后台锁：${dir}。现在可以启动新版后台。`, en: ({ dir }) => `Backed up the legacy backend lock: ${dir}. You can now start the new backend.` },
+    "cli.usage": { zh: "用法：bun cli.mjs status | board | run [all|activity|tasks|sweep|task <任务码>|travel|bonus|night|web|inspect] | pause | resume（同时暂停或开启国内版与国际版的定时）", en: "Usage: bun cli.mjs status | board | run [all|activity|tasks|sweep|task <task code>|travel|bonus|night|web|inspect] | pause | resume (pauses or resumes both China and International schedules)" },
+    "install.macOnly": { zh: "此自用安装器目前支持 macOS；其他平台可直接运行 server.mjs 并自行配置后台服务", en: "This personal installer currently supports macOS only; on other platforms run server.mjs and configure the background service yourself" },
+    "install.replacedDuplicate": { zh: ({ file }) => `已停用重复的后台服务：${file}（原文件改名为 ${file}.replaced）`, en: ({ file }) => `Disabled the duplicate backend service: ${file} (renamed to ${file}.replaced)` },
+    "install.startFailed": { zh: ({ detail }) => `后台服务启动失败：${detail}`, en: ({ detail }) => `Backend service failed to start: ${detail}` },
+    "install.launchctlExit": { zh: ({ code }) => `launchctl 退出码 ${code}`, en: ({ code }) => `launchctl exited with code ${code}` },
+    "install.installed": { zh: ({ destination, port }) => `已安装 WorkBuddy Plus：${destination}\n面板：http://127.0.0.1:${port}`, en: ({ destination, port }) => `Installed WorkBuddy Plus: ${destination}\nPanel: http://127.0.0.1:${port}` },
+  };
+
+  const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+  const MCP_META_KEYS = new Set(["msgId", "msgParams", "errorMeta", "errorStatus", "logFailed", "errorMsgId", "errorMsgParams", "noteId", "stateId", "blockedId", "noticeMsgId", "noticeMsgParams"]);
+  const ACTION_IDS = ["all", "activity", "tasks", "sweep", "task", "travel", "buddy", "compensation", "bonus", "night", "web", "inspect"];
+  const ACTION_BY_ZH = new Map(ACTION_IDS.map(id => [MESSAGES[`action.${id}`].zh, id]));
+  const OUTCOME_BY_ZH = new Map([["部分失败", "engine.outcomePartial"], ["被限流", "engine.outcomeLimited"], ["失败", "engine.outcomeFailed"]]);
+  const WHY_BY_ZH = new Map([["设置指定", "webagent.why.setting"], ["当前免费", "webagent.why.free"], ["没有免费模型", "webagent.why.noFree"], ["备用", "webagent.why.fallback"]]);
+  const SINGLE_BY_ZH = new Map([["已领奖", "engine.singleClaimed"], ["已经领过", "engine.singleDone"], ["需要手动完成", "engine.singleManual"], ["当前不处理", "engine.singleSkip"], ["未达成，未领奖", "engine.singleOpen"]]);
+  const REALM_BY_ZH = new Map([["国内版", "label.realmCn"], ["国际版", "label.realmIntl"]]);
+  let campaignIds;
+  function campaignRef(value) {
+    if (!campaignIds) {
+      campaignIds = new Map();
+      for (const id of Object.keys(MESSAGES)) if (/^campaign\.(?:label|task)\./.test(id) && typeof MESSAGES[id].zh === "string") campaignIds.set(MESSAGES[id].zh, id);
+    }
+    const id = campaignIds.get(value);
+    return id ? { msgId: id } : value;
+  }
+  function campaignText(locale, value) {
+    const ref = campaignRef(value);
+    return ref && typeof ref === "object" ? renderMessage(locale, ref.msgId) : value;
+  }
+
+  const sensitiveKey = /^(?:(?:access|refresh)(?:[_-]?token)?|token|input(?:Trunc)?|api[_-]?key|authorization|cookie|password|passwd|(?:client[_-]?)?secret)$/i;
+  function cleanParamText(value) {
+    let text = String(value);
+    // Drop the rest of an echoed body or cookie: it may contain delimiters,
+    // nested JSON or line breaks, so a single-word replacement is insufficient.
+    const fields = /(?<![\w-])(["']?)([\w-]+)\\*\1\s*[:=]\s*(["']?)/g;
+    for (const match of text.matchAll(fields)) {
+      const [, quote, key, valueQuote] = match;
+      if (sensitiveKey.test(key) && (quote || valueQuote || /^(?:input|cookie)/i.test(key))) {
+        text = text.slice(0, match.index) + "***";
+        break;
+      }
+    }
+    text = text.replace(/(https?:\/\/)[^/\s]+@/gi, "$1***@");
+    text = text.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 ***");
+    text = text.replace(/((?:access|refresh)(?:[_-]?token)?|\btoken|api[_-]?key|authorization|cookie|password|passwd|secret)(\s*[=:]\s*)(?!(?:Bearer|Basic)\s+\*\*\*)[^\s&;,"']+/gi, "$1$2***");
+    if (text.length > 1000) text = `${text.slice(0, 997)}...`;
+    return text;
+  }
+  function cleanParam(value, depth = 0) {
+    if (value == null) return value;
+    if (typeof value === "string") return cleanParamText(value);
+    if (typeof value === "number" || typeof value === "boolean") return value;
+    if (depth > 4) return "";
+    if (Array.isArray(value)) return value.map(item => cleanParam(item, depth + 1));
+    if (typeof value === "object") {
+      if (typeof value.msgId === "string") return { msgId: value.msgId, msgParams: cleanParams(value.msgParams, depth) };
+      if (typeof value.legacy === "string") return { legacy: cleanParamText(value.legacy) };
+      return "***";
+    }
+    return cleanParamText(String(value));
+  }
+  function cleanParams(params, depth = 0) {
+    if (!params || typeof params !== "object" || depth > 4) return {};
+    const out = {};
+    for (const key of Object.keys(params)) out[key] = sensitiveKey.test(key) ? "***" : cleanParam(params[key], depth + 1);
+    return out;
+  }
+  function resolveParam(locale, value) {
+    if (value && typeof value === "object" && typeof value.msgId === "string") return renderMessage(locale, value.msgId, value.msgParams);
+    if (value && typeof value === "object" && typeof value.legacy === "string") return legacyText(locale, value.legacy);
+    if (Array.isArray(value)) return value.map(item => resolveParam(locale, item));
+    if (value == null) return "";
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+    return String(value);
+  }
+  function renderMessage(locale, id, params, fallback) {
+    const entry = hasOwn(MESSAGES, id) && MESSAGES[id];
+    const lang = locale === "en" ? "en" : "zh";
+    if (!entry) return fallback == null ? "" : String(fallback);
+    const vars = {};
+    if (params && typeof params === "object") for (const key of Object.keys(params)) vars[key] = resolveParam(locale, params[key]);
+    const chosen = hasOwn(entry, lang) ? entry[lang] : entry.zh;
+    return format(chosen, vars);
+  }
+  let legacyExact;
+  function exactLegacy(locale, value) {
+    if (!legacyExact) {
+      legacyExact = new Map();
+      for (const id of Object.keys(MESSAGES)) {
+        const entry = MESSAGES[id];
+        if (typeof entry.zh === "string" && !/\{\w+\}/.test(entry.zh) && !legacyExact.has(entry.zh)) legacyExact.set(entry.zh, id);
+      }
+    }
+    const id = legacyExact.get(value);
+    return id ? renderMessage(locale, id) : null;
+  }
+  function detailText(locale, text, depth) {
+    return text == null || text === "" ? "" : legacyText(locale, String(text), depth + 1);
+  }
+  function actionRef(name) {
+    const id = ACTION_BY_ZH.get(name);
+    return id ? { msgId: `action.${id}` } : name;
+  }
+  function outcomeRef(name) {
+    const id = OUTCOME_BY_ZH.get(name);
+    return id ? { msgId: id } : name;
+  }
+  function realmRef(name) {
+    const id = REALM_BY_ZH.get(name);
+    return id ? { msgId: id } : name;
+  }
+  function whyRef(name) {
+    const id = WHY_BY_ZH.get(name);
+    return id ? { msgId: id } : name;
+  }
+  function actionByCode(code) {
+    return ACTION_IDS.includes(code) ? { msgId: `action.${code}` } : code;
+  }
+  function splitKnown(text, separator) {
+    return text.split(separator).map(item => ACTION_IDS.includes(item) ? { msgId: `action.${item}` } : actionRef(item));
+  }
+  function parseCampaignSummary(locale, raw) {
+    if (!raw.startsWith("活动：") || raw === MESSAGES["engine.campaignNone"].zh) return null;
+    const pieces = raw.slice("活动：".length).split("，"), items = [];
+    for (const piece of pieces) {
+      let m;
+      if ((m = /^完成 (\d+) 项$/.exec(piece))) items.push({ msgId: "engine.campaignDone", msgParams: { count: Number(m[1]) } });
+      else if ((m = /^领取 (\d+) 项(?: \+([\d.]+) 积分)?$/.exec(piece))) items.push({ msgId: "engine.campaignClaimed", msgParams: { count: Number(m[1]), earned: m[2] || "" } });
+      else if ((m = /^(\d+) 项待上游落账$/.exec(piece))) items.push({ msgId: "engine.campaignPending", msgParams: { count: Number(m[1]) } });
+      else if ((m = /^(\d+) 项需手动$/.exec(piece))) items.push({ msgId: "engine.campaignManual", msgParams: { count: Number(m[1]) } });
+      else if ((m = /^(\d+) 项 App 对话按设置跳过$/.exec(piece))) items.push({ msgId: "engine.campaignAppSkipped", msgParams: { count: Number(m[1]) } });
+      else return null;
+    }
+    return renderMessage(locale, "engine.campaignSummary", { items });
+  }
+  function parseClaimSummary(locale, raw) {
+    if (!raw.startsWith("本次领奖 ")) return null;
+    const parts = raw.split("；"), head = /^本次领奖 (\d+) 项$/.exec(parts[0]);
+    if (!head) return null;
+    const items = [{ msgId: "engine.claimSummaryHead", msgParams: { count: Number(head[1]) } }];
+    for (const part of parts.slice(1)) {
+      let m;
+      if ((m = /^(\d+) 项未达成$/.exec(part))) items.push({ msgId: "engine.claimOpen", msgParams: { count: Number(m[1]) } });
+      else if ((m = /^(\d+) 项尚未适配：(.+)$/.exec(part))) items.push({ msgId: "engine.claimManual", msgParams: { count: Number(m[1]), items: m[2].split("、") } });
+      else if ((m = /^(\d+) 项已暂停$/.exec(part))) items.push({ msgId: "engine.claimStopped", msgParams: { count: Number(m[1]) } });
+      else return null;
+    }
+    return renderMessage(locale, "engine.claimSummary", { items });
+  }
+  function parseSweepSummary(locale, raw) {
+    if (!raw.startsWith("补领：接取 ")) return null;
+    const parts = raw.split("；"), head = /^补领：接取 (\d+) 项$/.exec(parts[0]);
+    if (!head) return null;
+    const items = [{ msgId: "engine.sweepAccepted", msgParams: { accepted: Number(head[1]) } }];
+    for (const part of parts.slice(1)) {
+      let m;
+      if ((m = /^领取 (\d+) 项(?: \+([\d.]+) 积分)?(?: \/ ([\d.]+) 能量)?$/.exec(part))) items.push({ msgId: "engine.sweepClaimed", msgParams: { count: Number(m[1]), credit: m[2] || "", energy: m[3] || "" } });
+      else if ((m = /^(\d+) 项失败$/.exec(part))) items.push({ msgId: "engine.sweepFailed", msgParams: { count: Number(m[1]) } });
+      else return null;
+    }
+    return renderMessage(locale, "engine.sweepSummary", { items });
+  }
+  function parseNetworkNotice(locale, raw) {
+    if (!/^(?:国内版|国际版)(?:、(?:国内版|国际版))*?：/.test(raw)) return null;
+    const groups = raw.split(/；(?=(?:国内版|国际版)(?:、|：))/);
+    const items = [];
+    for (const group of groups) {
+      const m = /^((?:国内版|国际版)(?:、(?:国内版|国际版))*?)：(?:暂停至 (.+?)；)?([\s\S]+)$/.exec(group);
+      if (!m) return null;
+      const realms = m[1].split("、").map(realmRef);
+      const detail = m[3] === "手动执行仍可用" ? "" : detailText(locale, m[3], 0);
+      const ref = { msgId: "runner.networkNotice", msgParams: { realms, time: m[2] || "", detail } };
+      items.push(ref);
+    }
+    return items.length === 1 ? renderMessage(locale, items[0].msgId, items[0].msgParams) : renderMessage(locale, "runner.networkNoticeMulti", { items });
+  }
+  function legacyParams(id, match, locale, depth) {
+    const m = match, d = value => detailText(locale, value, depth);
+    switch (id) {
+      case "engine.dailyDone": return { name: m[1] === "国际版网页会话" ? { msgId: "label.webSession" } : m[1] === "连登活跃" ? { msgId: "action.activity" } : m[1] };
+      case "engine.rewardClaimed": return { title: m[1], credit: m[2], energy: m[3] };
+      case "engine.expertRecognized": return { title: m[1] };
+      case "engine.unsupportedTask": return { title: m[1], url: m[2] || "" };
+      case "engine.notAcceptable": return { title: m[1], detail: d(m[2] || "") };
+      case "engine.acceptFailed": return { code: m[1], detail: d(m[2]) };
+      case "engine.missingProgress": return { code: m[1] };
+      case "engine.reportedToday": return { title: m[1], count: Number(m[2]) };
+      case "engine.paceWait": return { title: m[1], minutes: m[2] };
+      case "engine.reportedTotal": return { title: m[1], count: Number(m[2]) };
+      case "engine.progressDisappeared": return { code: m[1] };
+      case "engine.progressPending": return { title: m[1], current: m[2], target: m[3] };
+      case "engine.miniListFailed": return { detail: d(m[1]) };
+      case "engine.reportPaused": return { title: m[1], days: Number(m[2]) };
+      case "engine.campaignError": return { detail: d(m[1]) };
+      case "engine.campaignReadFailed": return { detail: d(m[1]) };
+      case "engine.roundPartial": return { items: m[1].split("；").map(d) };
+      case "engine.taskFailed": return { code: m[1], detail: d(m[2]) };
+      case "engine.giftClaimError": return { title: { msgId: "label.giftNewcomer" }, detail: d(m[2]) };
+      case "engine.taskNotInList": return { code: m[1] };
+      case "engine.sweepTaskFailed": return { code: m[1], detail: d(m[2]) };
+      case "engine.campaignFailure": return { detail: d(m[1]) };
+      case "engine.campaignSweepFailed": return { detail: d(m[1]) };
+      case "engine.sweepHadFailures": return { items: m[1].split("；").map(d) };
+      case "engine.activityEffective": return { where: m[1] === "国内" ? { msgId: "label.realmCnShort" } : realmRef(m[1]), days: m[2] };
+      case "engine.webPaused": return { detail: d(m[1]) };
+      case "engine.webCleanupUnconfirmed": {
+        const missing = m[1].split("、").map(item => d(item)).join(locale === "en" ? ", " : "、");
+        return { missing };
+      }
+      case "engine.webFallback": return { model: m[1], detail: d(m[2]), fallback: m[3] };
+      case "engine.webDone": return { model: m[1], why: m[2] ? whyRef(m[2]) : "", seconds: m[3] };
+      case "engine.buddySkipped": return { reason: d(m[1]) };
+      case "engine.buddyOpened": return { count: Number(m[1]), names: m[2].split("、") };
+      case "engine.travelClaimed": return { credit: m[1] };
+      case "engine.unknownTravelState": return { state: m[1] };
+      case "engine.travelStarted": return { location: m[1] };
+      case "engine.compClaimedAmount": return { credit: m[1] };
+      case "engine.makeupSigned": return { date: m[1] };
+      case "engine.streakRedeemed": return { tier: m[1] };
+      case "engine.lotteryDraw": return { draw: m[1], total: m[2], prize: m[3], physical: !!m[4] };
+      case "engine.giftClaimed": return { title: { msgId: "label.giftNewcomer" }, credit: m[2] };
+      case "engine.roundLimited": return { partial: !!m[1], items: splitKnown(m[2], "、") };
+      case "engine.roundFailed": return { partial: !!m[1], items: splitKnown(m[2], "、") };
+      case "runner.magpieExit": return { code: m[1] };
+      case "runner.networkPausedUntil": return { count: Number(m[1]), time: m[2] };
+      case "runner.networkFailure": {
+        let detail = m[4], diagnostic = "";
+        const tail = /^(.*)（([^（）]*)）$/.exec(detail);
+        if (tail) { detail = tail[1]; diagnostic = tail[2]; }
+        return { action: actionRef(m[1]), count: Number(m[2]), max: Number(m[3]), detail: d(detail), diagnostic: d(diagnostic) };
+      }
+      case "runner.restricted": return { action: actionRef(m[1]), detail: d(m[2]) };
+      case "runner.startAction": return { action: actionRef(m[1]) };
+      case "runner.notDispatched": return { action: actionRef(m[1]) };
+      case "runner.actionDone": return ACTION_BY_ZH.has(m[1]) ? { action: actionRef(m[1]) } : null;
+      case "client.rateLimited": return { path: m[1] };
+      case "client.proxyUnreachable": return { host: m[1], code: m[2] };
+      case "client.proxyConnect": return { host: m[1] };
+      case "client.httpError": return { path: m[1], status: m[2], detail: m[3] };
+      case "client.httpNotJson": return { path: m[1], status: m[2], type: m[3] === "未知类型" ? "" : m[3] };
+      case "webagent.notJson": return { status: m[1] };
+      case "webagent.httpError": return { status: m[1], detail: d(m[2]) };
+      case "webagent.sandboxStream": return { status: m[1], connection: !m[2] };
+      case "webagent.sandboxStatus": return { method: m[1], status: m[2] };
+      case "webagent.sandboxRejected": return { method: m[1] };
+      case "webagent.sessionState": return { status: m[1] };
+      case "webagent.timeout": return { seconds: m[1], status: m[2] === "未知" ? "" : m[2] };
+      case "campaign.appCreateFailed": return { detail: d(m[1]) };
+      case "campaign.appBootstrapFailed": return { detail: d(m[1]) };
+      case "campaign.appBootstrapHttp": return { status: m[1] };
+      case "campaign.checkFailed": return { campaign: campaignRef(m[1]), task: campaignRef(m[2]), detail: d(m[3]) };
+      case "server.alreadyVersion": return { version: m[1] };
+      case "server.handoffExit": return { version: m[1] };
+      case "index.serviceNotStarted": return { file: m[1] };
+      case "index.backendHttp": return { status: m[1] };
+      case "index.connectionReset": return { log: m[1] };
+      case "index.versionUnconfirmed": return { base: m[1] };
+      case "events.unknownKind": return { kind: m[1] };
+      default: return null;
+    }
+  }
+  function legacyText(locale, raw, depth = 0) {
+    if (locale !== "en" || typeof raw !== "string" || !raw) return raw;
+    if (depth > 4) return raw;
+    const exact = exactLegacy(locale, raw);
+    if (exact !== null) return exact;
+    let parsed = parseCampaignSummary(locale, raw) ?? parseClaimSummary(locale, raw) ?? parseSweepSummary(locale, raw) ?? parseNetworkNotice(locale, raw);
+    if (parsed !== null) return parsed;
+    const single = /^(.+?)：(已领奖|已经领过|需要手动完成|当前不处理|未达成，未领奖)$/.exec(raw);
+    if (single) return renderMessage(locale, "engine.singleStatus", { title: single[1], status: { msgId: SINGLE_BY_ZH.get(single[2]) } });
+    const engineOutcome = /^(.+?) (部分失败|被限流|失败)：([\s\S]+)$/.exec(raw);
+    if (engineOutcome && ACTION_BY_ZH.has(engineOutcome[1])) return renderMessage(locale, "engine.actionOutcome", { name: actionRef(engineOutcome[1]), outcome: outcomeRef(engineOutcome[2]), detail: detailText(locale, engineOutcome[3], depth) });
+    const campaignTask = /^([^/：\n]+)\/([^：\n]+)：([\s\S]+)$/.exec(raw);
+    if (campaignTask && /^(星巴克协作|记者节福利活动)$/.test(campaignTask[1]) && !raw.includes("：查看失败 ")) return renderMessage(locale, "campaign.taskFailed", { campaign: campaignRef(campaignTask[1]), task: campaignRef(campaignTask[2]), detail: detailText(locale, campaignTask[3], depth) });
+    const campaignOnly = /^(星巴克协作|记者节福利活动)：([\s\S]+)$/.exec(raw);
+    if (campaignOnly) return renderMessage(locale, "campaign.campaignFailed", { campaign: campaignRef(campaignOnly[1]), detail: detailText(locale, campaignOnly[2], depth) });
+    const runnerOutcome = /^([a-z]+) (部分失败|被限流|失败)：([\s\S]+)$/.exec(raw);
+    if (runnerOutcome && ACTION_IDS.includes(runnerOutcome[1])) return renderMessage(locale, "runner.actionOutcome", { action: runnerOutcome[1], label: actionRef(runnerOutcome[1]), outcome: outcomeRef(runnerOutcome[2]), detail: detailText(locale, runnerOutcome[3], depth) });
+    const notJson = /^(\S+): HTTP (\d{3})，上游返回 (.+)，不是 JSON$/.exec(raw);
+    if (notJson) return renderMessage(locale, "client.httpNotJson", { path: notJson[1], status: notJson[2], type: notJson[3] === "未知类型" ? "" : notJson[3] });
+    const codedTask = /^([A-Za-z0-9_.-]+)：([\s\S]+)$/.exec(raw);
+    if (codedTask) return renderMessage(locale, "engine.taskFailed", { code: codedTask[1], detail: detailText(locale, codedTask[2], depth) });
+    const noResponse = /^后台无响应：访问 (.+?) 超时，请查看 (.+?)。(.*)$/.exec(raw);
+    if (noResponse) return renderMessage(locale, "index.noResponse", { base: noResponse[1], log: noResponse[2], win32: !!noResponse[3] });
+    for (const id of Object.keys(MESSAGES)) {
+      const entry = MESSAGES[id];
+      if (!entry.legacy) continue;
+      for (const pattern of entry.legacy) {
+        const match = pattern.exec(raw);
+        if (!match) continue;
+        const params = legacyParams(id, match, locale, depth);
+        if (params) return renderMessage(locale, id, params);
+      }
+    }
+    return raw;
+  }
+  function localizeText(locale, value) {
+    const text = value == null ? "" : String(value);
+    return locale === "en" ? legacyText(locale, text) : text;
+  }
+  function localizeRecord(locale, record, textField = "message", idField = "msgId", paramsField = "msgParams") {
+    if (record == null) return "";
+    if (typeof record === "string") return localizeText(locale, record);
+    const raw = record[textField] == null ? "" : String(record[textField]);
+    if (locale !== "en") return raw;
+    if (typeof record[idField] === "string" && hasOwn(MESSAGES, record[idField])) return renderMessage(locale, record[idField], record[paramsField], raw);
+    return legacyText(locale, raw);
+  }
+  function localizeError(locale, value) {
+    if (value == null) return "";
+    if (value instanceof Error || (typeof value === "object" && typeof value.message === "string" && value.msgId)) {
+      if (typeof value.msgId === "string" && hasOwn(MESSAGES, value.msgId)) return renderMessage(locale, value.msgId, value.msgParams, value.message);
+      return localizeRecord(locale, { message: value.message, msgId: value.msgId, msgParams: value.msgParams });
+    }
+    if (typeof value === "object") {
+      if ("error" in value) {
+        if (typeof value.errorMsgId === "string" && hasOwn(MESSAGES, value.errorMsgId)) return renderMessage(locale, value.errorMsgId, value.errorMsgParams, value.error);
+        return localizeRecord(locale, value, "error", "errorMsgId", "errorMsgParams");
+      }
+      if ("message" in value) {
+        if (typeof value.msgId === "string" && hasOwn(MESSAGES, value.msgId)) return renderMessage(locale, value.msgId, value.msgParams, value.message);
+        return localizeRecord(locale, value, "message");
+      }
+    }
+    return localizeText(locale, value);
+  }
+  let sourceIds;
+  function sourceIds_() {
+    if (!sourceIds) {
+      sourceIds = new Map();
+      for (const id of Object.keys(MESSAGES)) if (id.startsWith("source.") && !sourceIds.has(MESSAGES[id].zh)) sourceIds.set(MESSAGES[id].zh, id);
+    }
+    return sourceIds;
+  }
+  function localizeSource(locale, value) {
+    if (locale !== "en" || value == null) return value == null ? "" : String(value);
+    const key = String(value), id = sourceIds_().get(key);
+    return id ? renderMessage(locale, id) : localizeText(locale, key);
+  }
+  function localizeName(locale, value) {
+    const text = String(value ?? "");
+    const device = /^设备 ([0-9A-F]{8})$/.exec(text);
+    if (device) return renderMessage(locale, "sync.deviceName", { id: device[1], locale });
+    const key = /^密钥 ([0-9A-Z]{6})$/.exec(text);
+    if (key) return renderMessage(locale, "sync.keyName", { id: key[1], locale });
+    if (text === MESSAGES["board.packageFallback"].zh) return renderMessage(locale, "board.packageFallback");
+    if (text === MESSAGES["board.enterpriseQuota"].zh) return renderMessage(locale, "board.enterpriseQuota");
+    return localizeText(locale, text);
+  }
+  function localizeSync(locale, view) {
+    if (locale !== "en" || !view || typeof view !== "object") return view;
+    const out = { ...view };
+    if (Array.isArray(view.devices)) out.devices = view.devices.map(device => ({ ...device, ...(typeof device.name === "string" ? { name: localizeName(locale, device.name) } : {}) }));
+    if (view.snapshot && typeof view.snapshot === "object") out.snapshot = { ...view.snapshot, ...(typeof view.snapshot.name === "string" ? { name: localizeName(locale, view.snapshot.name) } : {}) };
+    if (Array.isArray(view.choices)) out.choices = view.choices.map(choice => ({ ...choice, ...(choice.kind === "api" && typeof choice.name === "string" ? { name: localizeName(locale, choice.name) } : {}) }));
+    return out;
+  }
+  function localizeFault(locale, fault) {
+    if (!fault || typeof fault !== "object") return fault;
+    const out = { ...fault };
+    if (fault.stateId === "unresponsive" || fault.state === MESSAGES["index.faultUnresponsive"].zh) out.state = renderMessage(locale, "index.faultUnresponsive");
+    else if (fault.stateId === "startFailed" || fault.state === MESSAGES["index.faultStartFailed"].zh) out.state = renderMessage(locale, "index.faultStartFailed");
+    if (fault.noticeMsgId && hasOwn(MESSAGES, fault.noticeMsgId)) out.notice = renderMessage(locale, fault.noticeMsgId, fault.noticeMsgParams, fault.notice);
+    else if (typeof fault.notice === "string") out.notice = legacyText(locale, fault.notice);
+    if (fault.blockedId === "unresponsive" || fault.blocked === MESSAGES["index.faultBlockedUnresponsive"].zh) out.blocked = renderMessage(locale, "index.faultBlockedUnresponsive");
+    else if (fault.blockedId === "notRunning" || fault.blocked === MESSAGES["index.faultBlockedNotRunning"].zh) out.blocked = renderMessage(locale, "index.faultBlockedNotRunning");
+    return out;
+  }
+  function errorStatusOf(meta, raw) {
+    if (meta && typeof meta === "object") {
+      if (Number.isFinite(Number(meta.status)) && Number(meta.status) > 0) return Number(meta.status);
+      if (meta.msgId === "client.rateLimited") return 429;
+      if (meta.msgId === "client.httpError" || meta.msgId === "client.httpNotJson") {
+        const status = Number(meta.msgParams?.status);
+        if (Number.isFinite(status) && status > 0) return status;
+      }
+    }
+    const text = String(raw || "");
+    const m = /^(?:[^:\n]+: )?HTTP (\d{3})(?:[，,]|$)/.exec(text) || /（HTTP (\d{3})）/.exec(text);
+    return m ? Number(m[1]) : null;
+  }
+  function localizeModels(locale, models) {
+    if (!models || typeof models !== "object") return models;
+    const out = { ...models };
+    for (const kind of ["cn", "ent", "intl"]) {
+      const value = models[kind];
+      if (!value || typeof value !== "object") continue;
+      const copy = { ...value };
+      if (typeof value.error === "string") copy.error = localizeRecord(locale, { error: value.error, errorMsgId: value.errorMsgId, errorMsgParams: value.errorMsgParams }, "error", "errorMsgId", "errorMsgParams");
+      if (value.plan && typeof value.plan === "object") {
+        copy.plan = { ...value.plan, ...(typeof value.plan.name === "string" && value.plan.name === MESSAGES["label.enterprisePlan"].zh ? { name: renderMessage(locale, "label.enterprisePlan") } : {}) };
+      }
+      if (Array.isArray(value.models)) copy.models = value.models.map(model => localizeModel(locale, model));
+      out[kind] = copy;
+    }
+    return out;
+  }
+  function localizeModel(locale, model) {
+    if (!model || typeof model !== "object") return model;
+    const out = { ...model };
+    if (model.promo && typeof model.promo.hours === "string" && model.promo.hours) {
+      const parts = model.promo.hours.split("、").map(part => part === MESSAGES["label.offPeak"].zh ? renderMessage(locale, "label.offPeak") : part);
+      out.promo = { ...model.promo, hours: parts.join(locale === "en" ? ", " : "、") };
+    }
+    return out;
+  }
+  function localizeJob(locale, job, strip) {
+    if (!job || typeof job !== "object") return job;
+    const out = { ...job };
+    if (Array.isArray(job.logs)) out.logs = job.logs.map(entry => {
+      const copy = { ...entry };
+      if (typeof entry.message === "string") copy.message = localizeRecord(locale, entry);
+      if (!strip && locale === "en") copy.logFailed = entry.level === "error" || (!entry.level && /失败|限流|中断|错误|HTTP [45]/.test(String(entry.message || "")));
+      return copy;
+    });
+    if (Array.isArray(job.queue)) out.queue = job.queue.map(row => ({ ...row, ...(typeof row.message === "string" ? { message: localizeRecord(locale, row) } : {}) }));
+    if (Array.isArray(job.results)) out.results = job.results.map(result => {
+      const copy = { ...result };
+      if (typeof result.error === "string") copy.error = localizeRecord(locale, { error: result.error, errorMsgId: result.errorMsgId, errorMsgParams: result.errorMsgParams }, "error", "errorMsgId", "errorMsgParams");
+      if (result.data && typeof result.data === "object" && !Array.isArray(result.data)) {
+        const data = { ...result.data };
+        if (typeof data.error === "string") data.error = localizeText(locale, data.error);
+        if (typeof data.message === "string") data.message = localizeRecord(locale, data);
+        copy.data = data;
+      }
+      return copy;
+    });
+    return out;
+  }
+  function localizeRow(locale, row, strip) {
+    if (!row || typeof row !== "object") return row;
+    const out = { ...row };
+    if (row.errors && typeof row.errors === "object") {
+      const meta = row.errorMeta && typeof row.errorMeta === "object" ? row.errorMeta : {};
+      const errors = {}, status = {};
+      for (const [key, value] of Object.entries(row.errors)) {
+        errors[key] = localizeRecord(locale, { error: value, errorMsgId: meta[key]?.msgId, errorMsgParams: meta[key]?.msgParams }, "error", "errorMsgId", "errorMsgParams");
+        const code = errorStatusOf(meta[key], value);
+        if (code) status[key] = code;
+      }
+      out.errors = errors;
+      if (!strip) out.errorStatus = status;
+    }
+    if (!strip && row.errorMeta) out.errorMeta = row.errorMeta;
+    if (row.balance && typeof row.balance === "object") {
+      const balance = { ...row.balance };
+      if (Array.isArray(balance.packages)) balance.packages = balance.packages.map(item => ({ ...item, ...(typeof item.name === "string" ? { name: localizeName(locale, item.name) } : {}) }));
+      if (Array.isArray(balance.grants)) balance.grants = balance.grants.map(item => ({ ...item, ...(typeof item.name === "string" ? { name: localizeName(locale, item.name) } : {}) }));
+      out.balance = balance;
+    }
+    if (Array.isArray(row.campaigns)) out.campaigns = row.campaigns.map(c => ({
+      ...c,
+      ...(typeof c.label === "string" ? { label: campaignText(locale, c.label) } : {}),
+      ...(typeof c.error === "string" ? { error: localizeText(locale, c.error) } : {}),
+      ...(Array.isArray(c.tasks) ? { tasks: c.tasks.map(task => ({ ...task, ...(typeof task.label === "string" ? { label: campaignText(locale, task.label) } : {}) })) } : {})
+    }));
+    if (row.ledger && typeof row.ledger === "object") {
+      const ledger = { ...row.ledger };
+      if (Array.isArray(ledger.sources)) ledger.sources = ledger.sources.map(item => Array.isArray(item) && typeof item[0] === "string" ? [localizeSource(locale, item[0]), ...item.slice(1)] : item);
+      if (Array.isArray(ledger.entries)) ledger.entries = ledger.entries.map(entry => ({
+        ...entry,
+        // Older ledgers marked reasonless Bonus Packs only by their Chinese source.
+        ...(!strip && entry.source === MESSAGES["source.active"].zh ? { activityReward: true } : {}),
+        ...(typeof entry.source === "string" ? { source: localizeSource(locale, entry.source) } : {}),
+        ...(typeof entry.name === "string" ? { name: localizeName(locale, entry.name) } : {})
+      }));
+      out.ledger = ledger;
+    }
+    if (row.tasks && typeof row.tasks === "object" && Array.isArray(row.tasks.open)) {
+      out.tasks = { ...row.tasks, open: row.tasks.open.map(task => {
+        let note = task.note;
+        if (task.noteId === "events.intlUsageNote" || task.noteId === "board.taskUnsupportedNote") note = renderMessage(locale, task.noteId);
+        else if (typeof note === "string") note = localizeText(locale, note);
+        return { ...task, note };
+      }) };
+    }
+    if (row.usage && typeof row.usage === "object") {
+      const usage = { ...row.usage };
+      const modelName = value => value === MESSAGES["board.unknownModel"].zh ? renderMessage(locale, "board.unknownModel") : value;
+      if (Array.isArray(usage.models)) usage.models = usage.models.map(item => ({ ...item, ...(typeof item.model === "string" ? { model: modelName(item.model) } : {}) }));
+      if (Array.isArray(usage.recent)) usage.recent = usage.recent.map(item => ({ ...item, ...(typeof item.model === "string" ? { model: modelName(item.model) } : {}) }));
+      if (Array.isArray(usage.days)) usage.days = usage.days.map(day => ({ ...day, ...(Array.isArray(day.models) ? { models: day.models.map(item => ({ ...item, ...(typeof item.model === "string" ? { model: modelName(item.model) } : {}) })) } : {}) }));
+      out.usage = usage;
+    }
+    for (const key of ["restricted", "webPaused"]) {
+      if (row[key] && typeof row[key] === "object" && typeof row[key].message === "string") out[key] = { ...row[key], message: localizeRecord(locale, row[key]) };
+    }
+    return out;
+  }
+  function localizeView(locale, view, options = {}) {
+    if (!view || typeof view !== "object") return view;
+    const strip = options.stripMetadata === true;
+    if (locale !== "en" && !strip) return view;
+    const out = { ...view };
+    if (view.fault) out.fault = localizeFault(locale, view.fault);
+    for (const key of ["networkPaused", "signin"]) if (view[key] && typeof view[key] === "object") {
+      out[key] = { ...view[key], ...(typeof view[key].message === "string" ? { message: localizeRecord(locale, view[key]) } : {}) };
+    }
+    for (const key of ["request", "usageBackfill"]) if (view[key] && typeof view[key] === "object") {
+      const copy = { ...view[key] };
+      if (typeof view[key].error === "string") copy.error = localizeRecord(locale, { error: view[key].error, errorMsgId: view[key].errorMsgId, errorMsgParams: view[key].errorMsgParams }, "error", "errorMsgId", "errorMsgParams");
+      if (typeof view[key].message === "string") copy.message = localizeRecord(locale, view[key]);
+      out[key] = copy;
+    }
+    if (Array.isArray(view.pageReceipts)) out.pageReceipts = view.pageReceipts.map(note => {
+      const copy = { ...note };
+      if (typeof note.error === "string") copy.error = localizeRecord(locale, { error: note.error, errorMsgId: note.errorMsgId, errorMsgParams: note.errorMsgParams }, "error", "errorMsgId", "errorMsgParams");
+      if (typeof note.message === "string") copy.message = localizeRecord(locale, note);
+      return copy;
+    });
+    if (view.sync && typeof view.sync === "object") out.sync = localizeSync(locale, view.sync);
+    if (Array.isArray(view.accounts)) out.accounts = view.accounts.map(row => localizeRow(locale, row, strip));
+    if (Array.isArray(view.jobs)) out.jobs = view.jobs.map(job => localizeJob(locale, job, strip));
+    if (Array.isArray(view.pastPrizeJobs)) out.pastPrizeJobs = view.pastPrizeJobs.map(job => localizeJob(locale, job, strip));
+    if (view.models && typeof view.models === "object") out.models = localizeModels(locale, view.models);
+    if (Array.isArray(view.intlModels)) out.intlModels = view.intlModels.map(model => localizeModel(locale, model));
+    return strip ? stripMetadata(out) : out;
+  }
+  function stripMetadata(value) {
+    if (Array.isArray(value)) return value.map(stripMetadata);
+    if (!value || typeof value !== "object") return value;
+    const out = {};
+    for (const key of Object.keys(value)) {
+      if (MCP_META_KEYS.has(key)) continue;
+      out[key] = stripMetadata(value[key]);
+    }
+    return out;
+  }
+
   const listeners = new Set();
   const texts = new WeakMap(), attrs = new WeakMap();
   let locale = "zh", started = false;
@@ -1130,22 +1992,39 @@
     onLocale(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     applyDom,
     setLang(lang) { publish(lang, true); },
-    catalog: EN
+    catalog: EN,
+    messages: MESSAGES,
+    text: (lang, id, params, fallback) => renderMessage(lang, id, params, fallback),
+    render: (id, params, lang = locale) => renderMessage(lang, id, params),
+    cleanParams, cleanParamText,
+    localizeText: (lang, value) => localizeText(lang, value),
+    localizeError: (lang, value) => localizeError(lang, value),
+    localizeRecord: (lang, record, textField, idField, paramsField) => localizeRecord(lang, record, textField, idField, paramsField),
+    localizeSource: (lang, value) => localizeSource(lang, value),
+    localizeName: (lang, value) => lang === "en" ? localizeName(lang, value) : String(value ?? ""),
+    localizeView: (lang, view, options) => localizeView(lang, view, options),
+    localizeSync: (lang, view) => localizeSync(lang, view),
+    localizeFault: (lang, fault) => lang === "en" ? localizeFault(lang, fault) : fault,
+    localizeModel: (lang, model) => lang === "en" ? localizeModel(lang, model) : model
   };
-  const host = globalThis.magpie;
-  if (host) {
-    let pushed = false;
-    try { host.onTheme?.(theme => { pushed = true; if (theme && theme.lang) publish(theme.lang); }); } catch {}
-    const known = host.theme && host.theme.lang;
-    if (known) publish(known, true);
-    else {
-      publish(locale, true);
-      Promise.resolve(host.ready).then(theme => { if (!pushed && theme && theme.lang) publish(theme.lang); }).catch(() => {});
+  // Node imports this file for the backend message catalog; it must not pick
+  // a UI language from Node's navigator or touch any host bridge.
+  if (typeof document !== "undefined") {
+    const host = globalThis.magpie;
+    if (host) {
+      let pushed = false;
+      try { host.onTheme?.(theme => { pushed = true; if (theme && theme.lang) publish(theme.lang); }); } catch {}
+      const known = host.theme && host.theme.lang;
+      if (known) publish(known, true);
+      else {
+        publish(locale, true);
+        Promise.resolve(host.ready).then(theme => { if (!pushed && theme && theme.lang) publish(theme.lang); }).catch(() => {});
+      }
+    } else {
+      const nav = globalThis.navigator;
+      const wanted = nav && ((nav.languages && nav.languages[0]) || nav.language);
+      publish(wanted || "zh", true);
     }
-  } else {
-    const nav = globalThis.navigator;
-    const wanted = nav && ((nav.languages && nav.languages[0]) || nav.language);
-    publish(wanted || "zh", true);
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => applyDom());
   }
-  if (typeof document !== "undefined" && document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => applyDom());
 })();

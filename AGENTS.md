@@ -86,14 +86,20 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
   - `engine.mjs` 负责单账号单轮动作语义与 `checkpoint()`；全局账号并发（`concurrency`，1–3）、逐号队列、失败重试、并发互斥（`busy`）、定时 `tick`、跨账号间隔 `pace`、熔断与多目标快照发布归 `runner.mjs`。
   - `index.mjs` 与 `server.mjs` 只处理插件宿主协议、本机 HTTP 校验、端口争用判定与 `handoff`，不写业务规则。
 - **超时、取消与错误语义**：所有网络请求必须设置超时（如 `AbortSignal.timeout(...)`）并串联 `signal`；只有无 HTTP 响应的底层传输失败由 `dropped(e)` 归为网络故障，上游明确返回的 HTTP 4xx/5xx（含 429）不得触发网络暂停。
-- **文件权限与脱敏**：敏感配置/状态文件通过 `writeJSON` 保持 `0o700` 目录与 `0o600` 文件权限；日志与状态响应面向用户使用简洁中文，绝不打印或返回 `access`、`refresh`、完整代理账密或用户对话文本。
+- **文件权限与脱敏**：敏感配置/状态文件通过 `writeJSON` 保持 `0o700` 目录与 `0o600` 文件权限；持久化日志与状态字段使用简洁中文原文并附带消息元数据，显示层按客户端语言渲染；绝不打印或返回 `access`、`refresh`、完整代理账密或用户对话文本。
+- **中英文与消息标识（阶段 2）**：
+  - 消息目录与格式化统一在 `page/i18n.js` 的 `MESSAGES` 与运行函数；Node 侧 `i18n.mjs` 只做 locale 解析（`requestLocale` / `envLocale` / `hostLocale` / `systemLocale`）与消息元数据辅助（`record` / `meta` / `legacy` / `localize*`），不另建独立国际化系统、不设可变全局语言。
+  - 持久化的日志、执行结果、账号错误与状态只写原文中文（兼容字段）和稳定 `msgId` / `msgParams` 等元数据；不得把英文写入历史，也不因显示语言切换重写旧记录或重跑任务。新增或修改用户可见文案必须同时补 `MESSAGES` 的中英文，消息参数经 `cleanParams` 脱敏，不包含令牌、完整代理账密或请求正文。识别不了的旧记录与上游自然语言错误保持原文。
+  - 语言只在显示 / 响应层按客户端决定：Magpie 侧栏用宿主语言，本机面板用浏览器语言并向 HTTP 发送 `Accept-Language`，HTTP 错误响应按请求语言返回且保留中文原文与错误元数据；后台原始 `/api/status`、`/api/board` 与 `page/data.js` 保持中文。禁止通过修改服务全局语言实现切换。
+  - MCP（`index.mjs`）每次调用按当前 Magpie `settings.json` 的 `lang` 发送 `Accept-Language`、本地化结果并剥离消息元数据；工具说明在插件加载时固定（Magpie 宿主当前不在插件输入或 MCP 请求中传语言，若客户端仍显示旧说明，重载插件并刷新工具列表），执行结果每次重新读取。工具名、参数、枚举、返回字段与错误码不得因语言变化。
+  - 国际化回归测试位于 `test/i18n.test.mjs`、`test/i18n-stage2.test.mjs`、`test/i18n-mcp.test.mjs`；新增消息须保持占位符与中英文参数函数键一致，并补充对应场景回归。
 
 ### 3.2 前端（`page/` 与 `public/`）与视觉规范
 
 - **双端共源与桥接差异**：`page/board.js`、`page/board.css`、`page/icon.svg` 同时服务 Magpie 沙箱页与本机面板；改动共享组件时必须同时验证：
   - `page/app.js`：无网络沙箱，仅通过 `data.js`（`globalThis.WBPLUS`）读取快照与 `build` 指纹刷新，操作通过 `magpie.options.set` 写入 `request`（带超时保护），表单提交按钮保持 `<button type="button" id="save-settings">`（Magpie iframe 拦截原生 submit，已有测试断言）。
   - `public/app.js`：本机面板，通过同源 `fetch("/api/*")` 与 `X-WorkBuddy-Plus: 1` 通信；设置保存失败提示须紧邻保存按钮（`save-status` / `saved`），避免只挂在折叠上方被忽略。
-- **界面文案（中 / 英）**：界面中文源文案直接写在标记和脚本里，英文映射集中在共享的 `page/i18n.js`（静态标记用 `data-i18n` / `data-i18n-text` / `data-i18n-attr`，脚本用 `WBI18n.t`）；Magpie 页面跟随宿主语言（`magpie.ready` / `magpie.onTheme`），本机面板跟随浏览器语言，缺省中文。新增或改动界面文案须同步补英文映射，`test/i18n.test.mjs` 会核对静态标记与 `t()` 字面量的覆盖。后台返回的运行记录、提示与日志仍为中文（阶段 1 只覆盖前端界面）。
+- **界面文案（中 / 英）**：界面中文源文案直接写在标记和脚本里，英文映射集中在共享的 `page/i18n.js`（静态标记用 `data-i18n` / `data-i18n-text` / `data-i18n-attr`，脚本用 `WBI18n.t`）；Magpie 页面跟随宿主语言（`magpie.ready` / `magpie.onTheme`），本机面板跟随浏览器语言，缺省中文。新增或改动界面文案须同步补英文映射，`test/i18n.test.mjs` 会核对静态标记与 `t()` 字面量的覆盖。后台与 MCP 的中英文消息规范见 §3.1「中英文与消息标识」。
 - **CSP 与 XSS 纪律**：
   - `server.mjs` 对 `public/` 启用严格 CSP（`default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`），禁止内联脚本/样式与外链资源；`page/` 运行于无网络沙箱，同样禁止任何外链资源。
   - DOM 构建统一用 `document.createElement` / `textContent` / 辅助构造器；严禁把来自上游响应、配置、账号名或日志的文本塞入 `innerHTML`（`board.js` 仅允许对内置静态 SVG path 字符串使用）。

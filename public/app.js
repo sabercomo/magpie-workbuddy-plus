@@ -6,20 +6,31 @@ const upgradeHint = "后台是旧版本，请重启电脑后重试。独立安�
 const saveButton = $("config-form").querySelector('button[type="submit"]');
 saveButton.disabled = true;
 
-let current, initialSettings, modelField = null, compatibility = "", lastAccountsKey, lastBoardKey, lastBoardView;
+let current, initialSettings, modelField = null, compatibility = "", lastAccountsKey, lastBoardKey, lastBoardView, lastApiError;
 const refreshEditor = WBBoard.refreshEditor?.($("board-refresh-settings"));
 const navEditor = WBBoard.navigationOrderEditor?.($("nav-order-settings"));
 const selected = new Set(), accountChecks = new Map();
 function element(tag, text, className) { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; }
 async function api(path, body) {
-  const response = await fetch(path, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json", "X-WorkBuddy-Plus": "1" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-  const result = await response.json(); if (!response.ok) throw new Error(result.error); return result;
+  const locale = globalThis.WBI18n?.locale || "zh";
+  const response = await fetch(path, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json", "X-WorkBuddy-Plus": "1", "Accept-Language": locale === "en" ? "en-US" : "zh-CN" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const result = await response.json();
+  if (!response.ok) { const error = new Error(result.error); error.record = result; throw error; }
+  return result;
 }
-function failure(error) { $("error").textContent = error.message; $("error").hidden = false; }
+function failure(error) { lastApiError = error?.record || null; $("error").textContent = error.message; $("error").hidden = false; }
 let saveMessage;
-function saveStatus(source, bad, vars) {
-  saveMessage = { source, vars };
-  $("saved").textContent = t(source, vars);
+function saveMessageText(message = saveMessage) {
+  if (!message) return "";
+  if (message.record && globalThis.WBI18n) {
+    const detail = globalThis.WBI18n.localizeError(globalThis.WBI18n.locale, message.record);
+    return t(message.source, { ...(message.vars || {}), message: detail });
+  }
+  return t(message.source, message.vars);
+}
+function saveStatus(source, bad, vars, record = null) {
+  saveMessage = { source, vars, bad: !!bad, record: bad ? record : null };
+  $("saved").textContent = saveMessageText();
   $("saved").classList.toggle("bad", !!bad);
 }
 function compatible(view) {
@@ -114,7 +125,8 @@ function renderAccounts(rows, blocked) {
 
 function paintLocale() {
   lastBoardKey = undefined;
-  if (saveMessage) $("saved").textContent = t(saveMessage.source, saveMessage.vars);
+  if (saveMessage) $("saved").textContent = saveMessageText();
+  if (lastApiError && !$("error").hidden && globalThis.WBI18n) $("error").textContent = globalThis.WBI18n.localizeError(globalThis.WBI18n.locale, lastApiError);
   if (current) {
     const blocked = !compatible(current), config = current?.config;
     const rows = Array.isArray(current?.accounts) ? current.accounts : [];
@@ -297,7 +309,7 @@ $("config-form").onsubmit = async event => {
       if (changes.navOrder) await board();
       saveStatus("已保存");
     }
-  } catch (e) { saveStatus("保存失败：{message}", true, { message: e.message }); }
+  } catch (e) { saveStatus("保存失败：{message}", true, { message: e.message }, e?.record); }
 };
 
 globalThis.WBI18n?.onLocale?.(paintLocale);

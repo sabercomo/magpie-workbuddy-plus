@@ -21,6 +21,7 @@
 
 import { randomUUID } from "node:crypto";
 import { isRestricted } from "./client.mjs";
+import { error as i18nError, upstreamDetail } from "./i18n.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 
 const web = "https://www.workbuddy.ai", conversations = web + "/console/as/conversations/";
@@ -51,12 +52,12 @@ export async function webActivity(client, { model = fallback, prompt = "只回�
     const response = await client.fetch(url, body === undefined ? { headers: headers() } : { method: "POST", headers: headers(body), body: JSON.stringify(body) });
     const text = await response.text();
     let payload;
-    try { payload = JSON.parse(text); } catch { throw new Error(`网页会话：HTTP ${response.status}，不是 JSON`); }
+    try { payload = JSON.parse(text); } catch { throw i18nError("webagent.notJson", { status: response.status }); }
     if (!response.ok || (payload.code !== undefined && payload.code !== 0)) {
       if (body?.model) client.recordLimit(body.model, payload);
       const full = payload.code === 10105;
       const needsKey = payload.code === 10034;
-      const error = new Error(needsKey ? "网页会话：需要可用的 CODEBUDDY_API_KEY。当前 OAuth 登录没有提供该 Key，免费账号也无法创建个人 API Key；请使用已有 Key 的付费账号" : full ? "网页会话：活跃会话已满 10 条，请到 workbuddy.ai 网页端结束几条旧对话" : `网页会话：HTTP ${response.status}，${payload.msg || `code=${payload.code}`}`);
+      const error = i18nError(needsKey ? "webagent.needsKey" : full ? "webagent.sessionsFull" : "webagent.httpError", needsKey || full ? {} : { status: response.status, detail: upstreamDetail(payload, a, prompt) });
       error.code = payload.code;
       error.status = response.status;
       error.restricted = isRestricted(response.status, payload);
@@ -69,7 +70,7 @@ export async function webActivity(client, { model = fallback, prompt = "只回�
   };
 
   const id = (await call(conversations, { prompt, model, conversationOrigin: "workbuddy-app", plugins: [{ name: "weixinpay", marketplace: "codebuddy-builtin" }] }))?.id;
-  if (!id) throw new Error("网页会话：建会话没有返回 id");
+  if (!id) throw i18nError("webagent.noId");
   const stream = new AbortController();
   let done = false, chunks = 0;
   let opened, reader, reading, result, failure;
@@ -81,11 +82,11 @@ export async function webActivity(client, { model = fallback, prompt = "只回�
       if (session?.link && session?.token) break;
       await sleep(1500);
     }
-    if (!session?.link || !session?.token) throw new Error("网页会话：沙箱没有就绪");
+    if (!session?.link || !session?.token) throw i18nError("webagent.sandboxNotReady");
     const sid = session.sessionId || id, auth = { Authorization: `Bearer ${session.token}`, "User-Agent": agent };
     opened = await client.fetcher(session.link, { headers: { ...auth, Accept: "text/event-stream" }, signal: stream.signal, proxy: client.proxy || false });
     const connection = opened.headers.get("acp-connection-id");
-    if (!opened.ok || !connection) throw new Error(`网页会话：沙箱事件流 HTTP ${opened.status}${connection ? "" : "，没有 Acp-Connection-Id"}`);
+    if (!opened.ok || !connection) throw i18nError("webagent.sandboxStream", { status: opened.status, connection: !!connection });
     // Read the stream so the sandbox can push its updates; count the reply's pieces.
     reader = opened.body.getReader();
     reading = (async () => {
@@ -107,9 +108,9 @@ export async function webActivity(client, { model = fallback, prompt = "只回�
     const rpc = async (n, method, params) => {
       const response = await client.fetcher(session.link, { method: "POST", headers: { ...auth, "Content-Type": "application/json", Accept: "application/json, text/event-stream", "Acp-Connection-Id": connection }, body: JSON.stringify({ jsonrpc: "2.0", id: n, method, params }), signal: AbortSignal.timeout(30_000), proxy: client.proxy || false });
       const reply = await response.text();
-      if (![200, 202].includes(response.status)) throw new Error(`网页会话：${method} HTTP ${response.status}`);
+      if (![200, 202].includes(response.status)) throw i18nError("webagent.sandboxStatus", { method, status: response.status });
       if (reply && response.headers.get("content-type")?.includes("application/json") && JSON.parse(reply)?.error)
-        throw new Error(`网页会话：沙箱拒绝了 ${method}`);
+        throw i18nError("webagent.sandboxRejected", { method });
     };
     await rpc(1, "initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
     await rpc(2, "session/load", { sessionId: sid, cwd: session.cwd || "/workspace", mcpServers: [] });
@@ -123,9 +124,9 @@ export async function webActivity(client, { model = fallback, prompt = "只回�
       client.beforeSend?.();
       status = String((await call(conversations + encodeURIComponent(id)).catch(() => null))?.status || "").toLowerCase();
       if (status === "completed") { done = true; break; }
-      if (["failed", "error"].includes(status)) throw new Error(`网页会话：会话状态 ${status}`);
+      if (["failed", "error"].includes(status)) throw i18nError("webagent.sessionState", { status });
     }
-    if (!done) throw new Error(`网页会话：${Math.round(wait / 1000)} 秒内没有跑完（状态 ${status || "未知"}）`);
+    if (!done) throw i18nError("webagent.timeout", { seconds: Math.round(wait / 1000), status: status || "" });
     result = { conversation: id, model, chunks, ms: Date.now() - started };
     return result;
   } catch (error) {

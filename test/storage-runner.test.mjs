@@ -1834,6 +1834,8 @@ test("an old service that cannot target the plugin page leaves a diagnostic, not
   for (const file of readdirSync(root).filter(name => name.endsWith(".mjs") || name === "package.json" || name === "sync")) {
     cpSync(new URL(file, root), join(dir, file), { recursive: true });
   }
+  mkdirSync(join(dir, "page"), { recursive: true });
+  cpSync(new URL("page/i18n.js", root), join(dir, "page", "i18n.js"));
   const paths = [];
   let busy = false;
   const old = createServer((req, res) => {
@@ -1844,7 +1846,7 @@ test("an old service that cannot target the plugin page leaves a diagnostic, not
   });
   await new Promise(resolve => old.listen(0, "127.0.0.1", resolve));
   t.after(() => old.close());
-  const env = { ...process.env, WORKBUDDY_PLUS_DIR: join(dir, "state"), WORKBUDDY_PLUS_MAGPIE_DIR: join(dir, "magpie") };
+  const env = { ...process.env, LC_ALL: "zh_CN.UTF-8", WORKBUDDY_PLUS_DIR: join(dir, "state"), WORKBUDDY_PLUS_MAGPIE_DIR: join(dir, "magpie") };
   const invoke = async action => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", `import { WorkBuddyPlusPlugin } from "./index.mjs";
       await WorkBuddyPlusPlugin({}, { port: ${old.address().port}, request: { action: ${JSON.stringify(action)}, config: { enabled: false } } });`], { cwd: dir, env });
@@ -1890,7 +1892,7 @@ async function unresponsivePlugin(t, before) {
   silent.on("connection", socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
   await new Promise(resolve => silent.listen(0, "127.0.0.1", resolve));
   t.after(() => { for (const socket of sockets) socket.destroy(); silent.close(); });
-  const env = { ...process.env, WORKBUDDY_PLUS_DIR: join(dir, "state"), WORKBUDDY_PLUS_MAGPIE_DIR: join(dir, "magpie") };
+  const env = { ...process.env, LC_ALL: "zh_CN.UTF-8", WORKBUDDY_PLUS_DIR: join(dir, "state"), WORKBUDDY_PLUS_MAGPIE_DIR: join(dir, "magpie") };
   const child = spawn(process.execPath, ["--input-type=module", "-e", `import { WorkBuddyPlusPlugin } from "./index.mjs";
     await WorkBuddyPlusPlugin({}, { port: ${silent.address().port} });`], { cwd: dir, env });
   t.after(() => child.kill());
@@ -1960,6 +1962,9 @@ test("only a WorkBuddy Plus answering on the port counts as one running", async 
 
 test("RPC reports a local timeout without replaying a saved task", async t => {
   const paths = [];
+  const previous = process.env.LC_ALL;
+  process.env.LC_ALL = "zh_CN.UTF-8";
+  t.after(() => { if (previous === undefined) delete process.env.LC_ALL; else process.env.LC_ALL = previous; });
   let statusTimesOut = false;
   const { promise: reported, resolve } = Promise.withResolvers();
   t.mock.method(console, "error", (...parts) => resolve(parts.join(" ")));
@@ -1991,7 +1996,7 @@ test("a port held by another program makes the service exit and say why; a WorkB
     const other = createServer((request, response) => response.end(JSON.stringify(answer)));
     await new Promise(resolve => other.listen(0, "127.0.0.1", resolve));
     const child = spawn(process.execPath, [fileURLToPath(new URL("../server.mjs", import.meta.url))], {
-      env: { ...process.env, WORKBUDDY_PLUS_DIR: dir, WORKBUDDY_PLUS_MAGPIE_DIR: join(dir, "magpie"), WORKBUDDY_PLUS_PORT: String(other.address().port), WORKBUDDY_PLUS_WINDOWS_LAUNCH: windowsLaunch ? "1" : "" }, stdio: ["ignore", "pipe", "pipe"]
+      env: { ...process.env, LC_ALL: "zh_CN.UTF-8", WORKBUDDY_PLUS_DIR: dir, WORKBUDDY_PLUS_MAGPIE_DIR: join(dir, "magpie"), WORKBUDDY_PLUS_PORT: String(other.address().port), WORKBUDDY_PLUS_WINDOWS_LAUNCH: windowsLaunch ? "1" : "" }, stdio: ["ignore", "pipe", "pipe"]
     });
     let out = "";
     child.stdout.on("data", d => { out += d; });
@@ -2023,6 +2028,7 @@ test("standalone services cannot share a data directory across ports and can rec
   for (const name of readdirSync(root).filter(n => n.endsWith(".mjs") || ["package.json", "sync"].includes(n))) {
     cpSync(new URL(name, root), join(copy, name), { recursive: true });
   }
+  cpSync(new URL("page/i18n.js", root), join(copy, "page", "i18n.js"));
   const sockets = [createServer(), createServer()];
   await Promise.all(sockets.map(server => new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve))));
   const [a, b] = sockets.map(server => server.address().port);
@@ -2030,7 +2036,7 @@ test("standalone services cannot share a data directory across ports and can rec
   const shared = join(dir, "state"), magpie = join(dir, "magpie");
   const start = (port, data = shared) => {
     const child = spawn(process.execPath, [join(copy, "server.mjs")], {
-      env: { ...process.env, WORKBUDDY_PLUS_DIR: data, WORKBUDDY_PLUS_MAGPIE_DIR: magpie, WORKBUDDY_PLUS_PORT: String(port), WORKBUDDY_PLUS_WINDOWS_LAUNCH: "" },
+      env: { ...process.env, LC_ALL: "zh_CN.UTF-8", WORKBUDDY_PLUS_DIR: data, WORKBUDDY_PLUS_MAGPIE_DIR: magpie, WORKBUDDY_PLUS_PORT: String(port), WORKBUDDY_PLUS_WINDOWS_LAUNCH: "" },
       stdio: ["ignore", "ignore", "pipe"]
     });
     const proc = { child, base: `http://127.0.0.1:${port}`, stderr: "", closed: new Promise((resolve, reject) => child.once("error", reject).once("close", resolve)) };
@@ -2222,7 +2228,7 @@ test("offline recovery backs up only a legacy marker and refuses a held kernel l
   writeJSON(join(lock, id), old);
 
   const recover = (...flags) => spawnSync(process.execPath, [fileURLToPath(new URL("../cli.mjs", import.meta.url)), "recover-legacy-lock", ...flags], {
-    env: { ...process.env, WORKBUDDY_PLUS_DIR: dir }, encoding: "utf8", timeout: 3000
+    env: { ...process.env, LC_ALL: "zh_CN.UTF-8", WORKBUDDY_PLUS_DIR: dir }, encoding: "utf8", timeout: 3000
   });
   const explicit = () => recover("--confirm-all-stopped");
   const intact = () => assert.deepEqual(readJSON(join(lock, id)), old);
@@ -2268,7 +2274,7 @@ test("the plugin reports a port answered by another program instead of reading i
   writeFileSync(probe, `const { WorkBuddyPlusPlugin } = await import(${JSON.stringify(new URL("../index.mjs", import.meta.url).href)});
 const { tool } = await WorkBuddyPlusPlugin({}, { port: ${other.address().port} });
 try { await tool.status.execute({}); console.log("no error"); } catch (e) { console.log(e.message); }\n`);
-  const child = spawn(process.execPath, [probe], { env: { ...process.env, WORKBUDDY_PLUS_DIR: dir, WORKBUDDY_PLUS_MAGPIE_DIR: join(dir, "magpie") }, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [probe], { env: { ...process.env, LC_ALL: "zh_CN.UTF-8", WORKBUDDY_PLUS_DIR: dir, WORKBUDDY_PLUS_MAGPIE_DIR: join(dir, "magpie") }, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   child.stdout.on("data", d => { out += d; });
   const code = await Promise.race([new Promise(resolve => child.once("exit", resolve)), delay(10000).then(() => "running")]);
@@ -2333,6 +2339,7 @@ test("host delivers only after its own snapshot is writable; repeated options re
   for (const name of readdirSync(root).filter(n => n.endsWith(".mjs") || ["package.json", "sync"].includes(n))) {
     cpSync(new URL(name, root), join(copy, name), { recursive: true });
   }
+  cpSync(new URL("page/i18n.js", root), join(page, "i18n.js"));
   for (const name of ["index.html", "board.js"]) writeFileSync(join(page, name), "");
   let runs = 0;
   const runner = new Runner(dir);
@@ -2367,6 +2374,7 @@ test("a timed-out sidebar target is retried before sending the original task onc
   for (const name of readdirSync(root).filter(n => n.endsWith(".mjs") || ["package.json", "sync"].includes(n))) {
     cpSync(new URL(name, root), join(copy, name), { recursive: true });
   }
+  cpSync(new URL("page/i18n.js", root), join(page, "i18n.js"));
   for (const name of ["index.html", "board.js"]) writeFileSync(join(page, name), "");
   const runner = new Runner(dir);
   let runs = 0, targets = 0, deliveries = 0, timedOut = false;

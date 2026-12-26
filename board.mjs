@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { calendar } from "./storage.mjs";
 import { specs, specFor, growthTasks, miniProgram, unreachable } from "./events.mjs";
 import { campaignStatus } from "./campaign.mjs";
+import { cleanText, error, errorMeta, text } from "./i18n.mjs";
 
 // Read-only account board: credit packages, official request usage, the
 // Buddy's trip, growth tasks, energy and the login streak. Package merging and usage paging are
@@ -111,7 +112,7 @@ async function balance(client, account) {
   const found = data?.Response?.Data ?? data;
   // Enterprise logins answer Accounts: null with TotalCount 0: no personal packages.
   const rows = found?.Accounts ?? (found?.TotalCount === 0 ? [] : undefined);
-  if (!Array.isArray(rows)) throw new Error("积分接口缺少 Accounts 列表");
+  if (!Array.isArray(rows)) throw error("board.creditsMissingAccounts");
   return summarize(rows);
 }
 
@@ -134,7 +135,7 @@ export async function usage(client, timezone, span = 7, now = new Date(), keep =
 // historical range doesn't prove that the server still retains those days.
 export async function usageWindow(client, dates, { enterprise = false, keep = 0, usageIds = false, historical = false } = {}) {
   const daily = enterprise ? (await client.request("/billing/meter/get-user-daily-usage", { body: { startTime: `${dates[0]} 00:00:00`, endTime: `${dates.at(-1)} 23:59:59`, pageNum: 1, pageSize: 31 } }))?.data : null;
-  if (enterprise && !Array.isArray(daily)) throw new Error("企业每日用量接口缺少 data 列表");
+  if (enterprise && !Array.isArray(daily)) throw error("board.enterpriseUsageMissingData");
   const end = `${dates.at(-1)} 23:59:59`, seen = new Set(), byDay = new Map(dates.map(d => [d, { date: d, credit: 0, count: 0 }])), byModel = new Map(), charged = [], used = {};
   const modelDays = new Map(), observed = new Set(), paid = new Map(), partialDays = new Set();
   let complete = false;
@@ -142,7 +143,7 @@ export async function usageWindow(client, dates, { enterprise = false, keep = 0,
   let start = `${dates[0]} 00:00:00`;
   for (let pass = 0; pass < 20; pass++) {
     const page = (await client.request("/billing/meter/get-user-request-usage", { body: { startTime: start, endTime: end, pageNum: 1, pageSize: 3000 } }))?.data;
-    if (!Array.isArray(page)) throw new Error("用量接口缺少 data 列表");
+    if (!Array.isArray(page)) throw error("board.usageMissingData");
     let newest = "";
     for (const r of page) {
       const time = String(r.requestTime || ""), key = `${r.requestId}@${time}`;
@@ -215,7 +216,7 @@ export async function usageSince(client, timezone, since, now = new Date(), page
   }
   for (let pass = 0; pass < 10; pass++) {
     const page = (await client.request("/billing/meter/get-user-request-usage", { body: { startTime: start, endTime, pageNum: 1, pageSize } }))?.data;
-    if (!Array.isArray(page)) throw new Error("用量接口缺少 data 列表");
+    if (!Array.isArray(page)) throw error("board.usageMissingData");
     let newest = "";
     for (const r of page) {
       const time = String(r.requestTime || ""), rid = String(r.requestId || "");
@@ -284,7 +285,8 @@ export function taskBoard(list, now = Date.now()) {
       ...(state === "manual" ? { unknown: true } : {}),
       ...(t.jump_url ? { jump_url: String(t.jump_url) } : {}),
       ...(state === "locked" && t.unlock_at ? { unlockAt: Date.parse(t.unlock_at) } : {}),
-      note: t.note || t.task_desc?.trim() || (state === "manual" ? "尚未适配此任务，欢迎到 GitHub 提 issue" : ""),
+      note: t.note || t.task_desc?.trim() || (state === "manual" ? text("zh", "board.taskUnsupportedNote") : ""),
+      ...(t.intl && t.noteId === "events.intlUsageNote" ? { noteId: t.noteId } : state === "manual" && !t.note && !t.task_desc?.trim() ? { noteId: "board.taskUnsupportedNote" } : {}),
       current: t.progress?.current ?? 0, target: t.progress?.target ?? 0,
       credit: Number(t.reward_credit) || 0, energy: Number(t.reward_energy) || 0, ends: t.valid_end ? Date.parse(t.valid_end) : 0
     };
@@ -294,7 +296,7 @@ export function taskBoard(list, now = Date.now()) {
 
 async function tasks(client) {
   const list = (await client.request("/v2/activity/growth/tasks"))?.tasks;
-  if (!Array.isArray(list)) throw new Error("成长任务接口缺少 tasks 列表");
+  if (!Array.isArray(list)) throw error("board.growthMissingTasks");
   // The mini program's own tasks are listed only to a mini-program client.
   try { for (const t of (await client.request("/v2/activity/growth/tasks", { extra: miniProgram }))?.tasks || []) if (!list.some(x => x.task_code === t.task_code)) list.push({ ...t, mp: true }); }
   catch (e) { if (e.limited) throw e; }
@@ -376,7 +378,10 @@ export async function collect(account, client, config, memory, pause = ms => new
   for (const [name, run] of Object.entries(parts)) {
     if (name === "balance" ? !readBalance : name !== "usage" && !readActivity) {
       if (previous?.[name] !== undefined) row[name] = previous[name];
-      if (previous?.errors[name]) row.errors[name] = previous.errors[name];
+      if (previous?.errors[name]) {
+        row.errors[name] = previous.errors[name];
+        if (previous.errorMeta?.[name]) (row.errorMeta ||= {})[name] = previous.errorMeta[name];
+      }
       continue;
     }
     try { row[name] = await run(); }
@@ -385,7 +390,9 @@ export async function collect(account, client, config, memory, pause = ms => new
         await pause(2000);
         try { row[name] = await run(); continue; } catch (again) { e = again; }
       }
-      row.errors[name] = e.message.slice(0, 160);
+      row.errors[name] = cleanText(e.message).slice(0, 160);
+      row.errorMeta ||= {};
+      row.errorMeta[name] = { ...errorMeta(e), ...(Number.isInteger(e.status) ? { status: e.status } : {}) };
     }
   }
   // Model limits are learned from real chat refusals (see limits.mjs); the

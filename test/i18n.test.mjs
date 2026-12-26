@@ -306,9 +306,16 @@ test("standalone panel updates visible copy on languagechange without dropping f
     createElementNS: (_, tag) => make(tag),
     querySelectorAll: () => [], querySelector: () => null, addEventListener() {}
   };
+  const calls = [];
+  let failConfig = false;
   const context = vm.createContext({
     console, document, navigator, ResizeObserver: undefined,
-    fetch: async path => ({ ok: true, json: async () => path === "/api/status" ? statusPayload : boardPayload }),
+    fetch: async (path, init = {}) => {
+      calls.push({ path, method: init.method || "GET", headers: init.headers || {} });
+      if (path === "/api/config" && failConfig)
+        return { ok: false, json: async () => ({ error: "服务端返回的原文", errorMsgId: "storage.invalidTimezone", errorMsgParams: {} }) };
+      return { ok: true, json: async () => path === "/api/status" ? statusPayload : boardPayload };
+    },
     setInterval: () => 0, setTimeout: () => 0, clearTimeout() {},
     addEventListener(type, fn) { listeners.set(type, fn); }
   });
@@ -316,8 +323,11 @@ test("standalone panel updates visible copy on languagechange without dropping f
   await setImmediate();
   await setImmediate();
   assert.equal(saveBtn.disabled, false, nodes.get("error").textContent || "the settings loaded");
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(call => call.headers["Accept-Language"] === "zh-CN"), "initial requests use the browser's Chinese locale");
   await form.onsubmit({ preventDefault() {}, currentTarget: form });
   assert.equal(nodes.get("saved").textContent, "已保存");
+  assert.equal(calls.find(call => call.path === "/api/config").headers["Accept-Language"], "zh-CN");
   const dailyInput = nodes.get("schedule-fields").children[0].children[1];
   dailyInput.value = "07:45";
   tzInput.value = "UTC";
@@ -339,6 +349,29 @@ test("standalone panel updates visible copy on languagechange without dropping f
   listeners.get("languagechange")();
   assert.match(nodes.get("saved").textContent, /国际版代理/);
   assert.equal(form.elements.intlProxy.value, "invalid");
+
+  // A server-side save error is sent in the current language and re-localized
+  // from its message metadata when the language switches, without retrying.
+  navigator.languages = ["en-US"];
+  navigator.language = "en-US";
+  listeners.get("languagechange")();
+  await setImmediate();
+  form.elements.intlProxy.value = "";
+  failConfig = true;
+  let before = calls.length;
+  await form.onsubmit({ preventDefault() {}, currentTarget: form });
+  assert.ok(calls.slice(before).some(call => call.path === "/api/config" && call.headers["Accept-Language"] === "en-US"));
+  assert.equal(nodes.get("saved").textContent, "Save failed: Invalid task timezone; enter a timezone name such as Asia/Tokyo");
+  navigator.languages = ["zh-CN"];
+  navigator.language = "zh-CN";
+  listeners.get("languagechange")();
+  await setImmediate();
+  assert.equal(nodes.get("saved").textContent, "保存失败：任务时区无效，请填写如 Asia/Tokyo 的时区名称");
+  before = calls.length;
+  await form.onsubmit({ preventDefault() {}, currentTarget: form });
+  assert.equal(calls.slice(before).find(call => call.path === "/api/config").headers["Accept-Language"], "zh-CN");
+  assert.equal(nodes.get("saved").textContent, "保存失败：任务时区无效，请填写如 Asia/Tokyo 的时区名称");
+  failConfig = false;
 });
 
 test("usage date errors follow the locale while retaining the draft", () => {

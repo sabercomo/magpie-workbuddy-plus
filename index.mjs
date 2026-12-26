@@ -10,6 +10,7 @@ import { answering, portTaken } from "./server.mjs";
 import { actions } from "./engine.mjs";
 import { writePage } from "./board.mjs";
 import { hostTick, startSync } from "./sync/host.mjs";
+import { envLocale, error as i18nError, hostLocale, localizeError, localizeText, localizeView, text as translate } from "./i18n.mjs";
 
 // The service's port: the plugin option "port" (set with `magpie plugin options`,
 // since Magpie starts plugins with no environment of the user's), else
@@ -28,7 +29,10 @@ const base = () => `http://127.0.0.1:${port}`;
 const refused = e => ["ECONNREFUSED", "ConnectionRefused"].includes(e?.cause?.code || e?.code);
 const reset = e => ["ECONNRESET", "ConnectionReset"].includes(e?.cause?.code || e?.code);
 const timedOut = e => e?.name === "TimeoutError" || ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(e?.cause?.code || e?.code);
-const noResponse = cause => new Error(`后台无响应：访问 ${base()} 超时，请查看 ${join(dataDir, "service.log")}。${process.platform === "win32" ? "若端口仍在监听且本机 TCP 测试失败，请检查 Windows 防火墙或终端安全软件对 magpie-bun.exe 的规则。" : ""}`, { cause });
+const noResponse = (cause, locale = "zh") => {
+  const msgParams = { base: base(), log: join(dataDir, "service.log"), win32: process.platform === "win32" };
+  return Object.assign(new Error(translate(locale, "index.noResponse", msgParams), { cause }), { msgId: "index.noResponse", msgParams, unreachable: true });
+};
 const lastLine = file => { try { return readFileSync(file, "utf8").trim().split("\n").at(-1) || ""; } catch { return ""; } };
 
 // Magpie terminates its entire Windows plugin Job Object on reload, including
@@ -43,19 +47,20 @@ $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Argument
 if ($result.ReturnValue -ne 0) { throw "Win32_Process.Create: $($result.ReturnValue)" }
 `;
 
-async function rpc(path, body) {
+async function rpc(path, body, locale = "zh") {
+  const accept = locale === "en" ? "en-US" : "zh-CN";
   const request = async () => {
     const signal = AbortSignal.timeout(5000);
     try {
       const response = await fetch(base() + path, {
         method: body === undefined ? "GET" : "POST",
-        headers: { "Content-Type": "application/json", "X-WorkBuddy-Plus": "1" },
+        headers: { "Content-Type": "application/json", "X-WorkBuddy-Plus": "1", "Accept-Language": accept },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal
       });
       const value = await response.json().catch(e => { if (signal.aborted || timedOut(e)) throw e; });
       return { ok: response.ok, status: response.status, value };
     } catch (error) {
-      if (signal.aborted || timedOut(error)) throw noResponse(error);
+      if (signal.aborted || timedOut(error)) throw noResponse(error, locale);
       throw error;
     }
   };
@@ -87,18 +92,24 @@ async function rpc(path, body) {
       try { response = await request(); break; }
       catch (e) { if (!refused(e)) throw e; }
     }
-    if (!response) throw new Error((exited || process.platform === "win32") && lastLine(file) || `后台服务未启动，请查看 ${file}`);
+    if (!response) throw new Error((exited || process.platform === "win32") && lastLine(file) || translate(locale, "index.serviceNotStarted", { file }));
   }
   const { value } = response;
   if (response.ok && value !== undefined) return value;
   // Another program answering on the port (Windows' own http.sys serves some)
   // means no service of ours can start there: say so where the page points.
   if (!(await answering(port))) {
-    const reason = portTaken(port, `HTTP ${response.status}`);
+    const reason = portTaken(port, `HTTP ${response.status}`, locale);
     try { appendFileSync(join(dataDir, "service.log"), reason + "\n", { mode: 0o600 }); } catch {}
     throw new Error(reason);
   }
-  throw new Error(value?.error || `后台服务返回 HTTP ${response.status}`);
+  if (value && value.error !== undefined) {
+    // New services already answer in the requested language and attach metadata;
+    // older ones answer in Chinese, so localize recognized messages here too.
+    const message = value.errorMsgId ? localizeError(locale, value) : localizeText(locale, value.error);
+    throw new Error(message || translate(locale, "index.backendHttp", { status: response.status }));
+  }
+  throw new Error(translate(locale, "index.backendHttp", { status: response.status }));
 }
 
 const pageFile = join(dirname(fileURLToPath(import.meta.url)), "page", "data.js");
@@ -123,8 +134,13 @@ function pageIsStale() {
 // a service that exits at startup (its last log line), and a port held by another program.
 export function describeFault(error) {
   const notice = String(error?.message || error).split("\n")[0].slice(0, 400);
-  const unreachable = timedOut(error?.cause) || reset(error?.cause) || /后台无响应/.test(notice);
-  return { state: unreachable ? "后台无响应" : "后台启动失败", notice, blocked: unreachable ? "后台没有响应，暂时不能操作" : "当前没有后台在运行" };
+  const unreachable = timedOut(error?.cause) || reset(error?.cause) || error?.unreachable === true || /后台无响应/.test(notice);
+  const stateId = unreachable ? "unresponsive" : "startFailed", blockedId = unreachable ? "unresponsive" : "notRunning";
+  return {
+    state: translate("zh", unreachable ? "index.faultUnresponsive" : "index.faultStartFailed"), stateId, notice,
+    blocked: translate("zh", unreachable ? "index.faultBlockedUnresponsive" : "index.faultBlockedNotRunning"), blockedId,
+    ...(error?.msgId ? { noticeMsgId: error.msgId, noticeMsgParams: error.msgParams } : {})
+  };
 }
 function notePageFault(error) {
   try {
@@ -136,7 +152,7 @@ function notePageFault(error) {
 }
 
 async function targetPage(result, retryTimeout = false) {
-  if (result === "old") console.warn("[workbuddy-plus] 未能自动交接旧后台，请按页面提示处理。");
+  if (result === "old") console.warn("[workbuddy-plus]", translate(envLocale(), "index.handoffFailed"));
   const register = () => rpc("/api/page-target", { file: pageFile });
   try {
     await register().catch(error => {
@@ -173,14 +189,14 @@ export async function handoff({ fetcher = fetch, wait = delay, mine = version, r
     } catch (e) {
       if (signal.aborted || timedOut(e) || reset(e)) {
         if (!attempt) { if (reset(e)) await wait(100); continue; }
-        if (reset(e)) throw new Error(`后台连接被重置：请查看 ${join(dataDir, "service.log")}。`, { cause: e });
+        if (reset(e)) throw i18nError("index.connectionReset", { log: join(dataDir, "service.log") }, { cause: e });
         throw noResponse(e);
       }
       if (!attempt || refused(e)) return "none";
       throw e;
     }
     if (attempt && (!running?.config || !/^\d+\.\d+\.\d+$/.test(running.version))) {
-      throw new Error(`无法确认 ${base()} 上的后台版本，未请求交接。`);
+      throw i18nError("index.versionUnconfirmed", { base: base() });
     }
     break;
   }
@@ -215,6 +231,12 @@ export const WorkBuddyPlusPlugin = async (input, options) => {
   port = portOf(options);
   // Magpie passes its active settings directory, including for portable installs.
   hostConfig = input?.magpie && isAbsolute(input.directory || "") ? input.directory : undefined;
+  // Tool descriptions are fixed when Magpie loads plugins, and Magpie has no
+  // language field in the plugin-host input or MCP requests. Read its saved UI
+  // language from the active settings directory; results re-read it per call.
+  const directory = hostConfig;
+  const toolLocale = () => input?.magpie ? hostLocale({ dir: directory }) : envLocale();
+  const locale = toolLocale();
   const request = options?.request;
   const ready = handoff().then(result => targetPage(result, Boolean(request?.id)));
   // Reaching the service at all failed: show why where the page reads, not only in the log.
@@ -224,8 +246,7 @@ export const WorkBuddyPlusPlugin = async (input, options) => {
     const settingsWrite = ["config", "pause", "resume", "intl-on", "intl-off", "pause-tasks", "resume-tasks"].includes(request.action);
     if (settingsWrite && !["none", "current", "stopped"].includes(result)) return;
     return rpc("/api/page", request);
-  }).catch(e => console.error("[workbuddy-plus]", e.message));
-  const directory = hostConfig;
+  }).catch(e => console.error("[workbuddy-plus]", localizeError(envLocale(), e)));
   const publishSync = async () => {
     await ready.catch(() => {});
     await rpc("/api/page-target", { file: pageFile }).catch(() => {});
@@ -233,7 +254,7 @@ export const WorkBuddyPlusPlugin = async (input, options) => {
   if (directory) startSync(directory, options?.syncRequest, publishSync);
   return { tool: {
     ...(directory ? { sync_now: {
-      description: "按照本机已保存的主从角色立即同步 WorkBuddy 账号；不会开启已关闭的同步、切换角色，也不会返回凭据。",
+      description: translate(locale, "mcp.syncNow.description"),
       args: { type: "object", properties: {}, additionalProperties: false },
       execute: async () => {
         try { return { code: await hostTick(directory, null, { force: true, onChange: publishSync }) }; }
@@ -241,29 +262,40 @@ export const WorkBuddyPlusPlugin = async (input, options) => {
       }
     } } : {}),
     status: {
-      description: "WorkBuddy Plus 的国内版与国际版账号、执行记录、定时设置。成长任务、猫猫旅行、连登福利；本机面板默认 http://127.0.0.1:3439（端口可在插件选项 port 中修改）。不会返回登录密钥。",
+      description: translate(locale, "mcp.status.description"),
       args: { type: "object", properties: {}, additionalProperties: false },
-      execute: () => rpc("/api/status")
+      execute: async () => {
+        const current = toolLocale();
+        return localizeView(current, await rpc("/api/status", undefined, current), { stripMetadata: true });
+      }
     },
     run: {
-      description: "启动 WorkBuddy Plus 账号操作（国内版与国际版），返回执行编号，随后用 status 查看结果。all 包含连登活跃、成长任务、猫猫旅行和连登福利（国际版另含领每日活跃奖励的网页会话；web 只跑这次网页会话，每天一次）。国内个人账号可用 buddy 消耗成长能量开盲盒，用 compensation 查询并领取官方补偿。两版每日签到均由 Magpie 官方 WorkBuddy 插件负责。",
-      args: { type: "object", properties: { action: { type: "string", enum: actions }, accounts: { type: "array", items: { type: "string" }, description: "status 返回的账号 id；不填代表全部已启用账号" }, task: { type: "string", description: "action=task 时的任务码，来自 board 的任务列表" } }, required: ["action"], additionalProperties: false },
-      execute: args => rpc("/api/run", args)
+      description: translate(locale, "mcp.run.description"),
+      args: { type: "object", properties: { action: { type: "string", enum: actions }, accounts: { type: "array", items: { type: "string" }, description: translate(locale, "mcp.run.accounts") }, task: { type: "string", description: translate(locale, "mcp.run.task") } }, required: ["action"], additionalProperties: false },
+      execute: async args => {
+        const current = toolLocale();
+        const job = await rpc("/api/run", args, current);
+        return localizeView(current, { jobs: [job] }, { stripMetadata: true }).jobs[0];
+      }
     },
     board: {
-      description: "WorkBuddy Plus 国内版与国际版账号的积分余额与积分包到期、近 7 天官方用量、猫猫旅行状态和连登天数。余额约每 3 分钟、近 7 天用量约每 15 分钟刷新；不会返回登录密钥。",
+      description: translate(locale, "mcp.board.description"),
       args: { type: "object", properties: {}, additionalProperties: false },
-      execute: () => rpc("/api/board")
+      execute: async () => {
+        const current = toolLocale();
+        return localizeView(current, await rpc("/api/board", undefined, current), { stripMetadata: true });
+      }
     },
     schedules: {
-      description: "查看或开关 WorkBuddy Plus 的定时执行：enabled 是国内版的定时，intlEnabled 是国际版的定时，关掉只停定时、手动执行不受影响。国内版与国际版各有自己的时段（schedules 与 intlSchedules），在本地面板的「定时与设置」或 Magpie 页面的「设置」中调整，已开始的手动任务不受开关影响。",
+      description: translate(locale, "mcp.schedules.description"),
       args: { type: "object", properties: { enabled: { type: "boolean" }, intlEnabled: { type: "boolean" } }, additionalProperties: false },
       async execute(args) {
-        const running = await rpc("/api/status");
+        const current = toolLocale();
+        const running = await rpc("/api/status", undefined, current);
         if (args.enabled === undefined && args.intlEnabled === undefined) return publicConfig(running.config);
         // An older service may still be finishing a job during the upgrade.
         const changes = newer("0.8.0", running.version) ? { ...running.config, ...args } : args;
-        return publicConfig(await rpc("/api/config", changes));
+        return publicConfig(await rpc("/api/config", changes, current));
       }
     }
   } };
