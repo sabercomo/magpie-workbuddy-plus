@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { envLocale, text } from "../i18n.mjs";
 import { join } from "node:path";
 import { writeJSON } from "../storage.mjs";
 import { accountSnapshotVersion, clearImported, collectWorkBuddy, mergeForFollower, readAuthFile, validAccounts, validClearedAccounts, writeAuthFile } from "./auth-store.mjs";
@@ -208,7 +209,7 @@ export function startSync(dir, request, onChange) {
     if (running) return;
     running = true;
     try { await hostTick(dir, request, { onChange }); }
-    catch { console.error("[workbuddy-plus] 无法读取或保存账号同步状态"); }
+    catch { console.error("[workbuddy-plus]", text(envLocale(), "sync.stateFailed")); }
     finally { running = false; }
   };
   void run();

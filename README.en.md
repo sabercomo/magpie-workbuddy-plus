@@ -20,7 +20,7 @@ If you find it useful, a ⭐ Star helps others find it too.
 > [!NOTE]
 > In Magpie, `workbuddy` identifies WorkBuddy China accounts and `workbuddy-ai` identifies international WorkBuddy AI accounts. Enable daily check-in separately for each version in Magpie's official WorkBuddy plugin. Plus only reads the status. If you used only the old Plus switch, turn on “WorkBuddy AI · Daily check-in” in the official plugin after upgrading. Plus does not change your Magpie settings.
 >
-> The plugin's page follows Magpie's language automatically (Chinese or English); the standalone panel follows the browser language. Backend run records and messages are still in Chinese for now. This README gives the Chinese names of buttons and views in quotes so you can find them.
+> The plugin's page follows Magpie's language automatically (Chinese or English); the standalone panel follows the browser language. Backend logs, run records, errors and MCP tools are shown in the client's language too. There is no separate language switch; see [Language](#language). This README gives the Chinese names of buttons and views in quotes so you can find them.
 
 ## At a glance
 
@@ -376,6 +376,14 @@ Use the returned run ID to check the result in the panel or through `status`.
 
 </details>
 
+## Language
+
+- The Magpie sidebar follows Magpie's language, and the standalone panel follows the browser language. Chinese locales use Chinese, other languages use English, and an unavailable locale defaults to Chinese. Both can use different languages at the same time against one backend without affecting each other. Switching language does not rerun jobs or rewrite history.
+- Logs, run records, errors and view data generated and saved by the backend keep their original Chinese fields and add stable message IDs and parameters; pages and MCP render them in the client's language. Backend HTTP error responses follow the request's `Accept-Language` while retaining the original Chinese text and error metadata; raw status and board responses stay Chinese for older clients.
+- Toggling Chinese / English on the same run record re-renders it immediately without rerunning the job. Recognizable older history is translated; unrecognized old text, upstream natural-language errors, account names, model IDs, task codes, URLs and user input stay unchanged. Old records are never rewritten, cleared or cleaned up.
+- Magpie MCP tools `status`, `run`, `board` and `schedules` (plus `sync_now` when Magpie supplies its settings directory) support Chinese and English descriptions, argument descriptions, execution results and error messages; tool names, argument names, enums, result fields and error codes stay unchanged. Magpie currently does not pass a language in MCP requests or plugin-host input, so Plus reads `lang` from `settings.json` in the active Magpie settings directory when loading the plugin for tool descriptions and re-reads it for each execution result and error. New calls follow the changed language. If a client still shows the previous descriptions, reload the plugin and refresh its tool list.
+- CLI usage, results and errors, the installer and backend startup messages follow the environment language variables (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), defaulting to Chinese when none is available.
+
 <details>
 <summary>How the Magpie page works</summary>
 
@@ -573,7 +581,7 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 **v0.8.59 changes**
 
 - The sidebar follows Magpie’s language and the standalone panel follows the browser. Chinese locales use Chinese, other locales use English, and an unavailable locale defaults to Chinese. Switching languages preserves unsaved settings.
-- Fixed usage chart gradients blocked by the standalone panel’s security policy. Backend run history, messages and logs remain in Chinese. Upstream task and model names are unchanged.
+- Fixed usage chart gradients blocked by the standalone panel’s security policy. In v0.8.59 backend run history, messages and logs were still in Chinese (later changes added Chinese/English display for the backend and MCP). Upstream task and model names are unchanged.
 
 **v0.8.58 changes**
 
@@ -939,6 +947,7 @@ Tests cover accounts and schedules, tasks and claims, the board and models, and 
 | Model quota | 429 reset parsing, queue detection and display |
 | Saving in Magpie | Saving settings and showing save failures on the Magpie page |
 | Panel and catalog | Panel operations<br>Model catalog including reasoning levels and the enterprise list |
+| Language and localization | Host language, browser language, request language and environment language<br>Repeated zh/en switching of one record without rerunning<br>Legacy history recognition and untouched unknown text<br>Chinese sidebar and English standalone panel against one backend<br>MCP descriptions, arguments, results and error hints for all five tools |
 
 **Security, failures and local service**
 

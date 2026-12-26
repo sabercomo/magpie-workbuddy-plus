@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { channel } from "./events.mjs";
 import { note as noteLimit, forget as forgetLimit } from "./limits.mjs";
 import { proxyFor } from "./storage.mjs";
+import { error as i18nError, text, cleanParams, upstreamDetail } from "./i18n.mjs";
 
 export const subscribeStatusPath = "/v2/activity/growth/subscribe-task/status";
 
@@ -25,8 +26,11 @@ const sites = {
 };
 
 export class UpstreamError extends Error {
-  constructor(path, status, payload) {
-    super(`${path}: HTTP ${status}，${payload.msg || payload.message || `code=${payload.code}`}`);
+  constructor(path, status, payload, auth) {
+    const msgParams = cleanParams({ path, status, detail: upstreamDetail(payload, auth) });
+    super(text("zh", "client.httpError", msgParams));
+    this.msgId = "client.httpError";
+    this.msgParams = msgParams;
     this.code = payload.code;
     this.status = status;
     this.restricted = isRestricted(status, payload);
@@ -52,7 +56,10 @@ export function isRestricted(status, payload = {}) {
 export class RateLimited extends UpstreamError {
   constructor(path, payload) {
     super(path, 429, payload);
-    this.message = `${path}: 上游限流（HTTP 429），稍后会自动重试`;
+    this.msgId = "client.rateLimited";
+    this.msgParams = cleanParams({ path });
+    this.message = text("zh", "client.rateLimited", this.msgParams);
+    this.status = 429;
     this.limited = true;
   }
 }
@@ -106,7 +113,7 @@ export class WorkBuddyClient {
   clearLimit(model) { forgetLimit(this.limits, model); }
 
   async fetch(url, init = {}, timeout = 30_000) {
-    if (this.proxy && !globalThis.Bun && this.nativeFetcher) throw new Error("HTTP 代理需要使用 Bun 启动 WorkBuddy Plus");
+    if (this.proxy && !globalThis.Bun && this.nativeFetcher) throw i18nError("client.proxyNeedsBun");
     const wait = this.gap - (Date.now() - this.lastRequest);
     if (wait > 0) await delay(wait, undefined, { signal: this.signal });
     // The transport wrapper rechecks after pacing, including each 429 retry.
@@ -119,14 +126,15 @@ export class WorkBuddyClient {
       return response;
     } catch (error) {
       const refused = /^Proxy refused to open a tunnel: (\d{3}\b.*)/i.exec(error.message);
-      if (refused) throw new Error(`HTTP 代理无法连接 ${new URL(url).hostname}（${refused[1]}）。请检查代理节点和分流；可直连时，到设置清空对应代理再刷新。`, { cause: error });
+      const errorResult = (host, code, cause) => i18nError("client.proxyUnreachable", { host, code }, { cause });
+      if (refused) throw errorResult(new URL(url).hostname, refused[1], error);
       // A local proxy that isn't listening is not an account failure. Keep the
       // raw error for logs and diagnostics, and say what the user can check.
       const down = this.proxy && /ECONNREFUSED|Unable to connect|proxyconnect/i.test(`${error.code || ""} ${error.name || ""} ${error.message || ""}`);
       if (!down) throw error;
       const { host, origin } = proxyParts(this.proxy);
-      throw Object.assign(new Error(`代理 ${host} 连不上，检查代理设置或清空代理`, { cause: error }), {
-        code: error.code, name: error.name, proxy: true, diagnostic: `${origin} · ${error.code || error.name || "error"}`
+      throw i18nError("client.proxyConnect", { host }, {
+        cause: error, code: error.code, name: error.name, proxy: true, diagnostic: `${origin} · ${error.code || error.name || "error"}`
       });
     }
   }
@@ -178,10 +186,10 @@ export class WorkBuddyClient {
     const text = await response.text();
     let payload;
     try { payload = JSON.parse(text); }
-    catch { throw Object.assign(new Error(`${path}: HTTP ${response.status}，上游返回 ${response.headers.get("content-type") || "未知类型"}，不是 JSON`), { status: response.status }); }
+    catch { throw Object.assign(i18nError("client.httpNotJson", { path, status: response.status, type: response.headers.get("content-type") || "" }), { status: response.status }); }
     const refused = !response.ok || (payload.code !== undefined && payload.code !== 0);
     if (retried) this.onRetry?.({ request, path, at: new Date().toISOString(), status: response.status, attempt: finalAttempt, waitMs: 0, error: refused });
-    if (refused) throw new UpstreamError(path, response.status, payload);
+    if (refused) throw new UpstreamError(path, response.status, payload, this.account.auth);
     if (body?.model) this.clearLimit(body.model);
     if (cacheable && this.taskCache.get(cacheKey) === cacheTicket) this.taskCache.set(cacheKey, { at: Date.now(), payload: structuredClone(payload) });
     return envelope ? payload : payload.data;

@@ -1,4 +1,5 @@
 import { UpstreamError } from "./client.mjs";
+import { error } from "./i18n.mjs";
 
 // The model lists WorkBuddy's own client shows, from its product config
 // (/v3/config): each model's credit multiplier, context, the tier that gates
@@ -98,7 +99,7 @@ export async function enterpriseModels(client, now = Date.now()) {
 // never refreshed here.
 export async function intlModels(account, { fetcher = fetch, proxy = "", now = Date.now(), beforeSend } = {}) {
   const a = account.auth;
-  if (a.expires && a.expires <= now) throw new Error("国际版登录已过期，请在 Magpie 重新登录 WorkBuddy AI");
+  if (a.expires && a.expires <= now) throw error("models.intlExpired");
   const headers = {
     Authorization: `Bearer ${a.access}`, "X-User-Id": a.uid ?? "", "X-Domain": a.domain || new URL(intl).host, "X-Product": "SaaS",
     "X-IDE-Type": "WorkBuddy", "X-IDE-Name": "WorkBuddy", "X-IDE-Version": "5.9.3", "X-Requested-With": "XMLHttpRequest",
@@ -109,7 +110,7 @@ export async function intlModels(account, { fetcher = fetch, proxy = "", now = D
     const response = await fetcher(intl + path, { method: body ? "POST" : "GET", headers, ...(body ? { body } : {}), signal: AbortSignal.timeout(30_000), proxy: proxy || false });
     let payload = {};
     try { payload = JSON.parse(await response.text()); } catch {}
-    if (!response.ok || (payload.code !== undefined && payload.code !== 0)) throw new UpstreamError(path, response.status, payload);
+    if (!response.ok || (payload.code !== undefined && payload.code !== 0)) throw new UpstreamError(path, response.status, payload, a);
     return payload.data;
   };
   return { models: catalog(await call("/v3/config"), now), plan: planOf(await call("/billing/meter/get-user-resource-summary", "{}")), account: account.name };

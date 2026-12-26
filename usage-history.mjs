@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { calendar, readJSON, writeJSON } from "./storage.mjs";
+import { error } from "./i18n.mjs";
 
 // Billing timestamps use +08:00; the scheduler can have a different time zone.
 export const billingTimezone = "Asia/Shanghai";
@@ -10,7 +11,7 @@ const dateStamp = d => /^\d{4}-\d{2}-\d{2}$/.test(d) ? Date.parse(d + "T00:00:00
 export const dayRange = (start, end) => {
   const first = dateStamp(start), last = dateStamp(end), n = (last - first) / dayMs + 1;
   if (!(n > 0 && n <= 366) || ![first, last].every((t, i) => new Date(t).toISOString().slice(0, 10) === [start, end][i]))
-    throw new Error("请选择有效的时间范围（每次最多回填 366 天）");
+    throw error("usageHistory.invalidRange");
   return Array.from({ length: n }, (_, i) => new Date(first + i * dayMs).toISOString().slice(0, 10));
 };
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");

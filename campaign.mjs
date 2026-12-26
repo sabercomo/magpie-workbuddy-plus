@@ -6,6 +6,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { channel } from "./events.mjs";
+import { error as i18nError, text, legacy, cleanText } from "./i18n.mjs";
 import { dropped } from "./network.mjs";
 
 const base = "https://www.codebuddy.cn";
@@ -157,11 +158,11 @@ async function appChat(client) {
       base: appBase, headers: () => appHeaders(client.account.auth.access, uid),
       body: { name: "开始新对话", conversationOrigin: "agents" }
     });
-  } catch (e) { throw new Error(`App 建会话失败：${e.message}`); }
+  } catch (e) { throw i18nError("campaign.appCreateFailed", { detail: legacy(e.message) }); }
   const session = created?.session;
-  if (!session?.boxUrl || !session?.token) throw new Error("App 建会话响应缺少 boxUrl 或 token");
+  if (!session?.boxUrl || !session?.token) throw i18nError("campaign.appMissingSession");
   const box = appBox(session.boxUrl);
-  if (!box) throw new Error("App 建会话返回了不受信任的 boxUrl");
+  if (!box) throw i18nError("campaign.appUntrustedBox");
 
   const info = { ideType: "WorkBuddy_APP", ideName: "app_cloud", ideVersion: "2.8.0", extName: "WorkBuddy_APP", extVersion: "2.8.0", machineId: appMachine(uid), userId: uid };
   const meta = { "codebuddy.ai": { telemetryClientInfo: info } };
@@ -181,8 +182,8 @@ async function appChat(client) {
   let response;
   try {
     response = await client.fetch(`${box}/acp/bootstrap?includeUserEcho=true`, { method: "POST", headers, body: JSON.stringify(body), redirect: "error" }, 120_000);
-  } catch (e) { throw new Error(`App ACP bootstrap 失败：${e.message}`); }
-  if (!response.ok || !response.headers.get("Acp-Connection-Id")) throw new Error(`App ACP bootstrap 失败：HTTP ${response.status}`);
+  } catch (e) { throw i18nError("campaign.appBootstrapFailed", { detail: legacy(e.message) }); }
+  if (!response.ok || !response.headers.get("Acp-Connection-Id")) throw i18nError("campaign.appBootstrapHttp", { status: response.status });
   const reader = response.body.getReader(), decoder = new TextDecoder();
   let stream = "";
   for (;;) {
@@ -195,7 +196,7 @@ async function appChat(client) {
     }
   }
   stream += decoder.decode();
-  throw new Error("App 会话没有跑到 end_turn");
+  throw i18nError("campaign.appNoEndTurn");
 }
 
 async function fire(client, campaign, task, row, options) {
@@ -242,7 +243,7 @@ export async function campaign(client, { execute = true, includeApp = true, poll
     }
     catch (e) {
       if (e instanceof CampaignClosed || e.restricted || dropped(e)) throw e;
-      if (e.code !== 12304) errors.push(`${spec.label}/${task.label}：${e.message}`);
+      if (e.code !== 12304) errors.push(text("zh", "campaign.taskFailed", { campaign: spec.label, task: task.label, detail: legacy(e.message) }));
     }
   };
   for (const spec of campaigns) {
@@ -261,7 +262,7 @@ export async function campaign(client, { execute = true, includeApp = true, poll
         if (done(row)) {
           if (row.needView) {
             try { await view(spec, task); }
-            catch (e) { if (e instanceof CampaignClosed || e.restricted || dropped(e)) throw e; errors.push(`${spec.label}/${task.label}：查看失败 ${e.message}`); continue; }
+            catch (e) { if (e instanceof CampaignClosed || e.restricted || dropped(e)) throw e; errors.push(text("zh", "campaign.checkFailed", { campaign: spec.label, task: task.label, detail: legacy(e.message) })); continue; }
           }
           ready++;
           await take(spec, task, credit);
@@ -272,11 +273,11 @@ export async function campaign(client, { execute = true, includeApp = true, poll
         if (!["chat", "expert", "skill", "desktop", "app"].includes(task.kind)) { manual++; continue; }
         if (row.needView) {
           try { await view(spec, task); }
-          catch (e) { if (e instanceof CampaignClosed || e.restricted || dropped(e)) throw e; errors.push(`${spec.label}/${task.label}：查看失败 ${e.message}`); continue; }
+          catch (e) { if (e instanceof CampaignClosed || e.restricted || dropped(e)) throw e; errors.push(text("zh", "campaign.checkFailed", { campaign: spec.label, task: task.label, detail: legacy(e.message) })); continue; }
         }
         let after;
         try { after = await fire(client, spec, { ...task, target }, row, { poll: gap, sleep }); }
-        catch (e) { if (e instanceof CampaignClosed || e.restricted || dropped(e)) throw e; errors.push(`${spec.label}/${task.label}：${e.message}`); continue; }
+        catch (e) { if (e instanceof CampaignClosed || e.restricted || dropped(e)) throw e; errors.push(text("zh", "campaign.taskFailed", { campaign: spec.label, task: task.label, detail: legacy(e.message) })); continue; }
         if (done(after)) {
           ready++;
           await take(spec, task, credit);
@@ -287,7 +288,7 @@ export async function campaign(client, { execute = true, includeApp = true, poll
     } catch (e) {
       if (e instanceof CampaignClosed) { observe?.(spec.code, true); skipped++; continue; }
       if (e.restricted || dropped(e)) throw e;
-      errors.push(`${spec.label}：${e.message}`);
+      errors.push(text("zh", "campaign.campaignFailed", { campaign: spec.label, detail: legacy(e.message) }));
     }
   }
   return { tasks, ready, claimed, earned, manual, skipped, pending, errors, ...(appSkipped ? { appSkipped } : {}) };
@@ -318,7 +319,7 @@ export async function campaignStatus(client, { appEnabled = true } = {}) {
     } catch (e) {
       if (e.restricted || dropped(e)) throw e;
       if (e instanceof CampaignClosed) continue;
-      found.push({ code: spec.code, label: spec.label, error: e.message });
+      found.push({ code: spec.code, label: spec.label, error: cleanText(e.message) });
     }
   }
   return found;

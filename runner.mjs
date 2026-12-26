@@ -15,8 +15,17 @@ import { routingRefusals } from "./limits.mjs";
 import { chinaModels, enterpriseModels, intlModels } from "./models.mjs";
 import { dropped } from "./network.mjs";
 import { syncChoices, syncView } from "./sync/view.mjs";
+import { envLocale, error as i18nError, legacy, cleanParams, cleanText, meta, ref, text as translate } from "./i18n.mjs";
 
-class PageRejection extends Error {} // Validation before a job is created, never an execution error.
+const infoOf = error => error && error.msgId ? { msgId: error.msgId, msgParams: cleanParams(error.msgParams) } : null;
+class PageRejection extends Error {
+  constructor(id, params) {
+    const msgParams = cleanParams(params);
+    super(translate("zh", id, msgParams));
+    this.msgId = id;
+    this.msgParams = msgParams;
+  }
+} // Validation before a job is created, never an execution error.
 
 // Magpie settles both providers by Beijing day, independently of task schedules.
 const checkinTimezone = "Asia/Shanghai";
@@ -36,7 +45,7 @@ export function repositoryCommand(platform = process.platform) {
   return ["xdg-open", repositoryURL];
 }
 
-const actionNames = { all: "全部任务", activity: "连登活跃", tasks: "成长任务", sweep: "补领奖励", task: "单项任务", travel: "猫猫旅行", buddy: "Buddy 盲盒", compensation: "官方补偿", bonus: "连登福利", night: "夜猫子", web: "网页会话", inspect: "状态查询" };
+const actionName = action => translate("zh", `action.${action}`);
 const logChannel = action => action === "web" ? "chat" : action === "inspect" ? "system" : "task";
 const visibleJob = job => !(job.actions?.length === 1 && job.actions[0] === "keepalive");
 const retryable = status => ["failed", "partial", "deferred", "interrupted"].includes(status);
@@ -224,7 +233,7 @@ export class Runner {
       job.status = "interrupted";
       job.finished = new Date().toISOString();
       for (const row of job.queue || []) if (["queued", "running"].includes(row.status)) row.status = "interrupted";
-      job.logs.push({ at: job.finished, message: "服务重启中断了执行；定时任务会在重试窗口补跑" });
+      job.logs.push({ at: job.finished, message: translate("zh", "runner.restartInterrupted"), ...meta("runner.restartInterrupted") });
     }
     const jobs = new Map(this.state.jobs.map(job => [job.id, job]));
     for (const slot of Object.values(this.state.slots)) {
@@ -241,7 +250,7 @@ export class Runner {
     return settle(config);
   }
   updateConfig(changes) {
-    if (!changes || typeof changes !== "object" || Array.isArray(changes)) throw new Error("设置应为对象");
+    if (!changes || typeof changes !== "object" || Array.isArray(changes)) throw i18nError("runner.settingsObject");
     const file = join(this.dir, "config.json"), current = settle(readJSON(file));
     const config = validateConfig({ ...current, ...changes }, current);
     writeJSON(file, config);
@@ -295,17 +304,21 @@ export class Runner {
   }
   networkNotice(config, now) {
     const groups = new Map();
-    for (const [realm, label] of [["cn", "国内版"], ["intl", "国际版"]]) {
+    for (const [realm, id] of [["cn", "label.realmCn"], ["intl", "label.realmIntl"]]) {
       const pause = this.networkPause(config, realm, now);
-      if (pause) groups.set(pause, [...(groups.get(pause) || []), label]);
+      if (pause) groups.set(pause, [...(groups.get(pause) || []), id]);
     }
     if (!groups.size) return null;
     const latest = [...groups.keys()].reduce((a, b) => a.pausedUntil >= b.pausedUntil ? a : b);
-    const message = [...groups].map(([pause, labels]) => {
-      const time = groups.size > 1 ? `暂停至 ${calendar(new Date(pause.pausedUntil), config.timezone).time}；` : "";
-      return `${labels.join("、")}：${time}${pause.last?.message || "手动执行仍可用"}`;
-    }).join("；");
-    return { until: latest.pausedUntil, at: latest.last?.at, message };
+    const items = [...groups].map(([pause, labels]) => {
+      const time = groups.size > 1 ? calendar(new Date(pause.pausedUntil), config.timezone).time : "";
+      const last = pause.last;
+      const detail = last?.message ? (last.msgId ? ref(last.msgId, last.msgParams) : legacy(last.message)) : "";
+      return ref("runner.networkNotice", { realms: labels.map(id => ref(id)), time, detail });
+    });
+    const id = groups.size === 1 ? items[0].msgId : "runner.networkNoticeMulti";
+    const msgParams = cleanParams(groups.size === 1 ? items[0].msgParams : { items });
+    return { until: latest.pausedUntil, at: latest.last?.at, message: translate("zh", id, msgParams), msgId: id, msgParams };
   }
   // Magpie can change switches or claim rewards between board refreshes.
   boardView() {
@@ -343,7 +356,9 @@ export class Runner {
       for (const entry of job.logs) {
         if ((entry.action !== "bonus" && entry.action !== "all") || !personal.has(entry.account)) continue;
         // Match the persisted v0.7.8 draw log so existing wins still surface.
-        const win = entry.message.match(/^成长抽奖 \d+\/\d+：(.+)（实物奖，请到成长中心填写收件信息）$/s);
+        const fallback = translate("zh", "engine.prizeFallback");
+        const structured = entry.msgId === "engine.lotteryDraw" && entry.msgParams?.physical && typeof entry.msgParams.prize === "string" && entry.msgParams.prize !== fallback ? entry.msgParams.prize : null;
+        const win = structured ? [null, structured] : entry.msgId ? null : entry.message.match(/^成长抽奖 \d+\/\d+：(.+)（实物奖，请到成长中心填写收件信息）$/s);
         if (win) prizeReminders.push({ job: job.id, account: entry.account, at: entry.at, prize: win[1] });
       }
       if (!isToday && prior === prizeReminders.length) continue;
@@ -371,8 +386,8 @@ export class Runner {
           health: this.accountHealth(loginSync && live ? { ...a, expires: live.auth.expires } : a, config, day, today, now),
           ...(renewals.has(a.id) ? { renewalIssue: renewals.get(a.id) } : {}),
           paused: (config.pausedAccounts || []).includes(a.id),
-          ...(restricted?.day === day ? { restricted: { at: restricted.at, message: restricted.message } } : {}),
-          ...(webPaused?.day === day ? { webPaused: { at: webPaused.at, message: webPaused.message } } : {})
+          ...(restricted?.day === day ? { restricted: { at: restricted.at, message: restricted.message, ...(restricted.msgId ? meta(restricted.msgId, restricted.msgParams) : {}) } } : {}),
+          ...(webPaused?.day === day ? { webPaused: { at: webPaused.at, message: webPaused.message, ...(webPaused.msgId ? meta(webPaused.msgId, webPaused.msgParams) : {}) } } : {})
         };
       }), models: this.board.models || null,
       intl: { enabled: config.intlEnabled && !schedulePaused, web: config.intlWeb !== false, accounts: rows.filter(a => a.realm === "intl").length }, request: this.state.pageRequest || null, pageReceipts: this.state.pageReceipts, today, signin,
@@ -402,17 +417,17 @@ export class Runner {
     const dir = typeof file === "string" && isAbsolute(file) && basename(file) === "data.js" ? dirname(file) : "";
     let name = "";
     try { name = readJSON(join(dir, "..", "package.json")).name; } catch {}
-    if (!dir || basename(dir) !== "page" || name !== "magpie-workbuddy-plus" || !["index.html", "board.js"].every(f => existsSync(join(dir, f)))) throw new Error("不是 WorkBuddy Plus 的页面目录");
+    if (!dir || basename(dir) !== "page" || name !== "magpie-workbuddy-plus" || !["index.html", "board.js"].every(f => existsSync(join(dir, f)))) throw i18nError("runner.notPageDir");
     if (file !== this.pageFile) this.state.pageTargets = [file, ...(this.state.pageTargets || []).filter(f => f !== file)].slice(0, 4);
     this.save();
-    if (!this.publish().includes(file)) throw new Error("当前页面快照写入失败");
+    if (!this.publish().includes(file)) throw i18nError("runner.snapshotFailed");
     return { targets: [this.pageFile, ...(this.state.pageTargets || [])].filter(Boolean) };
   }
   // Both entry points delegate all authentication and saving to Magpie.
   // A distinct relogin action prevents old backends silently adding accounts.
   relogin(realm, account, noOpen = true) {
-    if (!["cn", "intl"].includes(realm)) throw new PageRejection("未知的登录版本");
-    if (typeof account !== "string" || !/^[a-f0-9]{64}$/.test(account)) throw new PageRejection("请选择有效的重登账号");
+    if (!["cn", "intl"].includes(realm)) throw new PageRejection("runner.unknownRealm");
+    if (typeof account !== "string" || !/^[a-f0-9]{64}$/.test(account)) throw new PageRejection("runner.invalidAccount");
     return this.login(realm, { account, noOpen });
   }
   setReloginCheck(account, state) {
@@ -421,28 +436,28 @@ export class Runner {
     if (this.signin?.status === "done" && this.signin.account === account) this.signin = { ...this.signin, sync: state };
   }
   login(realm = "cn", { account, noOpen = account !== undefined } = {}) {
-    if (!["cn", "intl"].includes(realm)) throw new PageRejection("未知的登录版本");
-    if (typeof noOpen !== "boolean") throw new PageRejection("无效的浏览器选择");
+    if (!["cn", "intl"].includes(realm)) throw new PageRejection("runner.unknownRealm");
+    if (typeof noOpen !== "boolean") throw new PageRejection("runner.invalidBrowserOption");
     if (this.signinRun) {
       const active = this.signinRun;
       if (active.realm === realm && active.account === account && active.noOpen === noOpen) return this.signin;
-      throw new PageRejection("已有其他登录正在进行，请先完成它");
+      throw new PageRejection("runner.loginInProgress");
     }
     const bin = this.magpie();
-    if (!bin) throw new PageRejection("找不到 magpie 命令，请在 Magpie 的供应商页登录 WorkBuddy");
+    if (!bin) throw new PageRejection("runner.noMagpieCommand");
     const provider = realm === "intl" ? "workbuddy-ai" : "workbuddy";
     let target, before;
     if (account !== undefined) {
       const config = this.config();
       try { target = this.list(config).find(a => a.realm === realm && reloginTarget(config, a) === account); }
-      catch { throw new PageRejection("无法读取 Magpie 账号列表，请在供应商页检查"); }
-      if (!target || target.magpieOff) throw new PageRejection("账号不存在、已被 Magpie 停用或版本不匹配，请刷新账号列表");
-      if (this.reloginChecks.has(account)) throw new PageRejection("新登录凭据已保存，请先刷新看板核验登录状态，或到 Magpie 供应商页检查");
+      catch { throw new PageRejection("runner.noAccountList"); }
+      if (!target || target.magpieOff) throw new PageRejection("runner.accountUnavailable");
+      if (this.reloginChecks.has(account)) throw new PageRejection("runner.credentialsSaved");
       // The same slot name can exist in a second profile. Check the CLI's
       // actual directory before invoking a login, including portable installs.
       try {
         if (realpathSync(this.magpieData(bin)) !== realpathSync(config.magpieDir)) throw new Error();
-      } catch { throw new PageRejection("无法确认 Magpie 登录目录，请更新 Magpie 或在供应商页重登"); }
+      } catch { throw new PageRejection("runner.noLoginDir"); }
       before = loginGeneration(target);
     }
     const run = { realm, account, noOpen };
@@ -495,25 +510,28 @@ export class Runner {
       if (this.signinRun !== run) return;
       const text = output.stdout + "\n" + output.stderr;
       let ok = code === 0 && !fault;
-      let message = ok ? "" : fault || text.trim().split("\n").filter(Boolean).at(-1) || `magpie 退出码 ${code}`;
+      let messageInfo = null;
+      let message = ok ? "" : cleanText(fault || text.trim().split("\n").filter(Boolean).at(-1) || "");
+      if (!ok && !message) { messageInfo = meta("runner.magpieExit", { code }); message = translate("zh", "runner.magpieExit", messageInfo.msgParams); }
       if (target) {
         // An upstream error can mean another account was actually renewed.
         // Never report the selected account as recovered from that exit.
-        if (!ok) message = /the sign-in went to/i.test(text)
-          ? "浏览器登录了其他账号，目标账号未确认恢复。请在无痕窗口打开新的登录地址。"
-          : "Magpie 重登未完成，请检查官方供应商页（需支持 --account 和 --no-open）。";
-        else {
+        if (!ok) {
+          const id = /the sign-in went to/i.test(text) ? "runner.otherAccount" : "runner.reloginIncomplete";
+          messageInfo = meta(id);
+          message = translate("zh", id, messageInfo.msgParams);
+        } else {
           // Some accounts share a display name. A zero exit alone cannot
           // establish that the intended enterprise/personal slot changed.
           try {
             const config = this.config();
             const latest = this.list(config).find(a => reloginTarget(config, a) === account);
             if (!latest || loginGeneration(latest) === before) throw new Error();
-          } catch { ok = false; message = "Magpie 已结束登录，但目标账号的新凭据尚未确认，请核对官方供应商页。"; }
+          } catch { ok = false; messageInfo = meta("runner.reloginUnconfirmed"); message = translate("zh", "runner.reloginUnconfirmed", messageInfo.msgParams); }
         }
       }
       this.signinRun = null;
-      this.signin = { status: ok ? "done" : "failed", realm, started, ...details, finished: new Date().toISOString(), ...(message ? { message } : {}) };
+      this.signin = { status: ok ? "done" : "failed", realm, started, ...details, finished: new Date().toISOString(), ...(message ? { message, ...(messageInfo || {}) } : {}) };
       if (ok && target) this.setReloginCheck(account, "checking");
       if (ok || target) {
         // The previous board round may have captured the old credentials.
@@ -573,7 +591,7 @@ export class Runner {
         written.push(file);
       } catch (e) {
         if (!e.syscall || !e.code) throw e;
-        console.warn(`[workbuddy-plus] 快照目标 ${index + 1} 写入失败：${e.code}`);
+        console.warn("[workbuddy-plus]", translate(envLocale(), "runner.snapshotTargetFailed", { index: index + 1, code: e.code }));
       }
     }
     if (removed.length) { this.state.pageTargets = targets.filter(f => !removed.includes(f)); this.save(); }
@@ -594,7 +612,7 @@ export class Runner {
         }
         guard.stopped = true;
       }
-      throw new Error("账号已停用或无法读取 Magpie 账号开关");
+      throw i18nError("runner.accountDisabledOrUnreadable");
     } };
     return guard;
   }
@@ -619,7 +637,7 @@ export class Runner {
       if (!account) continue;
       const guard = this.pollGuard(config, account, round);
       try { guard.beforeSend(); models[kind] = await read(account, guard.beforeSend); }
-      catch (e) { if (!guard.stopped) models[kind] = { error: e.message.slice(0, 160) }; }
+      catch (e) { if (!guard.stopped) models[kind] = { error: cleanText(e.message).slice(0, 160), ...(e.msgId ? { errorMsgId: e.msgId, errorMsgParams: cleanParams(e.msgParams) } : {}) }; }
       if (round.switchError) throw round.switchError;
       if (guard.stopped) interrupted = true;
     }
@@ -635,7 +653,7 @@ export class Runner {
     return models;
   }
   refreshBoard(maxAge = 0, ids) {
-    if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== "string"))) throw new Error("账号列表无效");
+    if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== "string"))) throw i18nError("runner.invalidAccounts");
     const keepBoard = e => {
       if (!(e instanceof MagpieAccountSwitchError)) throw e;
       // An unknown switch is not permission to poll. Keep the last known
@@ -654,7 +672,7 @@ export class Runner {
       return this.boarding || Promise.resolve(previous);
     }
     const active = list.filter(a => !a.magpieOff);
-    if (ids?.some(id => !active.some(a => a.id === id))) throw new Error("账号列表无效");
+    if (ids?.some(id => !active.some(a => a.id === id))) throw i18nError("runner.invalidAccounts");
     if (this.boarding) {
       // A partial background read cannot satisfy a manual refresh.
       if (!maxAge && this.partialPoll) return this.boarding.then(() => this.refreshBoard(0, ids));
@@ -794,15 +812,15 @@ export class Runner {
   requestUsageHistory({ from, to, accounts: ids }) {
     const config = this.config(), today = calendar(new Date(), billingTimezone).day;
     const days = dayRange(from, to);
-    if (to >= today) throw new PageRejection("历史回填只读取已结束的日期");
+    if (to >= today) throw new PageRejection("runner.backfillClosedDaysOnly");
     const logins = this.list().filter(a => !a.magpieOff);
     if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !logins.some(a => a.id === id)))
-      throw new PageRejection("账号列表无效");
-    if (this.usageBackfill) throw new PageRejection("正在补读历史用量");
+      throw new PageRejection("runner.invalidAccounts");
+    if (this.usageBackfill) throw new PageRejection("runner.backfillRunning");
     const wanted = logins.filter(a => ids.includes(a.id));
     const key = JSON.stringify([from, to, [...new Set(ids)].sort(), config.magpieDir]);
     if (this.usageBackfillKey === key && Date.now() - (this.usageBackfillAt || 0) < 60_000)
-      throw new PageRejection("刚检查过这个区间，请稍后再试");
+      throw new PageRejection("runner.backfillThrottled");
     this.usageBackfillKey = key;
     this.usageBackfillAt = Date.now();
     this.usageBackfillState = { busy: true };
@@ -856,7 +874,7 @@ export class Runner {
         if (guard.stopped) return;
         // 429 (or any refusal) parks the account; one stuck login shouldn't
         // keep hammering upstream or drag the rest of the beat down.
-        if (/\b429\b|too many|频繁|限流/i.test(String(e?.message || e))) skipped[k] = Date.now() + 5 * 60_000;
+        if (e?.status === 429 || e?.limited === true || /\b429\b|too many|频繁|限流/i.test(String(e?.message || e))) skipped[k] = Date.now() + 5 * 60_000;
         else skipped[k] = Date.now() + 60_000;
       }
     }));
@@ -911,7 +929,7 @@ export class Runner {
         child.once("exit", code => code === 0 ? resolve() : reject(new Error("browser opener failed")));
       });
       note.ok = true;
-    } catch { note.error = "无法打开浏览器"; }
+    } catch { note.error = translate("zh", "runner.noBrowser"); note.errorMsgId = "runner.noBrowser"; note.errorMsgParams = {}; }
     return this.finishPageRequest(note);
   }
   finishPageRequest(note) {
@@ -933,8 +951,8 @@ export class Runner {
     if (this.repoRequests.has(id)) return this.repoRequests.get(id);
     const note = { id, action: request.action, at: new Date().toISOString(), ok: false };
     try {
-      if (!(Date.now() - Number(request.at) < PAGE_REQUEST_MAX_AGE)) throw new PageRejection("页面请求已过期");
-      if (Number(request.at) < this.state.recoveredAt) throw new Error("旧请求的执行结果无法确认；本次没有重发");
+      if (!(Date.now() - Number(request.at) < PAGE_REQUEST_MAX_AGE)) throw new PageRejection("runner.requestExpired");
+      if (Number(request.at) < this.state.recoveredAt) throw i18nError("runner.oldRequestUnconfirmed");
       if (request.action === "open-github") {
         const opening = this.openRepository(note).finally(() => this.repoRequests.delete(id));
         this.repoRequests.set(id, opening);
@@ -959,7 +977,7 @@ export class Runner {
       else if (request.action === "cancel") this.cancel(request.job);
       else if (["pause-tasks", "resume-tasks"].includes(request.action)) {
         const ids = request.accounts;
-        if (!Array.isArray(ids) || !ids.length || ids.some(id => !this.list().some(a => a.id === id))) throw new Error("账号不存在");
+        if (!Array.isArray(ids) || !ids.length || ids.some(id => !this.list().some(a => a.id === id))) throw i18nError("runner.accountMissing");
         const list = new Set(this.config().pausedAccounts);
         for (const id of ids) { if (request.action === "pause-tasks") list.add(id); else list.delete(id); }
         this.updateConfig({ pausedAccounts: [...list] });
@@ -967,21 +985,21 @@ export class Runner {
       else if (["intl-on", "intl-off"].includes(request.action)) this.updateConfig({ intlEnabled: request.action === "intl-on" });
       else note.job = this.submit([request.action], request.accounts, "page", { task: request.task, pageReceipt: note }).id;
       note.ok = true;
-    } catch (e) { note.error = e.message; if (e instanceof PageRejection) note.beforeDispatch = true; }
+    } catch (e) { note.error = cleanText(e.message); const info = infoOf(e); if (info) { note.errorMsgId = info.msgId; note.errorMsgParams = info.msgParams; } if (e instanceof PageRejection) note.beforeDispatch = true; }
     return this.finishPageRequest(note);
   }
   busy(ids) {
     return this.state.jobs.some(job => ["queued", "running"].includes(job.status) && job.accounts.some(a => ids.includes(a)));
   }
   submit(requestedActions, ids, trigger = "manual", { task, retryOf, accountActions, pageReceipt, slot } = {}) {
-    if (!Array.isArray(requestedActions) || !requestedActions.length || requestedActions.some(a => !actions.includes(a))) throw new PageRejection("无效的操作");
-    if (requestedActions.includes("task") && (typeof task !== "string" || !/^[A-Za-z0-9_.-]{1,80}$/.test(task))) throw new PageRejection("无效的任务");
+    if (!Array.isArray(requestedActions) || !requestedActions.length || requestedActions.some(a => !actions.includes(a))) throw new PageRejection("runner.invalidActions");
+    if (requestedActions.includes("task") && (typeof task !== "string" || !/^[A-Za-z0-9_.-]{1,80}$/.test(task))) throw new PageRejection("runner.invalidTask");
     const single = requestedActions.includes("task") ? task : undefined;
-    if (requestedActions.includes("buddy") && Array.isArray(ids) && ids.length === 0) throw new PageRejection("没有选择可开盲盒的账号");
+    if (requestedActions.includes("buddy") && Array.isArray(ids) && ids.length === 0) throw new PageRejection("runner.noBuddyAccounts");
     const list = this.list().filter(a => a.enabled);
     const selected = ids?.length ? list.filter(a => ids.includes(a.id)) : list;
-    if (!selected.length || (ids?.length && selected.length !== new Set(ids).size)) throw new PageRejection("所选账号不存在或已停用");
-    if (this.busy(selected.map(a => a.id))) throw new PageRejection("所选账号已有任务正在执行或排队");
+    if (!selected.length || (ids?.length && selected.length !== new Set(ids).size)) throw new PageRejection("runner.accountsUnavailable");
+    if (this.busy(selected.map(a => a.id))) throw new PageRejection("runner.accountsBusy");
     const job = { id: randomUUID(), actions: requestedActions, ...(single ? { task: single } : {}), accounts: selected.map(a => a.id), trigger, status: "queued", created: new Date().toISOString(), logs: [], results: [], retries: [], ...(retryOf ? { retryOf } : {}), queue: selected.map(a => ({ account: a.id, actions: accountActions?.[a.id] || requestedActions, status: "queued", completed: 0, total: (accountActions?.[a.id] || requestedActions).length })) };
     const { jobs, pageRequest, pageReceipts } = this.state;
     this.state.jobs = [job, ...jobs].filter((j, i) => i < 100 || ["queued", "running"].includes(j.status));
@@ -1031,7 +1049,7 @@ export class Runner {
   }
   retry(id, pageReceipt) {
     const previous = this.state.jobs.find(j => j.id === id);
-    if (!previous || !retryable(previous.status)) throw new PageRejection("没有需要重试的操作");
+    if (!previous || !retryable(previous.status)) throw new PageRejection("runner.nothingToRetry");
     const accountActions = {};
     for (const account of previous.accounts) {
       const failures = previous.results.filter(r => r.account === account && !r.ok && !intentionalSkip(r)).map(r => r.action);
@@ -1040,7 +1058,7 @@ export class Runner {
       if (failures.length || previous.status === "interrupted") accountActions[account] = [...new Set(failures.length ? failures : previous.actions)];
     }
     const ids = Object.keys(accountActions);
-    if (!ids.length) throw new PageRejection("没有需要重试的操作");
+    if (!ids.length) throw new PageRejection("runner.nothingToRetry");
     return this.submit([...new Set(Object.values(accountActions).flat())], ids, "manual", { task: previous.task, retryOf: previous.id, accountActions, pageReceipt });
   }
   async run(job, list, slotKey) {
@@ -1081,14 +1099,15 @@ export class Runner {
     const row = job.queue.find(r => r.account === snapshot.id);
     const acquired = await this.acquire(controller.signal);
     if (!acquired) { row.status = "cancelled"; return; }
-    const recordSkip = (action, message, skipReason, result) => {
+    const recordSkip = (action, message, skipReason, result, info = null) => {
       const at = new Date().toISOString();
       row.status = "skipped";
       row.message = message;
+      if (info?.msgId) Object.assign(row, meta(info.msgId, info.msgParams));
       row.finished = at;
-      job.logs.push({ at, account: snapshot.id, message, channel: logChannel(action), level: "info", action });
+      job.logs.push({ at, account: snapshot.id, message, channel: logChannel(action), level: "info", action, ...(info?.msgId ? meta(info.msgId, info.msgParams) : {}) });
       job.logs = job.logs.slice(-500);
-      job.results.push({ ...result, account: snapshot.id, action, ok: false, skipped: true, skipReason, error: message, at });
+      job.results.push({ ...result, account: snapshot.id, action, ok: false, skipped: true, skipReason, error: message, ...(info?.msgId ? { errorMsgId: info.msgId, errorMsgParams: cleanParams(info.msgParams) } : {}), at });
     };
     try {
       if (controller.signal.aborted) { row.status = "cancelled"; return; }
@@ -1101,11 +1120,11 @@ export class Runner {
       try { account = this.list(config).find(a => a.id === snapshot.id); }
       catch (e) {
         if (!(e instanceof MagpieAccountSwitchError)) throw e;
-        recordSkip(row.actions[0], e.message, "switch-unreadable");
+        recordSkip(row.actions[0], e.message, "switch-unreadable", undefined, infoOf(e));
         return;
       }
       if (!account || !account.enabled) {
-        recordSkip(row.actions[0], "账号已停用或登录已变更，跳过本次操作", "disabled");
+        { const info = meta("runner.skipDisabled"); recordSkip(row.actions[0], translate("zh", "runner.skipDisabled"), "disabled", undefined, info); }
         return;
       }
       if (account.paused) { row.status = "paused"; return; }
@@ -1126,9 +1145,9 @@ export class Runner {
           if (current.magpieDir === config.magpieDir) latest = this.list(current).find(a => a.id === account.id && a.key === account.key);
         } catch {
           guard.reason = "switch-unreadable";
-          throw guard.error = new Error("无法读取 Magpie 账号开关，停止后续操作");
+          throw guard.error = i18nError("runner.stopUnreadable");
         }
-        if (!latest?.enabled) throw guard.error = new Error("账号已停用或登录已变更，停止后续操作");
+        if (!latest?.enabled) throw guard.error = i18nError("runner.stopDisabled");
         return latest;
       } };
       const client = new WorkBuddyClient(account, config, { ...this.clientOptions, signal: controller.signal, limits: remembered, taskCache: this.taskCache, beforeSend: guard.beforeSend, onRetry: event => {
@@ -1137,27 +1156,37 @@ export class Runner {
         row.retryAt = event.waitMs ? Date.parse(event.at) + event.waitMs : 0;
         this.save(); this.publish();
       } });
-      const appendLog = (message, level = "info") => {
+      const appendLog = (message, level = "info", info = null) => {
         row.message = message;
-        job.logs.push({ at: new Date().toISOString(), account: account.id, message, channel: logChannel(row.action), level, action: row.action });
+        if (info?.msgId) Object.assign(row, meta(info.msgId, info.msgParams));
+        job.logs.push({ at: new Date().toISOString(), account: account.id, message, channel: logChannel(row.action), level, action: row.action, ...(info?.msgId ? meta(info.msgId, info.msgParams) : {}) });
         job.logs = job.logs.slice(-500);
       };
-      const log = (message, level = "info") => {
-        appendLog(message, level);
+      const log = (message, level = "info", info = null) => {
+        appendLog(message, level, info);
         this.save(); this.publish();
       };
+      const sayWith = (id, params, level, persist) => {
+        const msgParams = cleanParams(params);
+        const message = translate("zh", id, msgParams);
+        if (persist) log(message, level, { msgId: id, msgParams });
+        else appendLog(message, level, { msgId: id, msgParams });
+        return message;
+      };
+      const say = (id, params = {}, level = "info") => sayWith(id, params, level, true);
+      const sayAppend = (id, params = {}, level = "info") => sayWith(id, params, level, false);
       // WorkBuddy AI's model list picks the web conversation's model.
       const context = { account, config, state: this.state, trigger: job.trigger, task: job.task, log, checkpoint: () => this.save(), signal: controller.signal, ...(account.realm === "intl" ? { models: this.board.models?.intl } : {}) };
       context.observeCampaign = (code, closed) => this.observeCampaign(account.id, code, closed);
       for (const [index, action] of row.actions.entries()) {
         if (controller.signal.aborted) break;
-        if (scheduled && syncView(config.magpieDir)?.paused) { row.status = "paused"; appendLog("账号同步已暂停定时，跳过后续操作"); break; }
+        if (scheduled && syncView(config.magpieDir)?.paused) { row.status = "paused"; sayAppend("runner.syncPausedSkip"); break; }
         let latest;
         try { latest = guard.beforeSend(); }
-        catch (e) { recordSkip(action, e.message, guard.reason); break; }
-        if (latest.paused) { row.status = "paused"; appendLog("任务已暂停，跳过后续操作"); break; }
+        catch (e) { recordSkip(action, e.message, guard.reason, undefined, infoOf(e) || infoOf(guard.error)); break; }
+        if (latest.paused) { row.status = "paused"; sayAppend("runner.tasksPausedSkip"); break; }
         row.action = action; row.retryAt = 0;
-        log(`开始${actionNames[action]}`);
+        say("runner.startAction", { action: ref(`action.${action}`) });
         const result = { account: account.id, action, ok: false };
         const responses = client.networkResponses;
         let stop = false;
@@ -1170,20 +1199,21 @@ export class Runner {
           result.ok = true;
           if (job.trigger === "manual" && this.state.restricted?.[account.id]) {
             delete this.state.restricted[account.id];
-            appendLog("账号限制标记已清除");
+            sayAppend("runner.restrictionCleared");
           }
           const network = this.state.networkByRoute?.[route];
           if (network && client.networkResponses > responses) {
             delete this.state.networkByRoute[route];
-            if (network.pausedUntil) appendLog("网络/代理已恢复，自动任务暂停已解除");
+            if (network.pausedUntil) sayAppend("runner.networkRecovered");
           }
         } catch (e) {
           if (controller.signal.aborted) break;
           if (guard.error) {
-            recordSkip(action, guard.error.message, guard.reason, result);
+            recordSkip(action, guard.error.message, guard.reason, result, infoOf(guard.error));
             break;
           }
-          result.error = e.message;
+          result.error = cleanText(e.message);
+          if (e.msgId) { result.errorMsgId = e.msgId; result.errorMsgParams = cleanParams(e.msgParams); }
           result.limited = !!e.limited;
           if (e.partial) { result.partial = true; result.counts = e.counts; }
           if (dropped(e)) {
@@ -1191,28 +1221,28 @@ export class Runner {
             const routes = this.state.networkByRoute ||= {};
             const network = routes[route] ||= { failures: 0 };
             network.failures = (network.failures || 0) + 1;
-            network.last = { at: new Date().toISOString(), message: e.message.slice(0, 240), ...(e.diagnostic ? { diagnostic: String(e.diagnostic).slice(0, 240) } : {}) };
+            network.last = { at: new Date().toISOString(), message: result.error.slice(0, 240), ...(e.msgId ? meta(e.msgId, e.msgParams) : {}), ...(e.diagnostic ? { diagnostic: cleanText(e.diagnostic).slice(0, 240) } : {}) };
             if (network.failures >= NETWORK_FAILURES) {
               network.pausedUntil = Date.now() + NETWORK_PAUSE_MS;
               network.failures = 0;
-              appendLog(`网络/代理连续失败 ${NETWORK_FAILURES} 次，自动任务暂停到 ${calendar(new Date(network.pausedUntil), config.timezone).time}；手动执行仍可`, "error");
+              sayAppend("runner.networkPausedUntil", { count: NETWORK_FAILURES, time: calendar(new Date(network.pausedUntil), config.timezone).time }, "error");
             } else {
-              appendLog(`${actionNames[action]}网络/代理失败（${network.failures}/${NETWORK_FAILURES}）：${e.message}${e.diagnostic ? `（${e.diagnostic}）` : ""}`, "error");
+              sayAppend("runner.networkFailure", { action: ref(`action.${action}`), count: network.failures, max: NETWORK_FAILURES, detail: legacy(e.message), diagnostic: e.diagnostic ? legacy(cleanText(e.diagnostic).slice(0, 240)) : "" }, "error");
             }
             stop = true;
             stoppedRoutes.add(route);
           } else if (e.restricted) {
             result.restricted = true;
             this.state.restricted ||= {};
-            this.state.restricted[account.id] = { day: job.day || calendar(new Date(job.started), config.timezone).day, at: new Date().toISOString(), message: e.message.slice(0, 240) };
-            appendLog(`${actionNames[action]}被上游限制：${e.message}；今天暂停这个账号的自动任务`, "error");
+            this.state.restricted[account.id] = { day: job.day || calendar(new Date(job.started), config.timezone).day, at: new Date().toISOString(), message: result.error.slice(0, 240), ...(e.msgId ? meta(e.msgId, e.msgParams) : {}) };
+            sayAppend("runner.restricted", { action: ref(`action.${action}`), detail: legacy(e.message) }, "error");
             stop = true;
-          } else appendLog(`${action} ${e.partial ? "部分失败" : e.limited ? "被限流" : "失败"}：${e.message}`, "error");
+          } else sayAppend("runner.actionOutcome", { action, label: ref(`action.${action}`), outcome: e.partial ? ref("engine.outcomePartial") : e.limited ? ref("engine.outcomeLimited") : ref("engine.outcomeFailed"), detail: legacy(e.message) }, "error");
         }
         result.at = new Date().toISOString();
         job.results.push(result);
         row.completed++;
-        if (result.ok) appendLog(result.data?.inactive ? `${actionNames[action]}未下发，夜间窗口内稍后重试` : `${actionNames[action]}已完成`);
+        if (result.ok) sayAppend(result.data?.inactive ? "runner.notDispatched" : "runner.actionDone", { action: ref(`action.${action}`) });
         if (stop) break;
         if (index + 1 < row.actions.length && !controller.signal.aborted) { this.save(); this.publish(); }
       }
@@ -1227,8 +1257,8 @@ export class Runner {
   }
   cancel(id) {
     const controller = this.controllers.get(id);
-    if (!controller) throw new Error("该执行记录未在运行");
-    controller.abort(new Error("用户停止了执行"));
+    if (!controller) throw i18nError("runner.notRunning");
+    controller.abort(i18nError("runner.userStopped"));
   }
   tick(now = new Date()) {
     const config = this.config();

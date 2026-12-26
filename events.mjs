@@ -3,6 +3,7 @@
 // workbuddy2api-panel (MIT): internal/upstream/desktop.go and mp_events.go.
 // See THIRD_PARTY_NOTICES.md for the pinned upstream revisions.
 import { createHash, randomUUID } from "node:crypto";
+import { error, text } from "./i18n.mjs";
 
 export const specs = {
   first_buddy: { kind: "chat" }, create_canvas: { kind: "canvas" }, template_5: { kind: "template" },
@@ -81,7 +82,7 @@ export const miniProgram = { "X-Client-Platform": "miniprogram" };
 // China's shape, as tasks for a person to do until the server marks them done.
 export function growthTasks(list) {
   return list.map(t => t.task_code !== undefined ? t : {
-    task_code: t.code, title: t.title, intl: true, note: "按 WorkBuddy AI 客户端里的实际使用计入",
+    task_code: t.code, title: t.title, intl: true, note: text("zh", "events.intlUsageNote"), noteId: "events.intlUsageNote",
     accept_status: { completed: "completed", claimable: "completed", claimed: "claimed" }[t.status] || "accepted"
   });
 }
@@ -209,6 +210,6 @@ export function buildEvent(uid, spec, index = 0) {
       const [requestModelId, requestModelName] = spec.model || (glm ? ["glm-5.2", "GLM-5.2"] : ["deepseek-v4-flash", "DeepSeek V4 Flash"]);
       return { ...chat, eventCode: "chat_request_send", mode: spec.kind === "cat" ? "night" : "craft", inputLength: 12, requestModelId, requestModelName, isPlan: false, agentName: "default", agentType: "conversation" };
     }
-    default: throw new Error(`未知事件类型：${spec.kind}`);
+    default: throw error("events.unknownKind", { kind: spec.kind });
   }
 }

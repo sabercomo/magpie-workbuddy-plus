@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFile
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
+import { envLocale, error, cleanParams, text as translate } from "./i18n.mjs";
 
 export const dataDir = process.env.WORKBUDDY_PLUS_DIR || join(homedir(), ".config", "workbuddy-plus");
 export const magpieDir = process.env.WORKBUDDY_PLUS_MAGPIE_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "magpie");
@@ -97,7 +98,7 @@ export function loadState(dir) {
   writeFileSync(join(backup, "state.json"), raw, { mode: 0o600, flag: "wx" });
   const restored = state || { ...emptyState(), recoveredAt: Date.now() };
   writeJSON(file, restored);
-  console.warn(state ? "WorkBuddy Plus：已恢复状态文件，原文件已备份。" : "WorkBuddy Plus：状态记录无法读取，原文件已备份；今天的自动任务暂停，明天恢复。");
+  console.warn(translate(envLocale(), state ? "storage.recoveredState" : "storage.unreadableState"));
   return restored;
 }
 
@@ -140,7 +141,14 @@ export function migrateSchedules(config) {
   return next;
 }
 
-export class MagpieAccountSwitchError extends Error {}
+export class MagpieAccountSwitchError extends Error {
+  constructor(id, params) {
+    const msgParams = cleanParams(params);
+    super(translate("zh", id, msgParams));
+    this.msgId = id;
+    this.msgParams = msgParams;
+  }
+}
 
 // Magpie keeps OAuth credentials in plugin-auth.json, but provider switches in
 // logins.json. The stable link is (agent, home), never the displayed user name.
@@ -149,9 +157,9 @@ function magpieDisabled(config, saved) {
   try { logins = readJSON(join(config.magpieDir, "logins.json")) ?? []; }
   catch (error) {
     if (error.code === "ENOENT") return new Set();
-    throw new MagpieAccountSwitchError("无法读取 Magpie 账号开关");
+    throw new MagpieAccountSwitchError("storage.accountSwitchUnreadable");
   }
-  if (!Array.isArray(logins)) throw new MagpieAccountSwitchError("Magpie 账号开关格式无效");
+  if (!Array.isArray(logins)) throw new MagpieAccountSwitchError("storage.accountSwitchInvalid");
   const off = new Set(), now = Date.now();
   for (const provider of ["workbuddy", "workbuddy-ai"]) {
     const seen = new Set();
@@ -307,42 +315,42 @@ export function plan(config) {
 }
 
 const times = (value, name) => {
-  if (!value || Object.keys(value).sort().join() !== Object.keys(defaults[name]).sort().join()) throw new Error("定时任务类别无效");
+  if (!value || Object.keys(value).sort().join() !== Object.keys(defaults[name]).sort().join()) throw error("storage.invalidScheduleCategory");
   for (const list of Object.values(value)) {
-    if (!Array.isArray(list) || list.length > 24 || list.some(t => typeof t !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t))) throw new Error("时间应为 HH:MM，每类最多 24 个；留空可关闭该类定时");
+    if (!Array.isArray(list) || list.length > 24 || list.some(t => typeof t !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t))) throw error("storage.invalidScheduleTimes");
   }
 };
 
 export function validateConfig({ autoUpdate: _legacyUpdate, intlCheckin: _legacyCheckin, ...value }, current) {
   if (current) value = { ...value, proxy: restoreProxy(value.proxy, current.proxy), intlProxy: restoreProxy(value.intlProxy, current.intlProxy) };
-  if (typeof value.enabled !== "boolean" || typeof value.proxy !== "string" || typeof value.magpieDir !== "string") throw new Error("开关、代理或 Magpie 路径无效");
-  if (value.proxy && !/^https?:\/\//.test(value.proxy)) throw new Error("代理需要 http:// 或 https:// 地址");
-  if (value.intlProxy !== undefined && typeof value.intlProxy !== "string") throw new Error("国际版代理无效");
-  if (value.intlProxy && value.intlProxy !== "direct" && !/^https?:\/\//.test(value.intlProxy)) throw new Error("国际版代理需要 http:// 或 https:// 地址，或留空 / direct");
+  if (typeof value.enabled !== "boolean" || typeof value.proxy !== "string" || typeof value.magpieDir !== "string") throw error("storage.invalidConfigBasic");
+  if (value.proxy && !/^https?:\/\//.test(value.proxy)) throw error("storage.proxyScheme");
+  if (value.intlProxy !== undefined && typeof value.intlProxy !== "string") throw error("storage.invalidIntlProxy");
+  if (value.intlProxy && value.intlProxy !== "direct" && !/^https?:\/\//.test(value.intlProxy)) throw error("storage.intlProxyScheme");
   if (value.timezone !== undefined && value.timezone !== "magpie") {
-    if (typeof value.timezone !== "string" || !value.timezone) throw new Error("请填写任务时区");
+    if (typeof value.timezone !== "string" || !value.timezone) throw error("storage.timezoneRequired");
     try { new Intl.DateTimeFormat("en", { timeZone: value.timezone }); }
-    catch { throw new Error("任务时区无效，请填写如 Asia/Tokyo 的时区名称"); }
+    catch { throw error("storage.invalidTimezone"); }
   }
-  if (value.intlEnabled !== undefined && typeof value.intlEnabled !== "boolean") throw new Error("国际版定时开关无效");
-  if (value.intlWeb !== undefined && typeof value.intlWeb !== "boolean") throw new Error("国际版网页会话开关无效");
-  if (value.campaignApp !== undefined && typeof value.campaignApp !== "boolean") throw new Error("活动 App 对话开关无效");
-  if (value.buddyAuto !== undefined && typeof value.buddyAuto !== "boolean") throw new Error("自动开盲盒开关无效");
-  if (value.skillShare !== undefined && typeof value.skillShare !== "boolean") throw new Error("自动分享技能开关无效");
-  if (value.concurrency !== undefined && ![1, 2, 3].includes(value.concurrency)) throw new Error("账号并发应为 1–3");
-  if (value.tasksCacheTtl !== undefined && !(Number.isInteger(value.tasksCacheTtl) && value.tasksCacheTtl >= 0 && value.tasksCacheTtl <= 120)) throw new Error("任务列表缓存应为 0–120 秒");
-  if (value.progressCacheHours !== undefined && !(Number.isInteger(value.progressCacheHours) && value.progressCacheHours >= 0 && value.progressCacheHours <= 24)) throw new Error("展示进度缓存应为 0–24 小时");
-  if (value.spread !== undefined && !(Number.isInteger(value.spread) && value.spread >= 0 && value.spread <= 60)) throw new Error("随机错开应为 0–60 分钟");
-  if (!Array.isArray(value.disabledAccounts) || value.disabledAccounts.some(a => typeof a !== "string")) throw new Error("账号停用列表无效");
-  if (!Array.isArray(value.pausedAccounts) || value.pausedAccounts.some(a => typeof a !== "string")) throw new Error("暂停任务列表无效");
-  if (value.intlWebModel !== undefined && !(typeof value.intlWebModel === "string" && /^[\w.:-]{1,80}$/.test(value.intlWebModel))) throw new Error("国际版网页会话模型无效");
+  if (value.intlEnabled !== undefined && typeof value.intlEnabled !== "boolean") throw error("storage.invalidIntlEnabled");
+  if (value.intlWeb !== undefined && typeof value.intlWeb !== "boolean") throw error("storage.invalidIntlWeb");
+  if (value.campaignApp !== undefined && typeof value.campaignApp !== "boolean") throw error("storage.invalidCampaignApp");
+  if (value.buddyAuto !== undefined && typeof value.buddyAuto !== "boolean") throw error("storage.invalidBuddyAuto");
+  if (value.skillShare !== undefined && typeof value.skillShare !== "boolean") throw error("storage.invalidSkillShare");
+  if (value.concurrency !== undefined && ![1, 2, 3].includes(value.concurrency)) throw error("storage.invalidConcurrency");
+  if (value.tasksCacheTtl !== undefined && !(Number.isInteger(value.tasksCacheTtl) && value.tasksCacheTtl >= 0 && value.tasksCacheTtl <= 120)) throw error("storage.invalidTasksCacheTtl");
+  if (value.progressCacheHours !== undefined && !(Number.isInteger(value.progressCacheHours) && value.progressCacheHours >= 0 && value.progressCacheHours <= 24)) throw error("storage.invalidProgressCacheHours");
+  if (value.spread !== undefined && !(Number.isInteger(value.spread) && value.spread >= 0 && value.spread <= 60)) throw error("storage.invalidSpread");
+  if (!Array.isArray(value.disabledAccounts) || value.disabledAccounts.some(a => typeof a !== "string")) throw error("storage.invalidDisabledAccounts");
+  if (!Array.isArray(value.pausedAccounts) || value.pausedAccounts.some(a => typeof a !== "string")) throw error("storage.invalidPausedAccounts");
+  if (value.intlWebModel !== undefined && !(typeof value.intlWebModel === "string" && /^[\w.:-]{1,80}$/.test(value.intlWebModel))) throw error("storage.invalidIntlWebModel");
   for (const key of Object.keys(boardRefreshDefaults)) {
-    if (value[key] !== undefined && typeof value[key] !== "boolean") throw new Error("看板自动刷新开关无效");
+    if (value[key] !== undefined && typeof value[key] !== "boolean") throw error("storage.invalidBoardAuto");
   }
   if (value.navOrder !== undefined) {
     if (!Array.isArray(value.navOrder) || value.navOrder.length > navigationTabs.length ||
         new Set(value.navOrder).size !== value.navOrder.length || value.navOrder.some(k => !navigationTabs.includes(k)))
-      throw new Error("导航顺序无效");
+      throw error("storage.invalidNavOrder");
     value.navOrder = completeNavOrder(value.navOrder);
   }
   const schedules = { ...defaults.schedules, ...withoutKeepalive(value.schedules || {}) };
@@ -370,7 +378,7 @@ export function publicConfig(config) {
 
 function restoreProxy(value, saved) {
   if (value === undefined || value === maskProxy(saved)) return saved ?? "";
-  if (typeof value === "string" && /^https?:\/\/\*\*\*@/.test(value)) throw new Error("代理设置已更改，请刷新后重试，或填写完整地址");
+  if (typeof value === "string" && /^https?:\/\/\*\*\*@/.test(value)) throw error("storage.proxyChanged");
   return value;
 }
 

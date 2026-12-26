@@ -4,6 +4,7 @@
 const $ = id => document.getElementById(id);
 const t = (source, vars) => globalThis.WBI18n ? globalThis.WBI18n.t(source, vars) : String(source).replace(/\{(\w+)\}/g, (match, key) => vars && Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match);
 const uiLocale = () => globalThis.WBI18n?.locale || "zh";
+const errorText = record => uiLocale() === "en" && globalThis.WBI18n ? globalThis.WBI18n.localizeError("en", record) : record.error;
 const names = { "usage-history": "历史用量", "open-github": "打开 GitHub", all: "执行所有任务", "pause-tasks": "暂停任务", "resume-tasks": "恢复任务", activity: "连登活跃", tasks: "成长任务", sweep: "补领奖励", task: "执行单任务", travel: "猫猫旅行", buddy: "开盲盒", compensation: "领取补偿", bonus: "连登福利", night: "夜猫子", inspect: "查询状态", web: "国际版网页会话", refresh: "刷新余额", login: "添加国内版账号", "login-intl": "添加国际版账号", relogin: "重新登录", pause: "暂停国内版定时", resume: "开启国内版定时", "intl-on": "开启国际版定时", "intl-off": "暂停国际版定时", retry: "重试失败任务", cancel: "停止执行", config: "保存设置" };
 let pending = null, pendingAt; // Non-task settings and maintenance requests.
 let requestStatus, requestCheck, snapshotFailed = false, controlsLocked = false;
@@ -52,7 +53,8 @@ const requests = WBRequests({
 
 function renderRequest() {
   if (!requestStatus) return;
-  const { action, phase, detail } = requestStatus;
+  const { action, phase } = requestStatus;
+  const detail = uiLocale() === "en" && globalThis.WBI18n ? globalThis.WBI18n.localizeText("en", requestStatus.detail || "") : requestStatus.detail;
   const [title, baseHint] = ({
     submitting: [t("正在提交…"), t("正在与 Magpie 交接请求。")],
     awaiting: [t("已提交，等待后台接收…"), t("正在等候这次请求的回执。")],
@@ -108,7 +110,14 @@ function watchConfigReceipt(id, uncertain = false) {
   }, Math.max(0, requests.expiresAt(configSave.at) - Date.now()));
 }
 
-function note(text, bad) { $("note").textContent = text; $("note").className = bad ? "note bad" : "note"; $("note").hidden = !text; }
+let renderNote;
+function note(value, bad) {
+  renderNote = typeof value === "function" ? value : null;
+  const text = renderNote ? renderNote() : value;
+  $("note").textContent = text;
+  $("note").className = bad ? "note bad" : "note";
+  $("note").hidden = !text;
+}
 function showGithubAddress() {
   $("github-fallback").hidden = false;
   const address = $("github-address");
@@ -127,7 +136,7 @@ async function openGithub() {
   }
   try {
     await globalThis.navigator.clipboard.writeText($("github-address").value);
-    note(t("GitHub 地址已复制，请在浏览器中打开。"));
+    note(() => t("GitHub 地址已复制，请在浏览器中打开。"));
   } catch { note(""); showGithubAddress(); }
 }
 const saveHint = "保存后由 Magpie 重载插件交给后台服务。";
@@ -135,13 +144,14 @@ let saveMessage = { text: "", vars: undefined, bad: false };
 function paintSaveNote() {
   const status = $("save-status");
   if (!status) return;
-  status.textContent = saveMessage.text ? t(saveMessage.text, saveMessage.vars) : t(saveHint);
+  const vars = saveMessage.receipt ? { message: errorText(saveMessage.receipt) } : saveMessage.vars;
+  status.textContent = saveMessage.text ? t(saveMessage.text, vars) : t(saveHint);
   status.classList.toggle("bad", saveMessage.bad);
   const label = $("save-settings");
   if (label) label.textContent = t("保存设置");
 }
-function saveNote(text, bad, vars) {
-  saveMessage = { text: text || "", vars, bad: !!bad };
+function saveNote(text, bad, vars, receipt) {
+  saveMessage = { text: text || "", vars, bad: !!bad, receipt };
   paintSaveNote();
 }
 
@@ -174,7 +184,7 @@ function paintView(view, status, canSave) {
   if (!boardKey || boardKey !== lastBoardKey) {
     WBBoard.render($("board"), view, now, {
       requestLocked: requests.locked,
-      onSchedule: (intl, on) => ask(intl ? (on ? "intl-on" : "intl-off") : (on ? "resume" : "pause")).catch(e => note(t("提交失败：{message}", { message: e.message }), true)),
+      onSchedule: (intl, on) => ask(intl ? (on ? "intl-on" : "intl-off") : (on ? "resume" : "pause")).catch(e => note(() => t("提交失败：{message}", { message: e.message }), true)),
       onTask: (account, task) => ask("task", { task, accounts: [account] }),
       onQueue: accounts => ask("tasks", { accounts }),
       onRunAction: (action, accounts) => ask(action, accounts ? { accounts } : {}),
@@ -200,7 +210,7 @@ function paintView(view, status, canSave) {
       reconcileSettings(view, baseline);
     } else if (!saved.ok && open && configSave.config) edited = true;
     configSave = undefined;
-    saveNote(saved.ok ? "已保存设置。" : "保存失败：{message}", !saved.ok, saved.ok ? undefined : { message: saved.error });
+    saveNote(saved.ok ? "已保存设置。" : "保存失败：{message}", !saved.ok, undefined, saved.ok ? undefined : saved);
   }
   if (!saved && waitingConfig() && canSave) {
     const expiry = requests.expiresAt(configSave.at);
@@ -226,7 +236,7 @@ function paintView(view, status, canSave) {
       note("");
       if (!done.ok) showGithubAddress();
     }
-    else note(done.ok ? t("{name}：已交给后台服务", { name: t(names[done.action] || done.action) }) : t("{name}：{error}", { name: t(names[done.action] || done.action), error: done.error }), !done.ok);
+    else note(() => done.ok ? t("{name}：已交给后台服务", { name: t(names[done.action] || done.action) }) : t("{name}：{error}", { name: t(names[done.action] || done.action), error: errorText(done) }), !done.ok);
   }
 }
 
@@ -362,6 +372,7 @@ function fillSync(sync) {
   if (!syncSection) return;
   syncSection.hidden = !sync;
   if (!sync) return;
+  if (uiLocale() === "en" && globalThis.WBI18n) sync = globalThis.WBI18n.localizeSync("en", sync);
   const ack = sync.reply;
   if (syncPending?.id && ack?.id === syncPending.id) {
     const kind = syncPending.kind || "save";
@@ -383,7 +394,7 @@ function fillSync(sync) {
     input.disabled = !sync.target;
     if (!syncEdited) input.checked = input.value === sync.role;
   }
-  const list = $("sync-accounts"), choices = sync.choices || [], key = JSON.stringify([choices, sync.picks]);
+  const list = $("sync-accounts"), choices = sync.choices || [], key = JSON.stringify([uiLocale(), choices, sync.picks]);
   if (!syncEdited && syncChoicesKey !== key) {
     syncChoicesKey = key;
     syncLabels.clear();
@@ -614,7 +625,7 @@ async function ask(action, extra = {}, id = syncRequestId(), at = Date.now()) {
   if (!requests.isJob(action)) {
     pending = id;
     pendingAt = at;
-    note(action === "open-github" ? t("正在打开 GitHub…") : t("{name}：已提交，等待 Magpie 重载插件…", { name: t(names[action]) }));
+    note(() => action === "open-github" ? t("正在打开 GitHub…") : t("{name}：已提交，等待 Magpie 重载插件…", { name: t(names[action]) }));
   }
   setTimeout(reload, 2000);
 }
@@ -736,7 +747,7 @@ for (const button of document.querySelectorAll("[data-action]")) button.onclick 
   try {
     if (action === "open-github") await openGithub();
     else await ask(action);
-  } catch (e) { note(t("提交失败：{message}", { message: e.message }), true); }
+  } catch (e) { note(() => t("提交失败：{message}", { message: e.message }), true); }
   finally { button.disabled = requests.locked(); }
 };
 
@@ -754,6 +765,7 @@ globalThis.WBI18n?.onLocale?.(() => {
   lastBoardKey = undefined;
   paint();
   renderRequest();
+  if (renderNote) $("note").textContent = renderNote();
   paintSaveNote();
   refreshEditor?.redraw?.();
   navEditor?.refresh?.();

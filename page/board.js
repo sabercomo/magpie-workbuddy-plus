@@ -9,6 +9,7 @@
   const svg = (tag, attrs) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v)); return n; };
   const t = (source, vars) => globalThis.WBI18n ? globalThis.WBI18n.t(source, vars) : String(source).replace(/\{(\w+)\}/g, (match, key) => vars && Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match);
   const uiLocale = () => globalThis.WBI18n?.locale || "zh";
+  const sourceText = value => globalThis.WBI18n?.localizeSource ? globalThis.WBI18n.localizeSource(uiLocale(), value) : value;
   const intlLocale = () => globalThis.WBI18n?.intl?.() || "zh-CN";
   const listSep = items => globalThis.WBI18n?.list ? globalThis.WBI18n.list(items) : items.join("、");
   const clauseSep = items => globalThis.WBI18n?.clauses ? globalThis.WBI18n.clauses(items) : items.join("，");
@@ -33,7 +34,8 @@
   // service, and Settings is how one changes the port, so it is not held.
   function serviceStatus(view) {
     if (view?.fault) {
-      const { state, notice, blocked } = view.fault;
+      const fault = uiLocale() === "en" && globalThis.WBI18n ? globalThis.WBI18n.localizeFault("en", view.fault) : view.fault;
+      const { state, notice, blocked } = fault;
       return { state, notice, blocked, hold: true, hint: false };
     }
     if (!view) return { state: t("后台还没有启动"), blocked: t("后台还没有启动，暂时不能操作"), hold: true };
@@ -301,7 +303,7 @@
   const jobChannels = job => [...new Set((job.actions || []).map(actionChannel))];
   const actionName = action => actionNames[action] ? t(actionNames[action]) : action;
   const jobLabel = job => job.actions.map(actionName).join(" · ");
-  const logFailed = entry => entry.level === "error" || (!entry.level && /失败|限流|中断|错误|HTTP [45]/.test(entry.message));
+  const logFailed = entry => entry.level === "error" || entry.logFailed === true || (!entry.level && /失败|限流|中断|错误|HTTP [45]/.test(entry.message));
   let workTab = "queue", recordChannel = "all", logsChannel = "all", recordsFailed = false, logsFailed = false, cacheDraft = null;
   let prizeRecord = null;
   const recordsOpen = new Set();
@@ -507,7 +509,7 @@
     if (!s || (s.status !== "waiting" && now - Date.parse(s.finished) > 10 * 60_000)) return null;
     const target = s.account && view.accounts?.find(a => a.reloginTarget === s.account);
     const recovered = s.recovered === true && target?.balance && !target.errors?.balance && !target.loginSync && !(target.expires > 0 && target.expires <= now)
-      && !Object.values(target.errors || {}).some(message => /^(?:[^:\n]+: )?HTTP 401(?:[，,]|$)/.test(String(message)));
+      && (target.errorStatus ? !Object.values(target.errorStatus).includes(401) : !Object.values(target.errors || {}).some(message => /^(?:[^:\n]+: )?HTTP 401(?:[，,]|$)/.test(String(message))));
     if (s.status === "failed" && recovered) return null;
     const identity = [s.realm || "", s.account || "", s.status || "", s.started || "", s.finished || "", s.sync || ""].join("|");
     if (dismissedSignin === identity) return null;
@@ -591,7 +593,7 @@
         if (c.error) items.push({ tone: "soon", text: t("{name}：{label}读取失败", { name: a.name, label: c.label }), aside: c.error, order: 0.5 });
       }
       for (const [part, message] of Object.entries(a.errors || {})) {
-        if (a.loginSync && loginUnauthorized(message)) continue;
+        if (a.loginSync && loginUnauthorized(message, a, part)) continue;
         items.push({ tone: "urgent", text: t("{name}：{part}读取失败", { name: a.name, part: parts[part] ? t(parts[part]) : part }), aside: message, order: 0 });
       }
       if (a.loginSync) items.push({ tone: "soon", text: t("{name}：{note}", { name: a.name, note: loginSyncNote(a) }), order: 0 });
@@ -737,10 +739,10 @@
     ["network_failed", "网络失败"],
     ["save_failed", "续期成功，但新登录未保存，请检查 Magpie"]
   ]);
-  const loginUnauthorized = message => /^(?:[^:\n]+: )?HTTP 401(?:[，,]|$)/.test(message);
+  const loginUnauthorized = (message, account, key) => account?.errorStatus && key && key in account.errorStatus ? account.errorStatus[key] === 401 : /^(?:[^:\n]+: )?HTTP 401(?:[，,]|$)/.test(String(message));
   const loginSyncNote = a => a.loginSync === "checking" ? t("新凭据已保存，正在同步") : a.loginSync === "unverified" ? t("登录状态待确认，请刷新看板") : null;
-  const renewalNote = (a, errors) => loginSyncNote(a) ?? (renewalNotes.has(a.renewalIssue) ? t(renewalNotes.get(a.renewalIssue)) : null)
-    ?? (errors.some(loginUnauthorized) ? t("登录可能已失效，请到 Magpie官方插件检查") : null);
+  const renewalNote = (a, entries = []) => loginSyncNote(a) ?? (renewalNotes.has(a.renewalIssue) ? t(renewalNotes.get(a.renewalIssue)) : null)
+    ?? (entries.some(([key, message]) => loginUnauthorized(message, a, key)) ? t("登录可能已失效，请到 Magpie官方插件检查") : null);
   const accountHealthGroup = state => state === "normal" ? "normal" : ["paused", "disabled"].includes(state) ? "paused" : state === "failed" ? "failed" : "attention";
   const accountHealthTone = state => state === "normal" ? "ok" : ["failed", "expired"].includes(state) ? "urgent" : ["paused", "disabled"].includes(state) ? "neutral" : "warn";
   const accountState = (a, now) => a.loginSync && a.enabled !== false && !a.paused && !["paused", "disabled"].includes(a.health?.state) ? "checking" : a.health?.state || (a.enabled === false ? "disabled" : a.paused ? "paused" : a.expires && a.expires <= now ? "expired" : "normal");
@@ -782,7 +784,7 @@
     if (focus) button.focus({ preventScroll: true });
   }
   function reloginControl(a, view, now) {
-    const signedOut = (a.expires > 0 && a.expires <= now) || (!a.balance && loginUnauthorized(a.errors?.balance));
+    const signedOut = (a.expires > 0 && a.expires <= now) || (!a.balance && loginUnauthorized(a.errors?.balance, a, "balance"));
     if ((!signedOut && !a.loginSync) || !hooks.onRelogin || !/^[a-f0-9]{64}$/.test(a.reloginTarget || "")) return null;
     const target = a.reloginTarget;
     const disabled = () => !!a.loginSync || reloginSending || view.signin?.status === "waiting" || hooks.requestLocked?.() === true;
@@ -950,7 +952,7 @@
       const next = health.next ? t("下次 {time}", { time: health.next }) : a.enterprise ? t("仅刷新看板") : ["paused", "disabled"].includes(state) ? t("暂停期间不执行") : t("等待下一次定时");
       const healthTop = el("div", "wb-account-health-top");
       healthTop.append(status, el("span", "wb-account-cell-meta", `${cooldown}${next}`));
-      const healthNote = renewalNote(a, Object.values(a.errors || {})) ?? t("最近成功 {time}{failures}", { time: lastSuccess, failures: health.failures ? t(" · 失败 {count} 次", { count: health.failures }) : "" });
+      const healthNote = renewalNote(a, Object.entries(a.errors || {})) ?? t("最近成功 {time}{failures}", { time: lastSuccess, failures: health.failures ? t(" · 失败 {count} 次", { count: health.failures }) : "" });
       healthCell.append(healthTop, el("div", "wb-account-cell-meta", healthNote));
 
       const actionCell = el("td", "wb-account-pause-cell");
@@ -1083,12 +1085,12 @@
     const list = el("div", "wb-ledger wb-credit-ledger");
     for (const e of l.entries.slice(0, 10)) {
       const row = el("div", "wb-ledger-row");
-      row.append(el("span", "wb-sub", when(e.at)), el("strong", "wb-gain", `+${num(e.credit)}`), el("span", "wb-ledger-why", e.source || t("来源未确认")),
+      row.append(el("span", "wb-sub", when(e.at)), el("strong", "wb-gain", `+${num(e.credit)}`), el("span", "wb-ledger-why", sourceText(e.source) || t("来源未确认")),
         el("span", `wb-sub wb-when ${e.left > 0 && e.ends ? tone(e.ends, now) : ""}`, e.left <= 0 ? t("已用完") : e.ends ? t("余 {left} · {date} 作废", { left: num(e.left), date: date(e.ends) }) : t("余 {left}", { left: num(e.left) })));
       row.title = short(e.name);
       list.append(row);
     }
-    return [head, el("div", "wb-sub", l.sources.map(([k, v]) => `${k} +${num(v)}`).join(" · ")), list];
+    return [head, el("div", "wb-sub", l.sources.map(([k, v]) => `${sourceText(k)} +${num(v)}`).join(" · ")), list];
   }
 
   function spending(u, id, account) {
@@ -1522,11 +1524,11 @@
     const money = el(relogin ? "div" : "span", "wb-money");
     if (a.balance?.size) { const n = line(el("strong", undefined, num(a.balance.balance)), el("span", "wb-sub", `/ ${num(a.balance.size)}`)); n.className = "wb-line wb-amount"; money.append(n, meter(a.balance, now)); }
     if (relogin) {
-      const message = renewalNote(a, [a.errors.balance]) ?? t("登录已过期");
+      const message = renewalNote(a, [["balance", a.errors.balance]]) ?? t("登录已过期");
       const note = el("span", "wb-sub", message), actions = el("div", "wb-board-login-line");
       note.title = message;
       actions.append(note, relogin); money.append(actions);
-    } else if (a.loginSync || !a.balance?.size) money.append(el("span", "wb-sub", renewalNote(a, [a.errors.balance]) ?? t(a.errors.balance ? "积分读取失败" : !a.balance ? "待手动刷新" : a.enterprise ? "没有企业额度" : "没有积分包")));
+    } else if (a.loginSync || !a.balance?.size) money.append(el("span", "wb-sub", renewalNote(a, [["balance", a.errors.balance]]) ?? t(a.errors.balance ? "积分读取失败" : !a.balance ? "待手动刷新" : a.enterprise ? "没有企业额度" : "没有积分包")));
     const glance = el("span", "wb-glance"), r = today(a, now);
     if (r) { const holder = el("span", "wb-rings-box"); holder.title = t("今日活跃{active}{trip} · 成长任务 {tasks}", { active: r.active ? "✓" : "✗", trip: r.trip === null ? "" : t(" · 猫猫旅行 {percent}%", { percent: Math.round(r.trip * 100) }), tasks: a.tasks ? `${a.tasks.claimed}/${a.tasks.total}` : "—" }); holder.append(rings(r)); glance.append(holder); }
     else glance.append(el("span", "wb-rings-box"));
@@ -2634,6 +2636,7 @@
   function render(host, view, now = Date.now(), options) {
     if (options) hooks = options;
     last = [host, view];
+    if (uiLocale() === "en" && globalThis.WBI18n && view) view = globalThis.WBI18n.localizeView("en", view);
     if (layout?.host !== host) layout = mountLayout(host);
     const { notice, content, sideNav, topNav, updateLayout, floating, divider } = layout;
     reloginPopup = undefined;
