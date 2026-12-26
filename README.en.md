@@ -578,6 +578,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.61 changes**
+
+- Task and conversation switches now sit at the right edge of each row in both the Magpie sidebar and the local panel, aligned with the dashboard auto-refresh switches. They stay on the right when text wraps in narrow windows, and the web-session model picker aligns with the text on the left.
+- This is a layout-only change. Upgrading preserves saved switch settings and the selected model.
+
 **v0.8.60 changes**
 
 - Backend logs, run history and errors now support Chinese and English. The Magpie sidebar and local panel can show the same record in different languages. Switching languages neither reruns tasks nor rewrites history. Recognized older records are translated; other historical text and upstream content stay unchanged.
