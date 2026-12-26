@@ -837,7 +837,7 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   const view = context.WBPLUS, saveButton = nodes.get("save-settings");
   context.WBPLUS = { ...view, at: 0, version: undefined, settings: undefined, intlSchedules: undefined };
   context.globalThis = context;
-  for (const file of ["../page/board.js", "../page/requests.js", "../page/app.js"]) vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), context);
+  for (const file of ["../page/i18n.js", "../page/board.js", "../page/requests.js", "../page/app.js"]) vm.runInContext(readFileSync(new URL(file, import.meta.url), "utf8"), context);
   assert.match(nodes.get("note").textContent, /后台是旧版本.*重启电脑/);
   assert.equal(nodes.get("plugin-version").hidden, true);
   assert.equal(saveButton.disabled, true);
@@ -1166,6 +1166,16 @@ test("magpie page wires board tabs, task actions, schedule pill and settings", a
   syncSection.change();
   assert.equal(selectAll.textContent, "全选");
   assert.match(pickCount.textContent, /2 \/ 3/);
+  context.WBI18n.setLang("en");
+  assert.equal(selectAll.textContent, "Select all");
+  assert.equal(labels[1].children[1].children[0].textContent.trim(), "Enterprise");
+  assert.equal(labels[2].lastChild.textContent, "International");
+  assert.deepEqual(checked(), [false, true, true]);
+  assert.equal(syncRoles[1].checked, true);
+  assert.equal(syncRequests.length, 0);
+  context.WBI18n.setLang("zh");
+  assert.equal(selectAll.textContent, "全选");
+  assert.deepEqual(checked(), [false, true, true]);
   selectAll.onclick();
   assert.equal(syncRequests.length, 0, "batch selection only changes the draft");
   vm.runInContext("paint()", context);

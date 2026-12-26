@@ -93,6 +93,7 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
 - **双端共源与桥接差异**：`page/board.js`、`page/board.css`、`page/icon.svg` 同时服务 Magpie 沙箱页与本机面板；改动共享组件时必须同时验证：
   - `page/app.js`：无网络沙箱，仅通过 `data.js`（`globalThis.WBPLUS`）读取快照与 `build` 指纹刷新，操作通过 `magpie.options.set` 写入 `request`（带超时保护），表单提交按钮保持 `<button type="button" id="save-settings">`（Magpie iframe 拦截原生 submit，已有测试断言）。
   - `public/app.js`：本机面板，通过同源 `fetch("/api/*")` 与 `X-WorkBuddy-Plus: 1` 通信；设置保存失败提示须紧邻保存按钮（`save-status` / `saved`），避免只挂在折叠上方被忽略。
+- **界面文案（中 / 英）**：界面中文源文案直接写在标记和脚本里，英文映射集中在共享的 `page/i18n.js`（静态标记用 `data-i18n` / `data-i18n-text` / `data-i18n-attr`，脚本用 `WBI18n.t`）；Magpie 页面跟随宿主语言（`magpie.ready` / `magpie.onTheme`），本机面板跟随浏览器语言，缺省中文。新增或改动界面文案须同步补英文映射，`test/i18n.test.mjs` 会核对静态标记与 `t()` 字面量的覆盖。后台返回的运行记录、提示与日志仍为中文（阶段 1 只覆盖前端界面）。
 - **CSP 与 XSS 纪律**：
   - `server.mjs` 对 `public/` 启用严格 CSP（`default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`），禁止内联脚本/样式与外链资源；`page/` 运行于无网络沙箱，同样禁止任何外链资源。
   - DOM 构建统一用 `document.createElement` / `textContent` / 辅助构造器；严禁把来自上游响应、配置、账号名或日志的文本塞入 `innerHTML`（`board.js` 仅允许对内置静态 SVG path 字符串使用）。

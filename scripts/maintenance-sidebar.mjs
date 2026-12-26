@@ -132,10 +132,13 @@ async function visit(chromium, chrome, web, panel, key, upgrade) {
     assert.equal(await frame.locator("body").evaluate(() => {
       try { void localStorage; return false; } catch (e) { return e.name === "SecurityError"; }
     }), true);
-    await frame.locator("#open-settings").click();
+    const hostLang = await frame.locator("body").evaluate(async () => (magpie.theme || await magpie.ready)?.lang);
+    const expectedLang = !hostLang || /^zh(?:[-_]|$)/i.test(hostLang) ? "zh" : "en";
+    const saved = expectedLang === "zh" ? "已保存设置。" : "Settings saved.";
+    await frame.locator(`html:lang(${expectedLang}) #open-settings`).click();
     await frame.locator('input[name=spread]').fill("13");
     await frame.locator("#save-settings").click();
-    await frame.getByText("已保存设置。", { exact: true }).waitFor({ timeout: 25_000 });
+    await frame.getByText(saved, { exact: true }).waitFor({ timeout: 25_000 });
     assert.equal(await frame.locator("#settings").isVisible(), true);
     assert.equal(await frame.locator('input[name=spread]').inputValue(), "13");
     const status = async () => (await ctx.request.get(panel + "/api/status")).json();
@@ -172,7 +175,7 @@ async function visit(chromium, chrome, web, panel, key, upgrade) {
     assert.equal(await marker(), current);
     assert.equal(await frame.locator('input[name=spread]').inputValue(), "14");
     await frame.locator("#save-settings").click();
-    await frame.getByText("已保存设置。", { exact: true }).waitFor({ timeout: 25_000 });
+    await frame.getByText(saved, { exact: true }).waitFor({ timeout: 25_000 });
     assert.equal(await frame.locator("#settings").isVisible(), true);
     assert.equal(await marker(), current);
     assert.equal((await status()).config.spread, 14);

@@ -12,7 +12,7 @@ const line = pattern => {
 };
 const fn = name => line(new RegExp(`^(?:async )?function ${name}\\([^]*?^}`, "m"));
 const source = [
-  line(/^const \$ = .*$/m), line(/^const names = .*$/m),
+  line(/^const \$ = .*$/m), line(/^const t = .*$/m), line(/^const names = .*$/m),
   line(/^let pending = .*$/m), line(/^let requestStatus,.*$/m), fn("receiptFor"),
   line(/^let syncPending,.*$/m), line(/^(?:let|const) build = .*$/m),
   line(/^let blocked = .*$/m), line(/^const waitingConfig = .*$/m),

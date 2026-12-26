@@ -2,6 +2,8 @@
 // background service rewrites, and asks for work by saving a request into
 // the plugin's options (see index.mjs).
 const $ = id => document.getElementById(id);
+const t = (source, vars) => globalThis.WBI18n ? globalThis.WBI18n.t(source, vars) : String(source).replace(/\{(\w+)\}/g, (match, key) => vars && Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match);
+const uiLocale = () => globalThis.WBI18n?.locale || "zh";
 const names = { "usage-history": "历史用量", "open-github": "打开 GitHub", all: "执行所有任务", "pause-tasks": "暂停任务", "resume-tasks": "恢复任务", activity: "连登活跃", tasks: "成长任务", sweep: "补领奖励", task: "执行单任务", travel: "猫猫旅行", buddy: "开盲盒", compensation: "领取补偿", bonus: "连登福利", night: "夜猫子", inspect: "查询状态", web: "国际版网页会话", refresh: "刷新余额", login: "添加国内版账号", "login-intl": "添加国际版账号", relogin: "重新登录", pause: "暂停国内版定时", resume: "开启国内版定时", "intl-on": "开启国际版定时", "intl-off": "暂停国际版定时", retry: "重试失败任务", cancel: "停止执行", config: "保存设置" };
 let pending = null, pendingAt; // Non-task settings and maintenance requests.
 let requestStatus, requestCheck, snapshotFailed = false, controlsLocked = false;
@@ -52,34 +54,34 @@ function renderRequest() {
   if (!requestStatus) return;
   const { action, phase, detail } = requestStatus;
   const [title, baseHint] = ({
-    submitting: ["正在提交…", "正在与 Magpie 交接请求。"],
-    awaiting: ["已提交，等待后台接收…", "正在等候这次请求的回执。"],
-    unknown: ["执行状态待确认", detail ? `后台返回错误：${detail}。请核对执行记录。` : "任务可能已经开始，请先查看记录，不要重复执行。"],
-    expired: ["旧请求已过期，结果待确认", "请先核对原任务的执行记录，再决定是否发起新任务。"],
-    accepted: ["后台已接收", "请在执行记录中查看任务进度。"],
-    rejected: ["后台已拒绝", `${detail}。本次投递未创建任务。`],
-    "not-submitted": ["尚未提交", detail || "读取设置失败，本次没有写入请求。"]
+    submitting: [t("正在提交…"), t("正在与 Magpie 交接请求。")],
+    awaiting: [t("已提交，等待后台接收…"), t("正在等候这次请求的回执。")],
+    unknown: [t("执行状态待确认"), detail ? t("后台返回错误：{detail}。请核对执行记录。", { detail }) : t("任务可能已经开始，请先查看记录，不要重复执行。")],
+    expired: [t("旧请求已过期，结果待确认"), t("请先核对原任务的执行记录，再决定是否发起新任务。")],
+    accepted: [t("后台已接收"), t("请在执行记录中查看任务进度。")],
+    rejected: [t("后台已拒绝"), t("{detail}。本次投递未创建任务。", { detail })],
+    "not-submitted": [t("尚未提交"), detail || t("读取设置失败，本次没有写入请求。")]
   })[phase];
   const hint = action === "relogin" ? ({
-    submitting: "正在与 Magpie 交接登录请求。",
-    awaiting: "等待后台接收这次登录请求。",
-    unknown: "无法确认是否已启动登录，请查看登录状态或 Magpie 供应商页，不要重复发起。",
-    expired: "旧登录请求已过期，请先核对 Magpie 供应商页。",
-    accepted: "已交给 Magpie，请查看登录状态；这不代表登录成功。",
-    rejected: `${detail}。本次重登未启动。`,
+    submitting: t("正在与 Magpie 交接登录请求。"),
+    awaiting: t("等待后台接收这次登录请求。"),
+    unknown: t("无法确认是否已启动登录，请查看登录状态或 Magpie 供应商页，不要重复发起。"),
+    expired: t("旧登录请求已过期，请先核对 Magpie 供应商页。"),
+    accepted: t("已交给 Magpie，请查看登录状态；这不代表登录成功。"),
+    rejected: t("{detail}。本次重登未启动。", { detail }),
     "not-submitted": baseHint
   })[phase] : baseHint;
   $("request-status").hidden = false;
   $("request-status").dataset.phase = phase;
-  $("request-title").textContent = `${names[action] || action}：${title}`;
+  $("request-title").textContent = t("{name}：{title}", { name: names[action] ? t(names[action]) : action, title });
   const check = requestCheck?.result;
   $("request-check").disabled = check === "checking";
   let message = hint;
-  if (check === "checking") message = "正在检查后台状态…";
-  else if (check === "failed" || snapshotFailed) message = "暂时无法读取最新快照。显示的是上次状态，请稍后再检查。";
+  if (check === "checking") message = t("正在检查后台状态…");
+  else if (check === "failed" || snapshotFailed) message = t("暂时无法读取最新快照。显示的是上次状态，请稍后再检查。");
   else if (check === "checked") {
     message = action !== "relogin" && ["awaiting", "unknown"].includes(phase) && !detail
-      ? "已检查，暂未收到这次任务的回执。请先查看执行记录。" : `已检查。${hint}`;
+      ? t("已检查，暂未收到这次任务的回执。请先查看执行记录。") : t("已检查。{hint}", { hint });
   }
   $("request-hint").textContent = message;
 }
@@ -125,15 +127,22 @@ async function openGithub() {
   }
   try {
     await globalThis.navigator.clipboard.writeText($("github-address").value);
-    note("GitHub 地址已复制，请在浏览器中打开。");
+    note(t("GitHub 地址已复制，请在浏览器中打开。"));
   } catch { note(""); showGithubAddress(); }
 }
 const saveHint = "保存后由 Magpie 重载插件交给后台服务。";
-function saveNote(text, bad) {
+let saveMessage = { text: "", vars: undefined, bad: false };
+function paintSaveNote() {
   const status = $("save-status");
   if (!status) return;
-  status.textContent = text || saveHint;
-  status.classList.toggle("bad", !!bad);
+  status.textContent = saveMessage.text ? t(saveMessage.text, saveMessage.vars) : t(saveHint);
+  status.classList.toggle("bad", saveMessage.bad);
+  const label = $("save-settings");
+  if (label) label.textContent = t("保存设置");
+}
+function saveNote(text, bad, vars) {
+  saveMessage = { text: text || "", vars, bad: !!bad };
+  paintSaveNote();
 }
 
 function syncRequestId() {
@@ -150,7 +159,7 @@ function updateSchedPill(view) {
   const anyOn = view.enabled !== false || (view.intl?.accounts && view.intlEnabled !== false);
   const next = view.today.next;
   pill.className = anyOn ? "sched-pill" : "sched-pill paused";
-  pill.textContent = !anyOn ? "定时已暂停" : next ? `定时运行中 · 下次 ${next.runAt || next.at}` : "定时运行中 · 今日已完成";
+  pill.textContent = !anyOn ? t("定时已暂停") : next ? t("定时运行中 · 下次 {time}", { time: next.runAt || next.at }) : t("定时运行中 · 今日已完成");
 }
 
 function paintView(view, status, canSave) {
@@ -158,14 +167,14 @@ function paintView(view, status, canSave) {
   $("state").textContent = status.state;
   updateSchedPill(view);
   for (const node of document.querySelectorAll(".intl-only")) node.hidden = !view?.intl?.accounts;
-  $("cn-state").textContent = view ? `· 定时${view.enabled ? "已开启" : "已暂停"}` : "";
-  $("intl-state").textContent = view ? `· 定时${view.intlEnabled ? "已开启" : "已暂停"}` : "";
+  $("cn-state").textContent = view ? t(view.enabled ? "· 定时已开启" : "· 定时已暂停") : "";
+  $("intl-state").textContent = view ? t(view.intlEnabled ? "· 定时已开启" : "· 定时已暂停") : "";
 
   const now = Date.now(), boardKey = WBBoard.renderKey(view, now, requests.locked());
   if (!boardKey || boardKey !== lastBoardKey) {
     WBBoard.render($("board"), view, now, {
       requestLocked: requests.locked,
-      onSchedule: (intl, on) => ask(intl ? (on ? "intl-on" : "intl-off") : (on ? "resume" : "pause")).catch(e => note(`提交失败：${e.message}`, true)),
+      onSchedule: (intl, on) => ask(intl ? (on ? "intl-on" : "intl-off") : (on ? "resume" : "pause")).catch(e => note(t("提交失败：{message}", { message: e.message }), true)),
       onTask: (account, task) => ask("task", { task, accounts: [account] }),
       onQueue: accounts => ask("tasks", { accounts }),
       onRunAction: (action, accounts) => ask(action, accounts ? { accounts } : {}),
@@ -174,7 +183,7 @@ function paintView(view, status, canSave) {
       onRelogin: canSave ? (realm, account, noOpen) => ask("relogin", { realm, account, noOpen }) : undefined,
       onPauseAccount: (account, paused) => ask(paused ? "pause-tasks" : "resume-tasks", { accounts: [account] }),
       onPauseAccounts: (accounts, paused) => ask(paused ? "pause-tasks" : "resume-tasks", { accounts }),
-      onConfig: config => ask("config", { config }).then(() => "已提交，等待后台保存"),
+      onConfig: config => ask("config", { config }).then(() => t("已提交，等待后台保存")),
       onRetry: job => ask("retry", { job }),
       onCancel: job => ask("cancel", { job }),
       onOpenSettings: () => settings(true),
@@ -191,7 +200,7 @@ function paintView(view, status, canSave) {
       reconcileSettings(view, baseline);
     } else if (!saved.ok && open && configSave.config) edited = true;
     configSave = undefined;
-    saveNote(saved.ok ? "已保存设置。" : `保存失败：${saved.error}`, !saved.ok);
+    saveNote(saved.ok ? "已保存设置。" : "保存失败：{message}", !saved.ok, saved.ok ? undefined : { message: saved.error });
   }
   if (!saved && waitingConfig() && canSave) {
     const expiry = requests.expiresAt(configSave.at);
@@ -217,7 +226,7 @@ function paintView(view, status, canSave) {
       note("");
       if (!done.ok) showGithubAddress();
     }
-    else note(done.ok ? `${names[done.action] || done.action}：已交给后台服务` : `${names[done.action] || done.action}：${done.error}`, !done.ok);
+    else note(done.ok ? t("{name}：已交给后台服务", { name: t(names[done.action] || done.action) }) : t("{name}：{error}", { name: t(names[done.action] || done.action), error: done.error }), !done.ok);
   }
 }
 
@@ -238,7 +247,7 @@ function paint() {
     // The reason the plugin wrote is shown as it is; it already says what to do next.
     // With no snapshot yet nothing is known, so no warning is raised: the service may just be starting.
     if (status.notice) note(status.notice, status.hint === false);
-    else if (view) note(blocked, true);
+    else if (view) note(t(blocked), true);
     else if (previous) note("");
     saveNote(blocked === upgradeHint ? "后台升级后才能保存设置。" : blocked, true);
   } else if (previous) {
@@ -259,17 +268,22 @@ const syncRole = () => [...syncRoles].find(input => input.checked)?.value;
 const syncPicks = () => [...($("sync-accounts")?.querySelectorAll("input:checked") || [])].map(input => input.value);
 const syncPickInputs = () => [...$("sync-accounts").querySelectorAll('input[type="checkbox"]')];
 const syncSelectAll = $("sync-select-all");
+const syncLabels = new Map();
+function syncLabel(node, source) {
+  syncLabels.set(node, source);
+  node.textContent = t(source);
+}
 
 function paintSyncPicks() {
   const inputs = syncPickInputs(), count = inputs.filter(input => input.checked).length;
   syncSelectAll.hidden = $("sync-pick-summary").hidden = inputs.length === 0;
-  syncSelectAll.textContent = inputs.length && count === inputs.length ? "取消全选" : "全选";
-  const status = $("sync-pick-count"), text = `已选 ${count} / ${inputs.length}`;
+  syncSelectAll.textContent = inputs.length && count === inputs.length ? t("取消全选") : t("全选");
+  const status = $("sync-pick-count"), text = t("已选 {count} / {total}", { count, total: inputs.length });
   if (status.textContent !== text) status.textContent = text;
 }
 
 function paintSyncRole(role) {
-  $("sync-role-hint").textContent = syncHints[role] || syncHints.unavailable;
+  $("sync-role-hint").textContent = t(syncHints[role] || syncHints.unavailable);
   $("sync-account-row").hidden = role !== "master";
   $("sync-actions").hidden = !role || role === "off" || role === "unavailable";
   $("sync-switch-master").hidden = role !== "follower";
@@ -283,8 +297,8 @@ function paintSyncActions(sync) {
   now.hidden = supports.now !== true;
   now.disabled = off || syncEdited || pending || !!blocked || now.hidden;
   now.setAttribute("aria-busy", String(busy));
-  now.textContent = busy ? "同步中…" : "立即同步";
-  now.title = off ? "先选择主机或从机" : syncEdited ? "先保存账号同步设置" : "按已保存的角色立即同步一次";
+  now.textContent = busy ? t("同步中…") : t("立即同步");
+  now.title = off ? t("先选择主机或从机") : syncEdited ? t("先保存账号同步设置") : t("按已保存的角色立即同步一次");
   const master = role === "master";
   const canClear = master && supports.clear === true && Array.isArray(sync?.picks) && sync.picks.length > 0;
   const clear = $("sync-clear");
@@ -293,7 +307,7 @@ function paintSyncActions(sync) {
   const cleared = master && sync?.code === "cleared";
   const hint = $("sync-clear-hint");
   hint.hidden = !(cleared || (canClear && syncEdited));
-  hint.textContent = cleared ? "共享账号已清空。重新勾选账号并保存可恢复共享。" : "请先保存账号勾选，再清除共享。";
+  hint.textContent = cleared ? t("共享账号已清空。重新勾选账号并保存可恢复共享。") : t("请先保存账号勾选，再清除共享。");
   $("sync-clear-confirm-panel").hidden = !syncClearing;
   $("sync-actions").hidden = off || (now.hidden && $("sync-switch-master").hidden);
   saveButton.disabled = saveDisabled() || pending;
@@ -301,22 +315,22 @@ function paintSyncActions(sync) {
 
 function syncWhen(ms) {
   const label = WBBoard.when(ms);
-  return new Date(ms).toDateString() === new Date().toDateString() ? `今天 ${label.split(" ").at(-1)}` : label;
+  return new Date(ms).toDateString() === new Date().toDateString() ? t("今天 {time}", { time: label.split(" ").at(-1) }) : label;
 }
 
 function paintSyncDevices(sync) {
   const snapshot = sync.snapshot, devices = sync.devices || [];
   const details = $("sync-snapshot");
-  const owner = snapshot?.local ? "本机" : snapshot?.name;
-  const lease = snapshot ? snapshot.online ? `当前主机是${owner}，租约至 ${syncWhen(snapshot.until)}。第 ${snapshot.generation} 代快照。`
-    : `上次主机是${owner}，租约已到期。第 ${snapshot.generation} 代快照。` : "";
-  details.textContent = lease + (sync.applied ? `本机已应用第 ${sync.applied} 代。` : "");
+  const owner = snapshot?.local ? t("本机") : snapshot?.name;
+  const lease = snapshot ? snapshot.online ? t("当前主机是{owner}，租约至 {until}。第 {generation} 代快照。", { owner, until: syncWhen(snapshot.until), generation: snapshot.generation })
+    : t("上次主机是{owner}，租约已到期。第 {generation} 代快照。", { owner, generation: snapshot.generation }) : "";
+  details.textContent = lease + (sync.applied ? t("本机已应用第 {generation} 代。", { generation: sync.applied }) : "");
   details.hidden = !details.textContent;
   $("sync-device-row").hidden = !["master", "follower"].includes(sync.role);
   const hint = $("sync-device-hint");
-  hint.textContent = sync.heartbeatFailed ? "本机未能上报心跳，其他设备可能看不到本机。"
-    : sync.devicesUnavailable || sync.code === "failed" ? "暂时无法读取全部设备状态，本机会重试。"
-    : devices.length ? "" : "暂未发现同步设备。";
+  hint.textContent = sync.heartbeatFailed ? t("本机未能上报心跳，其他设备可能看不到本机。")
+    : sync.devicesUnavailable || sync.code === "failed" ? t("暂时无法读取全部设备状态，本机会重试。")
+    : devices.length ? "" : t("暂未发现同步设备。");
   hint.hidden = !hint.textContent;
   $("sync-devices").replaceChildren(...devices.map(device => {
     const row = document.createElement("li"), identity = document.createElement("div"), value = document.createElement("div");
@@ -324,18 +338,19 @@ function paintSyncDevices(sync) {
     row.className = "sync-device";
     name.className = "sync-device-name";
     name.textContent = device.name;
-    role.textContent = [device.role === "master" ? "主机" : "从机", device.local ? "本机" : "", device.role === "follower" && device.generation ? `已应用第 ${device.generation} 代` : ""].filter(Boolean).join("，");
+    const roleParts = [device.role === "master" ? t("主机") : t("从机"), device.local ? t("本机") : "", device.role === "follower" && device.generation ? t("已应用第 {generation} 代", { generation: device.generation }) : ""].filter(Boolean);
+    role.textContent = globalThis.WBI18n?.clauses ? globalThis.WBI18n.clauses(roleParts) : roleParts.join("，");
     identity.append(name, role);
     value.className = "sync-device-value";
     online.className = "sync-device-state";
     online.dataset.online = String(device.online);
-    online.textContent = device.online ? "在线" : "离线";
+    online.textContent = device.online ? t("在线") : t("离线");
     value.append(online);
     if (device.seen) {
       const time = document.createElement("time"), minutes = Math.max(0, Math.floor((Date.now() - device.seen) / 60_000));
       time.dateTime = new Date(device.seen).toISOString();
-      time.title = `${device.role === "master" ? "最近续租" : "最后心跳"}：${WBBoard.when(device.seen)}`;
-      time.textContent = !minutes ? "刚刚" : minutes < 60 ? `${minutes} 分钟前` : minutes < 1440 ? `${Math.floor(minutes / 60)} 小时前` : `${Math.floor(minutes / 1440)} 天前`;
+      time.title = t("{label}：{time}", { label: t(device.role === "master" ? "最近续租" : "最后心跳"), time: WBBoard.when(device.seen) });
+      time.textContent = !minutes ? t("刚刚") : minutes < 60 ? t("{minutes} 分钟前", { minutes }) : minutes < 1440 ? t("{hours} 小时前", { hours: Math.floor(minutes / 60) }) : t("{days} 天前", { days: Math.floor(minutes / 1440) });
       value.append(time);
     }
     row.append(identity, value);
@@ -371,6 +386,7 @@ function fillSync(sync) {
   const list = $("sync-accounts"), choices = sync.choices || [], key = JSON.stringify([choices, sync.picks]);
   if (!syncEdited && syncChoicesKey !== key) {
     syncChoicesKey = key;
+    syncLabels.clear();
     list.replaceChildren(...choices.map(account => {
       const label = document.createElement("label"), input = document.createElement("input"), name = document.createElement("span"), type = document.createElement("small");
       label.className = "sync-account";
@@ -380,17 +396,18 @@ function fillSync(sync) {
       name.textContent = account.name;
       if (account.kind === "enterprise" || account.kind === "api") {
         const kind = document.createElement("small");
-        kind.textContent = account.kind === "enterprise" ? " 企业" : " API Key";
+        if (account.kind === "enterprise") syncLabel(kind, " 企业");
+        else kind.textContent = " API Key";
         name.append(kind);
       }
-      type.textContent = account.realm === "intl" ? "国际版" : "国内版";
+      syncLabel(type, account.realm === "intl" ? "国际版" : "国内版");
       label.append(input, name, type);
       return label;
     }));
     if (!choices.length) {
       const empty = document.createElement("p");
       empty.className = "hint";
-      empty.textContent = "没有可共享的账号。请先在 Magpie 登录或添加 WorkBuddy API Key。";
+      syncLabel(empty, "没有可共享的账号。请先在 Magpie 登录或添加 WorkBuddy API Key。");
       list.append(empty);
     }
     paintSyncPicks();
@@ -399,18 +416,18 @@ function fillSync(sync) {
   $("sync-switch-master").disabled = !sync.target || !choices.length;
   const code = sync.code;
   const [title, hint, tone] = ({
-    off: ["未启用", "", ""],
-    unavailable: ["无法读取同步设置", "", "warn"],
-    waiting: sync.role === "follower" ? ["等候主机发布", "主机发布后，本机会自动接收账号。", ""] : ["正在等候发布", "", ""],
-    published: [`已发布 ${sync.count} 个账号`, "", "ok"],
-    received: [`已接收 ${sync.count} 个账号${sync.skipped ? `，跳过 ${sync.skipped} 个` : ""}`, sync.skipped ? "已在本机登录的账号未被覆盖。" : "", sync.skipped ? "warn" : "ok"],
-    cleared: sync.role === "follower" ? ["主机已清除共享", "本机已移除由同步导入的账号。", "warn"]
-      : ["已清除共享", "从机会在下次同步时移除导入的账号。保持同步开启，直到所有设备都同步过，再关闭同步。", "warn"],
-    unconfigured: ["未配置可用的同步存储", "请在 Magpie 的同步设置中检查 GitHub、WebDAV 或 S3 和同步口令。", "warn"],
-    missing: ["找不到要共享的账号", "请检查主机登录状态，或重新选择共享账号。", "warn"],
-    "other-master": ["已有其他主机", "请先在原主机关闭同步，等候旧主机停止发布后再试。", "warn"],
-    failed: ["同步失败", "请检查 Magpie 的同步配置、存储权限与网络；本机会重试。", "warn"]
-  })[code] || ["未启用", "", ""];
+    off: [t("未启用"), "", ""],
+    unavailable: [t("无法读取同步设置"), "", "warn"],
+    waiting: sync.role === "follower" ? [t("等候主机发布"), t("主机发布后，本机会自动接收账号。"), ""] : [t("正在等候发布"), "", ""],
+    published: [t("已发布 {count} 个账号", { count: sync.count }), "", "ok"],
+    received: [t("已接收 {count} 个账号", { count: sync.count }) + (sync.skipped ? t("，跳过 {count} 个", { count: sync.skipped }) : ""), sync.skipped ? t("已在本机登录的账号未被覆盖。") : "", sync.skipped ? "warn" : "ok"],
+    cleared: sync.role === "follower" ? [t("主机已清除共享"), t("本机已移除由同步导入的账号。"), "warn"]
+      : [t("已清除共享"), t("从机会在下次同步时移除导入的账号。保持同步开启，直到所有设备都同步过，再关闭同步。"), "warn"],
+    unconfigured: [t("未配置可用的同步存储"), t("请在 Magpie 的同步设置中检查 GitHub、WebDAV 或 S3 和同步口令。"), "warn"],
+    missing: [t("找不到要共享的账号"), t("请检查主机登录状态，或重新选择共享账号。"), "warn"],
+    "other-master": [t("已有其他主机"), t("请先在原主机关闭同步，等候旧主机停止发布后再试。"), "warn"],
+    failed: [t("同步失败"), t("请检查 Magpie 的同步配置、存储权限与网络；本机会重试。"), "warn"]
+  })[code] || [t("未启用"), "", ""];
   $("sync-result").dataset.tone = tone;
   $("sync-result-title").textContent = title;
   $("sync-result-hint").textContent = hint;
@@ -468,7 +485,7 @@ if (syncSection) {
       await sendOptions({ syncRequest: { id, at, target: sync.target, role: "master", picks: [], clear: true } });
     } catch (e) {
       syncPending = null;
-      saveNote(`提交失败：${e.message}`, true);
+      saveNote("提交失败：{message}", true, { message: e.message });
       paintSyncActions(sync);
       return;
     }
@@ -492,7 +509,7 @@ if (syncSection) {
     try { await sendOptions({ syncRequest: { id, at, target: sync.target, now: true } }); }
     catch (e) {
       syncPending = null;
-      saveNote(`提交失败：${e.message}`, true);
+      saveNote("提交失败：{message}", true, { message: e.message });
       paintSyncActions(sync);
       return;
     }
@@ -508,7 +525,7 @@ if (syncSection) {
 }
 
 const kinds = ["daily", "tasks", "sweep", "night"], intlKinds = ["daily", "web"];
-let edited = false, initialSettings;
+let edited = false, initialSettings, modelLocale = "";
 const refreshEditor = WBBoard.refreshEditor?.($("board-refresh-settings"), () => { edited = true; });
 const navEditor = WBBoard.navigationOrderEditor?.($("nav-order-settings"), () => { edited = true; });
 function fillTimes(view, form, readOnly) {
@@ -541,6 +558,16 @@ function reconcileSettings(view, baseline) {
   edited = open && Object.keys(draft).length > 0;
 }
 
+function paintModelPicker(view, wanted, wasOpen) {
+  const pick = syncForm.elements["intl-model"], host = $("intl-model-pick");
+  if (!pick || !host) return;
+  modelLocale = uiLocale();
+  pick.value = wanted;
+  const picker = WBBoard.picker(pick, WBBoard.modelChoices(view?.models?.intl?.models, wanted), () => { edited = true; });
+  if (wasOpen) picker.open = true;
+  host.replaceChildren(picker);
+}
+
 function fill(view, draft) {
   if (!view?.settings || (!draft && (edited || (waitingConfig() && configSave.config)))) return;
   const form = syncForm, saved = snapshotSettings(view), settings = { ...saved, ...draft };
@@ -549,12 +576,7 @@ function fill(view, draft) {
   navEditor?.load(settings.navOrder);
   const pick = form.elements["intl-model"], wanted = settings.intlWebModel, host = $("intl-model-pick");
   const wasOpen = host.firstChild?.open === true;
-  if (!wasOpen || pick.value !== wanted) {
-    pick.value = wanted;
-    const picker = WBBoard.picker(pick, WBBoard.modelChoices(view.models?.intl?.models, wanted), () => { edited = true; });
-    if (wasOpen) picker.open = true;
-    host.replaceChildren(picker);
-  }
+  if (!wasOpen || pick.value !== wanted || modelLocale !== uiLocale()) paintModelPicker(view, wanted, wasOpen);
   form.elements["intl-web-on"].checked = settings.intlWeb;
   form.elements["campaign-app"].checked = settings.campaignApp;
   form.elements["skill-share"].checked = settings.skillShare;
@@ -586,13 +608,13 @@ if ($("sched-pill")) $("sched-pill").onclick = () => { settings(false); WBBoard.
 const sendOptions = changes => requests.send(changes);
 
 async function ask(action, extra = {}, id = syncRequestId(), at = Date.now()) {
-  if (blocked && (requests.isJob(action) || ["config", "pause", "resume", "intl-on", "intl-off", "pause-tasks", "resume-tasks"].includes(action))) throw new Error(blocked);
-  if (requests.locked()) throw new Error("请先确认上一次请求的状态");
+  if (blocked && (requests.isJob(action) || ["config", "pause", "resume", "intl-on", "intl-off", "pause-tasks", "resume-tasks"].includes(action))) throw new Error(t(blocked));
+  if (requests.locked()) throw new Error(t("请先确认上一次请求的状态"));
   await sendOptions({ request: { id, action, at, ...extra } });
   if (!requests.isJob(action)) {
     pending = id;
     pendingAt = at;
-    note(action === "open-github" ? "正在打开 GitHub…" : `${names[action]}：已提交，等待 Magpie 重载插件…`);
+    note(action === "open-github" ? t("正在打开 GitHub…") : t("{name}：已提交，等待 Magpie 重载插件…", { name: t(names[action]) }));
   }
   setTimeout(reload, 2000);
 }
@@ -618,7 +640,7 @@ saveButton.onclick = async () => {
   if (!form.reportValidity()) return;
   const config = readSettings(form);
   const bad = [...Object.values(config.schedules), ...Object.values(config.intlSchedules)].flat().find(t => !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t));
-  if (bad) return saveNote(`时间「${bad}」不对，应为 HH:MM，例如 09:00`, true);
+  if (bad) return saveNote("时间「{time}」不对，应为 HH:MM，例如 09:00", true, { time: bad });
   if (config.intlProxy && config.intlProxy !== "direct" && !/^https?:\/\//.test(config.intlProxy)) return saveNote("国际版代理需要 http:// 或 https:// 地址，或留空 / direct", true);
   const sync = globalThis.WBPLUS?.sync, role = syncRole(), picks = role === "master" ? syncPicks() : [];
   const syncChanged = syncEdited && sync?.target && (role !== sync.role || picks.slice().sort().join("\0") !== sync.picks.slice().sort().join("\0"));
@@ -654,7 +676,7 @@ saveButton.onclick = async () => {
     if (configSave && e.uncertainWrite) watchConfigReceipt(configSave.id, true);
     else {
       configSave = undefined;
-      saveNote(`提交失败：${e.message}`, true);
+      saveNote("提交失败：{message}", true, { message: e.message });
     }
   }
   finally { setTimeout(() => { saving = false; saveButton.disabled = saveDisabled(); }, 3000); }
@@ -714,7 +736,7 @@ for (const button of document.querySelectorAll("[data-action]")) button.onclick 
   try {
     if (action === "open-github") await openGithub();
     else await ask(action);
-  } catch (e) { note(`提交失败：${e.message}`, true); }
+  } catch (e) { note(t("提交失败：{message}", { message: e.message }), true); }
   finally { button.disabled = requests.locked(); }
 };
 
@@ -728,7 +750,25 @@ $("request-records").onclick = () => {
   WBBoard.showRecords();
 };
 
+globalThis.WBI18n?.onLocale?.(() => {
+  lastBoardKey = undefined;
+  paint();
+  renderRequest();
+  paintSaveNote();
+  refreshEditor?.redraw?.();
+  navEditor?.refresh?.();
+  if (globalThis.WBPLUS?.settings) {
+    paintModelPicker(globalThis.WBPLUS, syncForm.elements["intl-model"]?.value || "auto", $("intl-model-pick")?.firstChild?.open === true);
+    WBBoard.zonePicker(syncForm, syncForm.elements.timezone.value, globalThis.WBPLUS.magpieTimezone, () => { edited = true; });
+  }
+  if (globalThis.WBPLUS?.sync) {
+    // A draft may differ from the latest snapshot. Relabel the existing choices in place.
+    for (const [node, source] of syncLabels) node.textContent = t(source);
+    paintSyncPicks();
+  }
+});
 WBBoard.goTab(location.hash?.match(tabMarker)?.[1]);
+paintSaveNote();
 paint();
 requests.restore().finally(() => { settingsRestored = true; saveButton.disabled = saveDisabled(); });
 // The first snapshot may not exist yet, or may not include account data.

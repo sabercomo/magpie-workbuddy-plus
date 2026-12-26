@@ -2,6 +2,8 @@
 // the existing read-only board snapshot; older dates are requested via hosts.
 (() => {
   const DAY = 86400_000, TZ = "Asia/Shanghai", NS = "http://www.w3.org/2000/svg";
+  const t = (source, vars) => globalThis.WBI18n ? globalThis.WBI18n.t(source, vars) : String(source).replace(/\{(\w+)\}/g, (match, key) => vars && Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match);
+  const intlLocale = () => globalThis.WBI18n?.intl?.() || "zh-CN";
   const periods = [["today", "今日"], ["7d", "7 天"], ["30d", "一个月"], ["180d", "半年"], ["all", "全部"]];
   const periodNotes = { today: "", "7d": "按日", "30d": "按日", "180d": "按月", all: "全历史" };
   const scopeNames = { all: "全部", cn: "国内版", intl: "国际版", enterprise: "企业" };
@@ -41,8 +43,10 @@
   }
 
   const sum = a => a.reduce((s, v) => s + Math.round(v * 100), 0) / 100;
-  const fmt = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
-  const fmt0 = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0 });
+  const formatters = new Map();
+  const numberFormat = digits => { const key = `${intlLocale()}:${digits}`; let f = formatters.get(key); if (!f) { f = new Intl.NumberFormat(intlLocale(), { maximumFractionDigits: digits }); formatters.set(key, f); } return f; };
+  const fmt = { format: n => numberFormat(2).format(n) };
+  const fmt0 = { format: n => numberFormat(0).format(n) };
   const amount = n => n == null ? "—" : fmt.format(n);
   const gain = n => n == null ? "—" : (n > 0 ? "+" : n < 0 ? "−" : "") + fmt.format(Math.abs(n));
   const compactNum = v => {
@@ -127,7 +131,7 @@
   }
   function group(label, entries, selected, pick) {
     const g = el("div", "wb-segs");
-    g.setAttribute("role", "group"); g.setAttribute("aria-label", label);
+    g.setAttribute("role", "group"); g.setAttribute("aria-label", t(label));
     for (const [key, text] of entries) {
       const on = key === selected;
       const b = button(`wb-seg-btn${on ? " on" : ""}`, text, () => pick(key), `${label}:${key}`);
@@ -201,16 +205,16 @@
     fold.open = auditOpen;
     head.dataset.usageControl = "gain-history";
     const ok = entries.length - pending;
-    if (ok) info.append(`${ok} 条已核实`);
-    if (pending) info.append(ok ? " · " : "", el("span", "warn", `${pending} 条待核实`));
+    if (ok) info.append(t("{count} 条已核实", { count: ok }));
+    if (pending) info.append(ok ? " · " : "", el("span", "warn", t("{count} 条待核实", { count: pending })));
     const arrow = el("span", "wb-chevron", "›");
     arrow.setAttribute("aria-hidden", "true");
     const action = el("span", "action");
-    head.append(el("strong", undefined, "历史入账核对"), info, action, arrow);
+    head.append(el("strong", undefined, t("历史入账核对")), info, action, arrow);
     fold.append(head);
     const update = () => {
       auditOpen = fold.open;
-      action.textContent = auditOpen ? "收起" : "查看明细";
+      action.textContent = auditOpen ? t("收起") : t("查看明细");
       if (auditOpen && fold.children.length === 1) fold.append(gainTable(entries, pending));
     };
     fold.ontoggle = update;
@@ -221,23 +225,23 @@
   function gainTable(entries, pending) {
     const table = el("div", "lines"), labels = el("div", "entry labels");
     for (const [cls, title] of [["date", "日期"], ["who", "账号"], ["raw", "旧账原值"], ["amt", "计入积分"], ["why", "核对结果"]])
-      labels.append(el("span", cls, title));
+      labels.append(el("span", cls, t(title)));
     table.append(labels);
     for (const { a, date, original, counted, status } of entries.sort((x, y) => y.date.localeCompare(x.date))) {
       const line = el("div", "entry"), who = el("span", "who", a.name), time = el("time", "date", short(date));
       time.dateTime = time.title = date;
-      who.append(el("small", undefined, a.realm === "intl" ? "国际版" : "国内版"));
-      const reason = status === "match" ? "积分明细一致" : status === "points" ? `已剔除 ${amount(original - counted)} 资源点`
-        : status === "mismatch" ? "待核实 · 金额不符" : "待核实 · 明细不足";
+      who.append(el("small", undefined, t(a.realm === "intl" ? "国际版" : "国内版")));
+      const reason = status === "match" ? t("积分明细一致") : status === "points" ? t("已剔除 {points} 资源点", { points: amount(original - counted) })
+        : status === "mismatch" ? t("待核实 · 金额不符") : t("待核实 · 明细不足");
       const why = el("span", "why " + (status === "match" || status === "points" ? "ok" : "warn"));
       why.append(el("i"), reason);
       const raw = el("span", "raw", amount(original)), value = el("span", "amt " + (counted == null ? "none" : "ok"), gain(counted));
-      raw.setAttribute("aria-label", "旧账原值 " + amount(original));
-      value.setAttribute("aria-label", counted == null ? "待核实" : `计入 ${amount(counted)} 积分`);
+      raw.setAttribute("aria-label", t("旧账原值 {amount}", { amount: amount(original) }));
+      value.setAttribute("aria-label", counted == null ? t("待核实") : t("计入 {credits} 积分", { credits: amount(counted) }));
       line.append(time, who, raw, value, why);
       table.append(line);
     }
-    if (pending) table.append(el("div", "audit-note", "待核实的旧账保留原值，暂不计入积分。有新明细时自动核对。"));
+    if (pending) table.append(el("div", "audit-note", t("待核实的旧账保留原值，暂不计入积分。有新明细时自动核对。")));
     return table;
   }
 
@@ -323,31 +327,31 @@
     const panel = el("section", "ua-card");
     const head = el("div", "ua-card-head"), titleWrap = el("div", "ua-card-title-wrap");
     const chartTitle = enterpriseOnly
-      ? (daily ? `每天的消耗（近 ${base.length} 天）` : "每月的消耗")
-      : (daily ? `每天的获得与消耗（近 ${base.length} 天）` : "每月的获得与消耗");
+      ? (daily ? t("每天的消耗（近 {days} 天）", { days: base.length }) : t("每月的消耗"))
+      : (daily ? t("每天的获得与消耗（近 {days} 天）", { days: base.length }) : t("每月的获得与消耗"));
     titleWrap.append(el("h2", undefined, chartTitle));
     if (activeDrill) {
-      titleWrap.append(button("ua-drill-chip", `正在查看：${activeDrill.length === 7 ? `${+activeDrill.slice(-2)} 月` : short(activeDrill)} · 返回`, onClear, "clear:date"));
+      titleWrap.append(button("ua-drill-chip", t("正在查看：{range} · 返回", { range: activeDrill.length === 7 ? t("{month} 月", { month: +activeDrill.slice(-2) }) : short(activeDrill) }), onClear, "clear:date"));
     }
 
     const ctrl = el("div", "ua-card-controls"), legend = el("div", "ua-legend-pair");
     if (!enterpriseOnly) {
-      const gTag = el("span", "ua-legend-tag"); gTag.append(el("i", "gain"), el("span", undefined, "获得"));
+      const gTag = el("span", "ua-legend-tag"); gTag.append(el("i", "gain"), el("span", undefined, t("获得")));
       legend.append(gTag);
     }
     {
-      const sTag = el("span", "ua-legend-tag"); sTag.append(el("i", "spend"), el("span", undefined, "消耗"));
+      const sTag = el("span", "ua-legend-tag"); sTag.append(el("i", "spend"), el("span", undefined, t("消耗")));
       legend.append(sTag);
     }
     if (avgSpend != null) {
-      const aTag = el("span", "ua-legend-tag"); aTag.append(el("i", "avg"), el("span", undefined, `${daily ? "日均" : "月均"} ${compactNum(avgSpend)}`));
+      const aTag = el("span", "ua-legend-tag"); aTag.append(el("i", "avg"), el("span", undefined, t(daily ? "日均 {value}" : "月均 {value}", { value: compactNum(avgSpend) })));
       legend.append(aTag);
     }
 
     const modeSeg = el("div", "ua-mode-segs");
     modeSeg.setAttribute("role", "group");
-    modeSeg.setAttribute("aria-label", "图表视图");
-    for (const [mKey, mLbl, mIcon] of [["bars", enterpriseOnly ? "消耗柱图" : "收支柱图", "bars"], ["curve", "趋势曲线", "curve"]]) {
+    modeSeg.setAttribute("aria-label", t("图表视图"));
+    for (const [mKey, mLbl, mIcon] of [["bars", enterpriseOnly ? t("消耗柱图") : t("收支柱图"), "bars"], ["curve", t("趋势曲线"), "curve"]]) {
       const mb = button(`ua-mode-btn${chartMode === mKey ? " on" : ""}`, "", () => { if (chartMode !== mKey) onMode(mKey); }, `chart-mode:${mKey}`);
       mb.setAttribute("aria-pressed", String(chartMode === mKey));
       const ic = svg(mIcon, 12);
@@ -360,7 +364,7 @@
     panel.append(head);
 
     if (!cols.length) {
-      panel.append(el("p", "ua-empty", "当前区间暂无数据"));
+      panel.append(el("p", "ua-empty", t("当前区间暂无数据")));
       return panel;
     }
 
@@ -399,60 +403,60 @@
       const defs = sEl("defs");
       const grad = (id, stops) => {
         const lg = sEl("linearGradient", { id, x1: "0", y1: "0", x2: "0", y2: "1" });
-        for (const [offset, style] of stops) lg.append(sEl("stop", { offset, style }));
+        for (const [offset, color, opacity] of stops) lg.append(sEl("stop", { offset, "stop-color": color, "stop-opacity": opacity }));
         return lg;
       };
       defs.append(
-        grad(`ua-gb-${uid}`, [["0%", "stop-color:var(--wb-accent);stop-opacity:1"], ["100%", "stop-color:var(--wb-accent);stop-opacity:0.74"]]),
-        grad(`ua-sb-${uid}`, [["0%", "stop-color:var(--ua-spend-top);stop-opacity:0.96"], ["100%", "stop-color:var(--ua-spend-bot);stop-opacity:0.78"]]),
-        grad(`ua-sa-${uid}`, [["0%", "stop-color:var(--ua-spend-line);stop-opacity:0.24"], ["100%", "stop-color:var(--ua-spend-line);stop-opacity:0.01"]]),
-        grad(`ua-ga-${uid}`, [["0%", "stop-color:var(--wb-accent);stop-opacity:0.26"], ["100%", "stop-color:var(--wb-accent);stop-opacity:0.02"]])
+        grad(`ua-gb-${uid}`, [["0%", "var(--wb-accent)", 1], ["100%", "var(--wb-accent)", 0.74]]),
+        grad(`ua-sb-${uid}`, [["0%", "var(--ua-spend-top)", 0.96], ["100%", "var(--ua-spend-bot)", 0.78]]),
+        grad(`ua-sa-${uid}`, [["0%", "var(--ua-spend-line)", 0.24], ["100%", "var(--ua-spend-line)", 0.01]]),
+        grad(`ua-ga-${uid}`, [["0%", "var(--wb-accent)", 0.26], ["100%", "var(--wb-accent)", 0.02]])
       );
       chartSvg.append(defs);
 
       const colX = i => padL + (i + 0.5) * slotW;
       const xLabelFor = c => daily
-        ? (!isDense ? (c.key === today ? "今天" : c.key === yesterday ? "昨日" : short(c.key)) : c.key.slice(-2))
-        : `${+c.key.slice(-2)} 月`;
+        ? (!isDense ? (c.key === today ? t("今天") : c.key === yesterday ? t("昨日") : short(c.key)) : c.key.slice(-2))
+        : t("{month} 月", { month: +c.key.slice(-2) });
 
       const showTip = (c, anchorX, anchorY, clearX = 18) => {
         if (typeof tip.replaceChildren !== "function") return;
         tip.replaceChildren();
         const fullTitle = daily
-          ? (c.key === today ? `${short(c.key)} · 今天` : c.key === yesterday ? `${short(c.key)} · 昨日` : `${c.key.slice(0, 4)}/${short(c.key)}`)
-          : `${c.key.slice(0, 4)} 年 ${+c.key.slice(-2)} 月`;
+          ? (c.key === today ? t("{date} · 今天", { date: short(c.key) }) : c.key === yesterday ? t("{date} · 昨日", { date: short(c.key) }) : `${c.key.slice(0, 4)}/${short(c.key)}`)
+          : t("{year} 年 {month} 月", { year: c.key.slice(0, 4), month: +c.key.slice(-2) });
         const tHead = el("div", "ua-tip-head");
         tHead.append(el("span", undefined, fullTitle));
-        if (peakCol && c.key === peakCol.key && cols.length > 2 && (peakCol.sp || 0) > 0) tHead.append(el("span", "ua-tip-tag", "峰值"));
-        else if (focusedKey === c.key) tHead.append(el("span", "ua-tip-tag", "已筛选"));
+        if (peakCol && c.key === peakCol.key && cols.length > 2 && (peakCol.sp || 0) > 0) tHead.append(el("span", "ua-tip-tag", t("峰值")));
+        else if (focusedKey === c.key) tHead.append(el("span", "ua-tip-tag", t("已筛选")));
         tip.append(tHead);
 
         const rowsBox = el("div", "ua-tip-rows");
         if (!enterpriseOnly) {
           const rG = el("div", "ua-tip-row"), lG = el("span", "ua-tip-lbl");
-          lG.append(el("i", "gain"), el("span", undefined, c.pending ? "已核实入账" : "获得"));
-          rG.append(lG, el("span", `ua-tip-val${c.ga != null ? " is-gain" : " is-muted"}`, c.ga != null ? `+${amount(c.ga)} 积分` : "—"));
+          lG.append(el("i", "gain"), el("span", undefined, c.pending ? t("已核实入账") : t("获得")));
+          rG.append(lG, el("span", `ua-tip-val${c.ga != null ? " is-gain" : " is-muted"}`, c.ga != null ? t("+{credits} 积分", { credits: amount(c.ga) }) : "—"));
           rowsBox.append(rG);
-          if (c.pending) rowsBox.append(el("div", "wb-sub", `${c.pending} 条入账待核实`));
+          if (c.pending) rowsBox.append(el("div", "wb-sub", t("{count} 条入账待核实", { count: c.pending })));
         }
         const rS = el("div", "ua-tip-row"), lS = el("span", "ua-tip-lbl");
-        lS.append(el("i", "spend"), el("span", undefined, "消耗"));
-        rS.append(lS, el("span", `ua-tip-val${c.sp == null ? " is-muted" : ""}`, c.sp != null ? (c.sp > 0 ? `−${amount(c.sp)} 积分` : "0 积分") : "—"));
+        lS.append(el("i", "spend"), el("span", undefined, t("消耗")));
+        rS.append(lS, el("span", `ua-tip-val${c.sp == null ? " is-muted" : ""}`, c.sp != null ? (c.sp > 0 ? t("−{credits} 积分", { credits: amount(c.sp) }) : t("0 积分")) : "—"));
         rowsBox.append(rS);
 
         if (!enterpriseOnly && c.delta != null) {
           rowsBox.append(el("div", "ua-tip-div"));
           const rN = el("div", "ua-tip-row"), lN = el("span", "ua-tip-lbl");
-          lN.append(el("i", "net"), el("span", undefined, "净变化"));
-          rN.append(lN, el("span", `ua-tip-val${c.delta > 0 ? " is-pos" : ""}`, `${gain(c.delta)} 积分`));
+          lN.append(el("i", "net"), el("span", undefined, t("净变化")));
+          rN.append(lN, el("span", `ua-tip-val${c.delta > 0 ? " is-pos" : ""}`, t("{credits} 积分", { credits: gain(c.delta) })));
           rowsBox.append(rN);
         }
         tip.append(rowsBox);
 
         const meta = el("div", "ua-tip-meta");
         meta.append(
-          el("span", undefined, c.charges != null ? `${fmt0.format(c.charges)} 次扣分` : ""),
-          el("span", undefined, focusedKey === c.key ? "再点恢复全部" : (daily ? "点击看当天" : "点击看当月"))
+          el("span", undefined, c.charges != null ? t("{count} 次扣分", { count: fmt0.format(c.charges) }) : ""),
+          el("span", undefined, focusedKey === c.key ? t("再点恢复全部") : (daily ? t("点击看当天") : t("点击看当月")))
         );
         tip.append(meta);
         tip.classList?.add("is-show");
@@ -590,13 +594,13 @@
             g.append(sEl("text", {
               x: cx.toFixed(1), y: xLblY + 16, "text-anchor": "middle",
               class: `ua-svg-net-txt ${c.delta > 0 ? "is-pos" : "is-neg"}`
-            }, slotW < 64 ? signed : `净 ${signed}`));
+            }, slotW < 64 ? signed : t("净 {value}", { value: signed })));
           }
 
           const spendAria = c.sp == null ? "—" : c.sp > 0 ? `−${amount(c.sp)}` : "0";
           const aria = enterpriseOnly
-            ? `${xLabelFor(c)}：消耗 ${spendAria}`
-            : `${xLabelFor(c)}：${c.pending ? "入账待核实 · 已核实入账" : "获得"} ${c.ga == null ? "—" : `+${amount(c.ga)}`} · 消耗 ${spendAria}${c.delta == null ? "" : ` · 净变化 ${gain(c.delta)}`}`;
+            ? t("{label}：消耗 {spend}", { label: xLabelFor(c), spend: spendAria })
+            : t("{label}：{gainLabel} {gain} · 消耗 {spend}{net}", { label: xLabelFor(c), gainLabel: c.pending ? t("入账待核实 · 已核实入账") : t("获得"), gain: c.ga == null ? "—" : `+${amount(c.ga)}`, spend: spendAria, net: c.delta == null ? "" : t(" · 净变化 {value}", { value: gain(c.delta) }) });
           const hit = sEl("rect", {
             x: (cx - slotW / 2).toFixed(1), y: padT - 6, width: slotW.toFixed(1), height: plotH + padB,
             class: "ua-svg-hit", tabindex: "0", role: "button", "aria-pressed": String(active), "aria-label": aria
@@ -725,8 +729,8 @@
           }
           const spendAria = c.sp == null ? "—" : c.sp > 0 ? `−${amount(c.sp)}` : "0";
           const aria = enterpriseOnly
-            ? `${xLabelFor(c)}：消耗 ${spendAria}`
-            : `${xLabelFor(c)}：${c.pending ? "入账待核实 · 已核实入账" : "获得"} ${c.ga == null ? "—" : `+${amount(c.ga)}`} · 消耗 ${spendAria}`;
+            ? t("{label}：消耗 {spend}", { label: xLabelFor(c), spend: spendAria })
+            : t("{label}：{gainLabel} {gain} · 消耗 {spend}", { label: xLabelFor(c), gainLabel: c.pending ? t("入账待核实 · 已核实入账") : t("获得"), gain: c.ga == null ? "—" : `+${amount(c.ga)}`, spend: spendAria });
           const hit = sEl("rect", {
             x: (cx - slotW / 2).toFixed(1), y: padT - 6, width: slotW.toFixed(1), height: plotH + padB,
             class: "ua-svg-hit", tabindex: "0", role: "button", "aria-pressed": String(active), "aria-label": aria
@@ -772,17 +776,17 @@
 
     const foot = el("div", "ua-chart-foot"), stRow = el("div", "ua-chart-stats");
     if (peakCol && (peakCol.sp || 0) > 0) {
-      const pLbl = daily ? (peakCol.key === today ? "今天" : short(peakCol.key)) : `${+peakCol.key.slice(-2)} 月`;
+      const pLbl = daily ? (peakCol.key === today ? t("今天") : short(peakCol.key)) : t("{month} 月", { month: +peakCol.key.slice(-2) });
       const s1 = el("span", "ua-chart-stat");
-      s1.append("峰值 ", el("strong", undefined, `${pLbl} −${amount(peakCol.sp)}`));
+      s1.append(t("峰值 "), el("strong", undefined, `${pLbl} −${amount(peakCol.sp)}`));
       stRow.append(s1);
     }
     if (avgSpend != null) {
       const s2 = el("span", "ua-chart-stat");
-      s2.append(daily ? "日均消耗 " : "月均消耗 ", el("strong", undefined, amount(avgSpend)));
+      s2.append(daily ? t("日均消耗 ") : t("月均消耗 "), el("strong", undefined, amount(avgSpend)));
       stRow.append(s2);
     }
-    foot.append(stRow, el("span", undefined, daily ? "点击柱子筛选当天" : "点击月柱筛选当月"));
+    foot.append(stRow, el("span", undefined, daily ? t("点击柱子筛选当天") : t("点击月柱筛选当月")));
     panel.append(foot);
     return panel;
   }
@@ -794,7 +798,7 @@
     if (badge != null) idBox.append(el("span", badgeCls, badge));
     idBox.append(el("span", `ua-rank-title${mono ? " is-mono" : ""}`, name));
     if (tag) idBox.append(el("span", "ua-scope-tag", tag));
-    nums.append(el("strong", undefined, value == null ? "暂未更新" : `${amount(value)} 积分`));
+    nums.append(el("strong", undefined, value == null ? t("暂未更新") : t("{credits} 积分", { credits: amount(value) })));
     if (pct) nums.append(el("span", "ua-rank-pct", pct));
     line.append(idBox, nums);
     const track = el("span", "ua-rank-track"), fill = el("i", tone);
@@ -822,10 +826,10 @@
       : (a.realm === "intl" ? "国际" : "国内");
     const accountLabel = a => {
       if (a.enterprise) {
-        if (multiEntRealms) return `${a.name} · ${a.realm === "intl" ? "国际企业" : "国内企业"}`;
-        return combined ? `${a.name} · 企业` : a.name;
+        if (multiEntRealms) return `${a.name} · ${t(a.realm === "intl" ? "国际企业" : "国内企业")}`;
+        return combined ? `${a.name} · ${t("企业")}` : a.name;
       }
-      return combined ? `${a.name} · ${a.realm === "intl" ? "国际版" : "国内版"}` : a.name;
+      return combined ? `${a.name} · ${t(a.realm === "intl" ? "国际版" : "国内版")}` : a.name;
     };
     picked = new Set([...picked].filter(id => scopedRows.some(a => a.id === id)));
     const selected = picked.size ? scopedRows.filter(a => picked.has(a.id)) : scopedRows;
@@ -909,13 +913,13 @@
       from.max = to.max = today;
       from.oninput = to.oninput = () => { draftDates = [from.value, to.value]; };
       const when = (text, input) => { const l = el("label", "ua-date-label", text); l.append(input); return l; };
-      fields.append(when("开始日期", from), when("结束日期", to));
+      fields.append(when(t("开始日期"), from), when(t("结束日期"), to));
       const actions = el("div", "ua-menu-actions");
       actions.append(
-        button("ua-btn-sm", "近 7 天", () => { customOpen = false; narrowOpen = false; rangeError = ""; pickPeriod("7d"); }, `period:reset${suffix}`),
-        button("ua-btn-sm primary", "应用区间", () => applyCustomRange(from.value, to.value, reopen), `period:apply${suffix}`)
+        button("ua-btn-sm", t("近 7 天"), () => { customOpen = false; narrowOpen = false; rangeError = ""; pickPeriod("7d"); }, `period:reset${suffix}`),
+        button("ua-btn-sm primary", t("应用区间"), () => applyCustomRange(from.value, to.value, reopen), `period:apply${suffix}`)
       );
-      return [fields, ...(rangeError ? [el("span", "ua-error", rangeError)] : []), actions];
+      return [fields, ...(rangeError ? [el("span", "ua-error", t(rangeError))] : []), actions];
     };
 
     const base = datesOf(), daily = period !== "all" && period !== "180d" && (period !== "custom" || base.length <= 31);
@@ -936,7 +940,7 @@
     // --- Unified Command Toolbar ---
     const bar = el("div", "ua-toolbar"), left = el("div", "ua-toolbar-left");
     if (availableScopes.length > 1) {
-      const scopeEntries = [["all", "全部"], ...availableScopes.map(k => [k, scopeNames[k]])];
+      const scopeEntries = [["all", t("全部")], ...availableScopes.map(k => [k, t(scopeNames[k])])];
       left.append(group("选择范围", scopeEntries, realm, key => {
         realm = key; picked.clear(); drill = null; error = ""; rangeError = ""; accountsOpen = false; repaint();
       }));
@@ -944,15 +948,15 @@
 
     const customText = period === "custom" && custom
       ? (custom[0] === custom[1] ? short(custom[0]) : `${short(custom[0])}–${short(custom[1])}`)
-      : "自选";
+      : t("自选");
 
     const timeGroup = el("div", "ua-time-group ua-period-wide");
     timeGroup.setAttribute("role", "group");
-    timeGroup.setAttribute("aria-label", "时间周期");
+    timeGroup.setAttribute("aria-label", t("时间周期"));
     const presetButtons = [];
     for (const [key, text] of periods) {
       const on = key === period && !drill;
-      const b = button(`wb-seg-btn${on ? " on" : ""}`, text, () => pickPeriod(key), `时间周期:${key}`);
+      const b = button(`wb-seg-btn${on ? " on" : ""}`, t(text), () => pickPeriod(key), `时间周期:${key}`);
       b.setAttribute("aria-pressed", String(on));
       presetButtons.push(b);
       timeGroup.append(b);
@@ -968,33 +972,33 @@
     bounds.box.dataset.active = String(period === "custom");
     bounds.box.open = customOpen;
     bounds.box.addEventListener("toggle", () => { if (bounds.box.isConnected) customOpen = bounds.box.open; });
-    bounds.body.append(el("div", "ua-menu-title", "自定义起止日期"),
+    bounds.body.append(el("div", "ua-menu-title", t("自定义起止日期")),
       ...buildCustomFields(() => { customOpen = true; }, ""));
     timeGroup.append(bounds.box);
     left.append(timeGroup);
 
-    const narrowLabel = period === "custom" ? customText : (labels.get(period) || "周期");
+    const narrowLabel = period === "custom" ? customText : t(labels.get(period) || "周期");
     const narrow = popover("cal", narrowLabel, "ua-period-narrow", "period:menu");
     narrow.box.dataset.active = "true";
     narrow.box.open = narrowOpen;
     narrow.box.addEventListener("toggle", () => { if (narrow.box.isConnected) narrowOpen = narrow.box.open; });
-    narrow.body.append(el("div", "ua-menu-title", "选择统计周期"));
+    narrow.body.append(el("div", "ua-menu-title", t("选择统计周期")));
     for (const [k, label] of periods) {
       const item = button("ua-menu-choice", "", () => { narrow.box.open = false; pickPeriod(k); }, "mobile-period:" + k);
-      item.append(el("span", undefined, label), el("span", "wb-sub", k === "today" ? short(today) : periodNotes[k]));
+      item.append(el("span", undefined, t(label)), el("span", "wb-sub", k === "today" ? short(today) : t(periodNotes[k])));
       item.setAttribute("aria-pressed", String(k === period && !drill));
       narrow.body.append(item);
     }
-    narrow.body.append(el("hr"), el("div", "ua-menu-title", "自定义起止日期"),
+    narrow.body.append(el("hr"), el("div", "ua-menu-title", t("自定义起止日期")),
       ...buildCustomFields(() => { narrowOpen = true; }, ":narrow"));
     left.append(narrow.box);
 
     if (scopedRows.length > 1) {
-      const pop = popover("filter", picked.size ? `已选 ${picked.size} 个账号` : `全部账号 (${scopedRows.length})`, "ua-accounts", "accounts:menu");
+      const pop = popover("filter", picked.size ? t("已选 {count} 个账号", { count: picked.size }) : t("全部账号 ({count})", { count: scopedRows.length }), "ua-accounts", "accounts:menu");
       pop.box.dataset.active = String(picked.size > 0);
       pop.box.open = accountsOpen;
       pop.box.addEventListener("toggle", () => { if (pop.box.isConnected) accountsOpen = pop.box.open; });
-      pop.body.append(el("div", "ua-menu-title", "筛选账号"));
+      pop.body.append(el("div", "ua-menu-title", t("筛选账号")));
       for (const a of scopedRows) {
         const checkbox = el("input"); checkbox.type = "checkbox";
         checkbox.checked = !picked.size || picked.has(a.id); checkbox.dataset.usageControl = "account:" + a.id;
@@ -1003,37 +1007,37 @@
         const l = el("label", "ua-check-row"); l.append(checkbox, el("span", undefined, accountLabel(a))); pop.body.append(l);
       }
       if (picked.size) {
-        pop.body.append(el("hr"), button("ua-menu-choice", "恢复全部账号", () => { picked.clear(); accountsOpen = false; repaint(); }, "clear:accounts"));
+        pop.body.append(el("hr"), button("ua-menu-choice", t("恢复全部账号"), () => { picked.clear(); accountsOpen = false; repaint(); }, "clear:accounts"));
       }
       left.append(pop.box);
     }
-    bar.append(left, el("span", "wb-sub ua-range", `${slice[0] === slice.at(-1) ? short(slice[0]) : short(slice[0]) + "–" + short(slice.at(-1))} · ${zone === TZ ? "北京时间" : zone}`));
+    bar.append(left, el("span", "wb-sub ua-range", `${slice[0] === slice.at(-1) ? short(slice[0]) : short(slice[0]) + "–" + short(slice.at(-1))} · ${zone === TZ ? t("北京时间") : zone}`));
     root.append(bar);
 
     // Actionable status bar (factual state + retry button only; internal caveats live in DEFENSIVE_NOTES.txt)
     const missing = creditStats.reduce((s, r) => s + slice.length - r.seen, 0);
     if (busy || error || state?.storage || state?.failed || missing) {
       const notes = [
-        busy ? "正在补读历史用量…" : error || (state?.failed ? "部分历史用量读取失败" : ""),
-        missing ? `部分日期缺少账单（缺 ${missing} 个账号·日）` : "",
-        state?.storage ? "本地账本无法保存" : ""
+        busy ? t("正在补读历史用量…") : t(error) || (state?.failed ? t("部分历史用量读取失败") : ""),
+        missing ? t("部分日期缺少账单（缺 {count} 个账号·日）", { count: missing }) : "",
+        state?.storage ? t("本地账本无法保存") : ""
       ].filter(Boolean);
       const note = el("div", "ua-banner"), noteLeft = el("span", "ua-banner-left");
       note.setAttribute("role", "status");
       noteLeft.append(el("i", "ua-banner-dot"), el("span", undefined, notes.join(" · ")));
       note.append(noteLeft);
       if (!busy && onHistory && isLong() && (missing || error || state?.failed))
-        note.append(button("ua-banner-btn", "补读历史", () => { request(true); repaint(); }, "history:retry"));
+        note.append(button("ua-banner-btn", t("补读历史"), () => { request(true); repaint(); }, "history:retry"));
       root.append(note);
     }
 
     // --- 4-Column Elevated KPI Strip ---
     const kpis = el("section", "ua-kpis");
-    kpis.setAttribute("aria-label", "统计汇总指标");
-    const prefix = drill ? (drill.length === 7 ? `${+drill.slice(-2)} 月` : short(drill)) : period === "7d" ? "近 7 天" : labels.get(period);
+    kpis.setAttribute("aria-label", t("统计汇总指标"));
+    const prefix = drill ? (drill.length === 7 ? t("{month} 月", { month: +drill.slice(-2) }) : short(drill)) : period === "7d" ? t("近 7 天") : t(labels.get(period));
     const scopeParts = [["cn", "m-cn"], ["intl", "m-intl"], ["enterprise", "m-ent"]]
       .filter(([k]) => creditStats.some(r => accountScope(r.a) === k))
-      .map(([k, cls]) => ({ k, cls, label: shortScopeNames[k], val: tally(creditStats.filter(r => accountScope(r.a) === k), "credit") }));
+      .map(([k, cls]) => ({ k, cls, label: t(shortScopeNames[k]), val: tally(creditStats.filter(r => accountScope(r.a) === k), "credit") }));
 
     let spendExtra;
     if (scopeParts.length > 1) {
@@ -1055,23 +1059,23 @@
       extras.push(mTags);
       spendExtra = extras;
     } else if (enterpriseOnly) {
-      spendExtra = slice.length > 1 && hasSpendCoverage ? `日均 ${amount(spent / slice.length)}` : `${creditStats.length} 个企业`;
+      spendExtra = slice.length > 1 && hasSpendCoverage ? t("日均 {amount}", { amount: amount(spent / slice.length) }) : t("{count} 个企业", { count: creditStats.length });
     } else {
-      spendExtra = slice.length > 1 && hasSpendCoverage ? `日均 ${amount(spent / slice.length)}` : `${selected.length} 个账号`;
+      spendExtra = slice.length > 1 && hasSpendCoverage ? t("日均 {amount}", { amount: amount(spent / slice.length) }) : t("{count} 个账号", { count: selected.length });
     }
 
-    const gainSub = enterpriseOnly ? "无每日入账"
-      : pending ? [el("span", "wb-sub ua-kpi-sub warn", `${earned == null ? "有" : "另有"} ${pending} 条入账待核实`)]
-      : hasGainCoverage && slice.length > 1 ? `日均 ${gain(earned / slice.length)}`
-      : hasGainCoverage ? "签到、成长与活动" : "";
-    const netSub = pending ? "待全部核实后计算" : net == null ? "" : net > 0 ? "净增" : net < 0 ? "净耗" : "收支平衡";
-    const chargeSub = hasChargeCoverage && charged > 0 && !hasEnterprise ? `均次 ${amount(spent / charged)} 积分` : "";
+    const gainSub = enterpriseOnly ? t("无每日入账")
+      : pending ? [el("span", "wb-sub ua-kpi-sub warn", t(earned == null ? "有 {count} 条入账待核实" : "另有 {count} 条入账待核实", { count: pending }))]
+      : hasGainCoverage && slice.length > 1 ? t("日均 {value}", { value: gain(earned / slice.length) })
+      : hasGainCoverage ? t("签到、成长与活动") : "";
+    const netSub = pending ? t("待全部核实后计算") : net == null ? "" : net > 0 ? t("净增") : net < 0 ? t("净耗") : t("收支平衡");
+    const chargeSub = hasChargeCoverage && charged > 0 && !hasEnterprise ? t("均次 {credits} 积分", { credits: amount(spent / charged) }) : "";
 
     kpis.append(
-      kpi("spend", `${prefix}消耗${scopeParts.length > 1 ? "合计" : ""}`, amount(spent), "积分", spendExtra),
-      kpi("gain", pending ? "已核实入账" : `${prefix}获得`, gain(earned), "积分", gainSub, earned != null ? "wb-gain" : ""),
-      kpi("net", "净变化", gain(net), "积分", netSub, net > 0 ? "is-pos" : ""),
-      kpi("req", "扣分请求", amount(charged), "次", chargeSub)
+      kpi("spend", t(scopeParts.length > 1 ? "{prefix}消耗合计" : "{prefix}消耗", { prefix }), amount(spent), t("积分"), spendExtra),
+      kpi("gain", pending ? t("已核实入账") : t("{prefix}获得", { prefix }), gain(earned), t("积分"), gainSub, earned != null ? "wb-gain" : ""),
+      kpi("net", t("净变化"), gain(net), t("积分"), netSub, net > 0 ? "is-pos" : ""),
+      kpi("req", t("扣分请求"), amount(charged), t("次"), chargeSub)
     );
 
     if (reviews.length) kpis.append(gainDetails(reviews, pending));
@@ -1088,11 +1092,11 @@
 
     // --- Two-Column Rankings ---
     const ranks = el("div", "ua-split");
-    const accountRank = card("账号消耗排行", "点击账号可筛选");
-    const modelRank = card("模型消耗排行");
+    const accountRank = card(t("账号消耗排行"), t("点击账号可筛选"));
+    const modelRank = card(t("模型消耗排行"));
     const scale = Math.max(1, ...statsRows.map(r => r.credit ?? 0));
     for (const r of statsRows.slice().sort((a, b) => (b.credit ?? -1) - (a.credit ?? -1))) {
-      const balRight = Number.isFinite(r.a.balance?.balance) ? `剩余 ${amount(r.a.balance.balance)} 积分` : "";
+      const balRight = Number.isFinite(r.a.balance?.balance) ? t("剩余 {credits} 积分", { credits: amount(r.a.balance.balance) }) : "";
       const sc = accountScope(r.a);
       const avCls = `ua-rank-avatar${sc === "enterprise" ? " is-ent" : sc === "intl" ? " is-intl" : ""}`;
       const tone = sc === "enterprise" ? "is-model" : sc === "intl" ? "is-intl" : "is-acct";
@@ -1100,10 +1104,10 @@
         badge: Array.from(r.a.name || "?")[0],
         badgeCls: avCls,
         name: r.a.name,
-        tag: combined || multiEntRealms ? scopeTagOf(r.a) : "",
+        tag: combined || multiEntRealms ? t(scopeTagOf(r.a)) : "",
         value: r.credit,
         pct: r.countsCredit ? pctText(r.credit, spent) : "",
-        infoLeft: `${r.count} 次请求`,
+        infoLeft: t("{count} 次请求", { count: r.count }),
         infoRight: balRight,
         scale,
         tone,
@@ -1112,7 +1116,7 @@
         key: "rank:" + r.a.id
       }));
     }
-    if (!statsRows.length) accountRank.append(el("p", "ua-empty", "暂无账号"));
+    if (!statsRows.length) accountRank.append(el("p", "ua-empty", t("暂无账号")));
 
     const models = new Map();
     for (const r of statsRows) for (const m of r.models) {
@@ -1128,12 +1132,12 @@
       mono: true,
       value: m.credit,
       pct: pctText(m.credit, modelTotal),
-      infoLeft: `${m.count} 次请求`,
-      infoRight: m.count > 0 ? `均次 ${amount(m.credit / m.count)} 积分` : "",
+      infoLeft: t("{count} 次请求", { count: m.count }),
+      infoRight: m.count > 0 ? t("均次 {credits} 积分", { credits: amount(m.credit / m.count) }) : "",
       scale: topModels[0].credit,
       tone: "is-model"
     })));
-    if (!topModels.length) modelRank.append(el("p", "ua-empty", "当前区间暂无模型消耗"));
+    if (!topModels.length) modelRank.append(el("p", "ua-empty", t("当前区间暂无模型消耗")));
     ranks.append(accountRank, modelRank); root.append(ranks);
 
     // --- Recent Deductions ---
@@ -1144,17 +1148,17 @@
     const ledgerHead = el("summary", "wb-alert-bar ua-ledger-head");
     const chevron = el("span", "wb-chevron", "›");
     chevron.setAttribute("aria-hidden", "true");
-    ledgerHead.append(el("span", "wb-label", `最近扣分明细 · ${entries.length} 条`),
-      el("span", "wb-sub ua-ledger-scope", isLong() ? "近 7 天" : prefix), chevron);
+    ledgerHead.append(el("span", "wb-label", t("最近扣分明细 · {count} 条", { count: entries.length })),
+      el("span", "wb-sub ua-ledger-scope", isLong() ? t("近 7 天") : prefix), chevron);
     ledgerHead.dataset.usageControl = "ledger";
     ledger.append(ledgerHead);
     if (!entries.length) {
-      ledger.append(el("p", "ua-empty", "当前没有扣分明细"));
+      ledger.append(el("p", "ua-empty", t("当前没有扣分明细")));
     } else {
       for (const entry of entries) {
         const line = el("div", "ua-ledger-row");
         line.append(
-          el("time", "wb-sub", new Intl.DateTimeFormat("zh-CN", { timeZone: zone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(entry.at)),
+          el("time", "wb-sub", new Intl.DateTimeFormat(intlLocale(), { timeZone: zone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(entry.at)),
           el("strong", undefined, `−${amount(entry.credit)}`),
           el("span", "ua-ledger-model", entry.model),
           el("span", "wb-sub ua-ledger-acct", entry.name)
