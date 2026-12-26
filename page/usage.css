@@ -20,6 +20,7 @@
 .ua-kpi-val strong.is-empty{color:var(--wb-muted);font-weight:500}
 .wb-src-chips{display:flex;align-items:center;gap:4px 6px;flex-wrap:wrap;min-width:0}
 .wb-src-chip{appearance:none;display:inline-flex;align-items:center;gap:5px;border:1px solid transparent;border-radius:999px;background:var(--ua-track);color:inherit;padding:2px 8px;font:inherit;font-size:11px;line-height:1.45;white-space:nowrap;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease,color 120ms ease}
+.wb-src-chip:lang(en){max-width:100%;white-space:normal}
 .wb-src-chip i{width:6px;height:6px;border-radius:50%;background:var(--wb-accent);flex:none}
 .wb-src-chip[aria-pressed="true"]{background:var(--wb-soft);border-color:var(--ua-accent-border);color:var(--wb-accent);font-weight:600}
 .wb-mini-bars{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;align-items:end;min-width:0;margin-top:auto}
@@ -125,6 +126,7 @@
  .ua-audit .entry small{font-size:11px}
  .ua-audit .entry .raw{grid-column:3;grid-row:2;font-size:11.5px;color:var(--wb-muted)}
  .ua-audit .entry .raw::before{content:'原值 '}
+ .ua-audit .entry .raw:lang(en)::before{content:'Original '}
  .ua-audit .entry .amt{grid-column:3;grid-row:1}
  .ua-audit .entry .why{margin:0;grid-column:1/3;grid-row:2;font-size:11.5px}
  .ua-audit .entry .why i{width:5px;height:5px;margin-right:5px}

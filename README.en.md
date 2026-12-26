@@ -20,7 +20,7 @@ If you find it useful, a ⭐ Star helps others find it too.
 > [!NOTE]
 > In Magpie, `workbuddy` identifies WorkBuddy China accounts and `workbuddy-ai` identifies international WorkBuddy AI accounts. Enable daily check-in separately for each version in Magpie's official WorkBuddy plugin. Plus only reads the status. If you used only the old Plus switch, turn on “WorkBuddy AI · Daily check-in” in the official plugin after upgrading. Plus does not change your Magpie settings.
 >
-> The plugin's page and messages are in Chinese. This README gives the Chinese names of buttons and views in quotes so you can find them.
+> The plugin's page follows Magpie's language automatically (Chinese or English); the standalone panel follows the browser language. Backend run records and messages are still in Chinese for now. This README gives the Chinese names of buttons and views in quotes so you can find them.
 
 ## At a glance
 
@@ -569,6 +569,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | Pinned install | If `magpie plugin list` shows a tag or commit suffix (such as `#v0.8.24`), switch to npm as explained above for stable releases. To follow the GitHub default branch, use the install source `github:sabercomo/magpie-workbuddy-plus` without a `#` suffix. Do not delete Plus settings or history. |
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
+
+**v0.8.59 changes**
+
+- The sidebar follows Magpie’s language and the standalone panel follows the browser. Chinese locales use Chinese, other locales use English, and an unavailable locale defaults to Chinese. Switching languages preserves unsaved settings.
+- Fixed usage chart gradients blocked by the standalone panel’s security policy. Backend run history, messages and logs remain in Chinese. Upstream task and model names are unchanged.
 
 **v0.8.58 changes**
 

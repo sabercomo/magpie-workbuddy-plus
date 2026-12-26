@@ -26,12 +26,12 @@ export function createService({ dir = dataDir, runner = new Runner(dir), stop = 
       const url = new URL(request.url, `http://${host}`);
       if (request.method === "GET" && url.pathname === "/api/status") return send(200, runner.status());
       if (request.method === "GET" && url.pathname === "/api/board") return send(200, runner.boardView());
-      if (request.method === "GET" && ["/", "/app.js", "/style.css", "/board.js", "/board.css", "/usage.js", "/usage.css", "/icon.svg"].includes(url.pathname)) {
+      if (request.method === "GET" && ["/", "/app.js", "/style.css", "/board.js", "/board.css", "/usage.js", "/usage.css", "/i18n.js", "/icon.svg"].includes(url.pathname)) {
         const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
         const type = { html: "text/html", js: "text/javascript", css: "text/css", svg: "image/svg+xml" }[file.split(".").pop()];
         response.writeHead(200, { "Content-Type": `${type}; charset=utf-8`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'" });
         // The board renderer is shared with Magpie's page, which may only load files from page/.
-        return response.end(readFileSync(new URL(file, /^(board|usage)\./.test(file) || file === "icon.svg" ? shared : root)));
+        return response.end(readFileSync(new URL(file, /^(board|usage)\./.test(file) || file === "icon.svg" || file === "i18n.js" ? shared : root)));
       }
       if (request.method !== "POST") return send(404, { error: "未知地址" });
       if (request.headers["x-workbuddy-plus"] !== "1" || !request.headers["content-type"]?.startsWith("application/json")) return send(403, { error: "缺少操作请求头" });

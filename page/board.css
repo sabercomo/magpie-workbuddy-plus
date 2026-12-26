@@ -469,6 +469,7 @@ details[open]>:is(.wb-alert-bar,.wb-quota-summary)>.wb-chevron{transform:rotate(
   .wb-account-main-row td:nth-child(3){grid-column:1/-1;grid-row:2;padding-top:12px;border-top:1px solid var(--wb-line)}
   .wb-account-main-row td:nth-child(4){grid-column:3;grid-row:1}
   .wb-account-health-cell::before{content:"健康状态 · 下次定时";display:block;margin-bottom:5px;color:var(--wb-muted);font-size:10.5px}
+  .wb-account-health-cell:lang(en)::before{content:"Health · Next run"}
   .wb-account-detail-row{display:block}
   .wb-account-detail-row>td{display:block;padding:0;border:0}
   .wb-account-diagnostic{padding:0 4px 4px 48px}

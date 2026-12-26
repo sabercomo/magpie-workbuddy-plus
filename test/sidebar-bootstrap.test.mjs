@@ -14,7 +14,7 @@ function bootstrapName(document) {
 const source = () => readFileSync(new URL("../page/" + bootstrapName(html()), import.meta.url), "utf8");
 const fingerprint = bytes => createHash("sha256").update(bytes).digest("hex").slice(0, 12);
 const versionedName = bytes => `bootstrap-${fingerprint(bytes)}.js`;
-const scripts = ["board.js", "usage.js", "requests.js", "app.js"];
+const scripts = ["i18n.js", "board.js", "usage.js", "requests.js", "app.js"];
 const styles = ["board.css", "style.css", "usage.css"];
 const entry = "wails://localhost/page/index.html?_o=fixture&wb-build=";
 async function boot(href, { failData = false, clock = 12345, cache = new Map(), server = "A", loader = source(), order = scripts } = {}) {
@@ -50,16 +50,16 @@ test("entry query does not inherit into relative asset URLs; bootstrap separates
   const cache = new Map();
   for (const build of ["A", "B", "C"]) {
     const result = await boot(entry + build, { cache, server: build });
-    assert.deepEqual(result.actual, Array(7).fill(build));
+    assert.deepEqual(result.actual, Array(8).fill(build));
     for (const name of [...styles, ...scripts]) assert.ok(result.seen.includes(`wails://localhost/page/${name}?wb-build=${build}`));
   }
-  assert.equal(cache.size, 21);
+  assert.equal(cache.size, 24);
 });
 
 test("unmarked cold start and missing snapshot still load all assets in order", async () => {
   const result = await boot("http://localhost/page/index.html#wb-tab=tasks", { failData: true });
   for (const name of [...styles, ...scripts]) assert.ok(result.seen.includes(`http://localhost/page/${name}?wb-build=startup-12345`));
-  assert.equal(result.seen.length, 8);
+  assert.equal(result.seen.length, 9);
 });
 
 // Cache the actual entry script, not just the assets it happens to request.

@@ -20,5 +20,5 @@
   }
   // The backend may not have published data.js on a cold start.
   try { await load(`data.js?t=${Date.now()}`); } catch {}
-  for (const name of ["board.js", "usage.js", "requests.js", "app.js"]) await load(asset(name));
+  for (const name of ["i18n.js", "board.js", "usage.js", "requests.js", "app.js"]) await load(asset(name));
 })().catch(error => console.error("[workbuddy-plus]", error));

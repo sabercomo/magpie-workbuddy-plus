@@ -1,6 +1,7 @@
 // The sidebar cannot call the service. Host options survive an iframe reload;
 // only read them on recovery. Never replay a request to discover its result.
 globalThis.WBRequests = function ({ options, receipt, changed, history, wake, restoreConfig, settingsSnapshotAt }) {
+  const t = (source, vars) => globalThis.WBI18n ? globalThis.WBI18n.t(source, vars) : String(source).replace(/\{(\w+)\}/g, (match, key) => vars && Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match);
   const jobs = new Set(["all", "activity", "tasks", "sweep", "task", "travel", "buddy", "bonus", "compensation", "night", "web", "inspect", "retry", "relogin"]);
   const maxAge = 10 * 60_000, receiptWait = 30_000; // The runner also rejects first deliveries at ten minutes.
   let active, sending = false, receiptTimer, expiryTimer, started = false, inspected = false;
@@ -76,7 +77,7 @@ globalThis.WBRequests = function ({ options, receipt, changed, history, wake, re
     let timer;
     try {
       return await Promise.race([operation, new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Magpie 没有响应")), ms);
+        timer = setTimeout(() => reject(new Error(t("Magpie 没有响应"))), ms);
       })]);
     } finally { clearTimeout(timer); }
   }
@@ -128,7 +129,7 @@ globalThis.WBRequests = function ({ options, receipt, changed, history, wake, re
       }
     },
     async send(changes) {
-      if (locked() || sending) throw new Error("请先确认上一次请求的状态");
+      if (locked() || sending) throw new Error(t("请先确认上一次请求的状态"));
       started = sending = true;
       const request = changes.request, job = jobs.has(request?.action);
       const current = job ? { id: request.id, action: request.action, at: request.at, reading: true } : null;
@@ -138,10 +139,10 @@ globalThis.WBRequests = function ({ options, receipt, changed, history, wake, re
         let saved;
         try {
           saved = await within(options.get(), 10_000);
-          if (Date.now() >= deadline) throw new Error("读取超时");
+          if (Date.now() >= deadline) throw new Error(t("读取超时"));
         } catch {
           if (job) finish("not-submitted");
-          throw new Error("没有读到 Magpie 设置，本次未写入请求");
+          throw new Error(t("没有读到 Magpie 设置，本次未写入请求"));
         }
         inspected = true;
         const config = recentConfig(saved);
@@ -149,12 +150,12 @@ globalThis.WBRequests = function ({ options, receipt, changed, history, wake, re
           const ack = receipt(config.id), expiry = config.at + maxAge;
           if ((ack?.id !== config.id || typeof ack.ok !== "boolean") &&
             (Date.now() < expiry || (settingsSnapshotAt && !(settingsSnapshotAt() >= expiry)))) {
-            throw new Error("请先确认上一次设置保存的结果");
+            throw new Error(t("请先确认上一次设置保存的结果"));
           }
         }
         if (unresolved(saved?.request) && Date.now() - saved.request.at < maxAge) {
           recover(saved.request);
-          throw new Error("请先确认上一次请求的状态");
+          throw new Error(t("请先确认上一次请求的状态"));
         }
         if (job) { current.reading = false; remember(current); watchExpiry(current); }
         const next = { ...saved, ...changes };
@@ -168,7 +169,7 @@ globalThis.WBRequests = function ({ options, receipt, changed, history, wake, re
         try {
           await within(options.set(next), Math.max(1, deadline - Date.now()));
         } catch {
-          if (!job) throw Object.assign(new Error("未能确认写入结果，请先核对状态"), { uncertainWrite: true });
+          if (!job) throw Object.assign(new Error(t("未能确认写入结果，请先核对状态")), { uncertainWrite: true });
           if (active === current && !current.expired) show(current, "unknown");
           return;
         }
