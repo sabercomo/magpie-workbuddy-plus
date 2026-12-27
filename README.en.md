@@ -578,6 +578,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.62 changes**
+
+- Fixed account sync on WebDAV servers such as rclone that return a decimal lock token in angle brackets. Previously the master could acquire a lock but fail to publish a snapshot. Once the master publishes and obtains a valid lease, enabled schedules for both WorkBuddy China and WorkBuddy AI resume without reselecting accounts.
+- HTTP 423 during collection creation is now treated as lock contention and retried on a later sync cycle. The exclusive lock and the ETag check under that lock still prevent stale writes.
+
 **v0.8.61 changes**
 
 - Task and conversation switches now sit at the right edge of each row in both the Magpie sidebar and the local panel, aligned with the dashboard auto-refresh switches. They stay on the right when text wraps in narrow windows, and the web-session model picker aligns with the text on the left.

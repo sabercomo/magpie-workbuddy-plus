@@ -145,6 +145,7 @@ export class WebDAVContents extends Objects {
   async mkdir(dir, headers) {
     const res = await this.request(this.url(dir + "/"), "MKCOL", headers);
     await discard(res);
+    if (res.status === 423) throw conflict();
     if (!res.ok && res.status !== 405) throw fail("WebDAV collection creation failed", res.status);
   }
 
@@ -157,7 +158,10 @@ export class WebDAVContents extends Objects {
     if (!res.ok) throw fail("WebDAV exclusive lock is required", res.status);
     const rawToken = (res.headers.get("lock-token") || "").trim();
     const lockUri = rawToken.startsWith("<") && rawToken.endsWith(">") ? rawToken.slice(1, -1) : rawToken;
-    if (!/^[A-Za-z][A-Za-z0-9+.-]*:[^<>\s]+$/.test(lockUri)) throw new Error("WebDAV lock token missing");
+    // Go WebDAV (including rclone) can return a bracketed decimal lock token.
+    if (!/^[A-Za-z][A-Za-z0-9+.-]*:[^<>\s]+$/.test(lockUri) && !/^<[0-9]{1,20}>$/.test(rawToken)) {
+      throw new Error("WebDAV lock token missing");
+    }
     const token = `<${lockUri}>`;
     try {
       const current = await this.read(file);

@@ -112,6 +112,42 @@ test("WebDAV serializes creators with a server lock and verifies the ETag while 
   assert.equal(locked, false);
 });
 
+test("WebDAV accepts bracketed decimal locks and rejects stale writes before PUT", async t => {
+  const cfg = fixture(t, { url: "https://dav.example.test/dav/" });
+  let token = "<1234567890>";
+  const calls = [];
+  const store = new WebDAVContents({ ...cfg, fetcher: async (url, { method, headers }) => {
+    calls.push(method);
+    if (method === "MKCOL") return new Response(null, { status: 405 });
+    if (method === "LOCK") return new Response(null, { headers: { "Lock-Token": token } });
+    if (method === "GET") return new Response("ciphertext", { headers: { ETag: '"current"' } });
+    if (method === "PUT") {
+      assert.equal(headers.If, "(<1234567890>)");
+      assert.equal(headers["If-Match"], '"current"');
+    } else {
+      assert.equal(method, "UNLOCK");
+      assert.equal(headers["Lock-Token"], "<1234567890>");
+    }
+    return new Response(null, { status: 204 });
+  } });
+  await store.writeIf(snapshot, Buffer.from("new"), "", '"current"');
+  await assert.rejects(store.writeIf(snapshot, Buffer.from("old"), "", '"stale"'), e => e.conflict);
+  assert.deepEqual(calls, ["MKCOL", "LOCK", "GET", "PUT", "UNLOCK", "MKCOL", "LOCK", "GET", "UNLOCK"]);
+  for (token of ["", "1234567890", "<123 456>", "<123><456>", "<unrecognized>"]) {
+    await assert.rejects(store.writeIf(snapshot, Buffer.from("invalid"), "", null), /lock token missing/);
+  }
+  assert.equal(calls.filter(x => x === "PUT").length, 1);
+});
+
+test("WebDAV treats an already locked collection as a conflict before LOCK", async t => {
+  const cfg = fixture(t, { url: "https://dav.example.test/dav/" });
+  const store = new WebDAVContents({ ...cfg, fetcher: async (url, { method }) => {
+    assert.equal(method, "MKCOL");
+    return new Response(null, { status: 423 });
+  } });
+  await assert.rejects(store.writeIf(snapshot, Buffer.from("new"), "", null), e => e.conflict);
+});
+
 test("a denied directory listing and a missing object do not prove a new snapshot will be private", async t => {
   for (const [Store, params] of [[S3Contents, { url: "s3://fixtures" }], [WebDAVContents, { url: "https://dav.example.test/" }]]) {
     const cfg = fixture(t, params);
