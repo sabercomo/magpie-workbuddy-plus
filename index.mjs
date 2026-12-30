@@ -112,6 +112,12 @@ async function rpc(path, body, locale = "zh") {
   throw new Error(translate(locale, "index.backendHttp", { status: response.status }));
 }
 
+// Local terminal clients reuse the same service start, timeout and error
+// handling as the plugin and CLI commands.
+export function serviceRequest(path, body, locale = envLocale()) {
+  return rpc(path, body, locale);
+}
+
 const pageFile = join(dirname(fileURLToPath(import.meta.url)), "page", "data.js");
 
 // The page only reads data.js, so when the plugin cannot reach the service the

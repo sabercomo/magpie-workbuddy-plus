@@ -14,6 +14,9 @@ if (command === "recover-legacy-lock") {
   const { recoverLegacyLock } = await import("./server.mjs");
   try { console.log(text(locale, "cli.legacyLockBackedUp", { dir: recoverLegacyLock(dataDir) })); }
   catch (e) { throw new Error(localizeError(locale, e)); }
+} else if (command === "tui") {
+  const { runTui } = await import("./tui.mjs");
+  process.exitCode = await runTui({ args: process.argv.slice(3), locale });
 } else if (["status", "board", "run", "pause", "resume"].includes(command)) {
   initialize();
   const { WorkBuddyPlusPlugin } = await import("./index.mjs");

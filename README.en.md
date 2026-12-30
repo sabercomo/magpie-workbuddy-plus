@@ -360,6 +360,17 @@ bun cli.mjs pause
 bun cli.mjs resume
 ```
 
+Interactive terminal interface (optional):
+
+```sh
+bun cli.mjs tui
+bun cli.mjs tui --help
+```
+
+`tui` manages China (`workbuddy`) and International WorkBuddy AI (`workbuddy-ai`) in one screen: `↑/↓` move, Space multi-selects, Enter opens account details, Tab switches All / China / International, `x` runs an existing Plus action, `p` pauses or resumes tasks for the selected accounts, `s` pauses or resumes both schedules, `t` shows tasks, check-in status and run history, `m` retries a failed job, `l` signs in or re-signs in through Magpie's native login entry, `r` reloads data, `?` opens help, and `q` or Ctrl-C quits and restores the terminal. Narrow terminals switch to a compact list and show a resize hint when too small. Node 22+ can also run `node cli.mjs tui`; an HTTP proxy still requires Bun.
+
+The TUI only shows existing read-only data (credits, expiry, health state, check-in status, tasks and run history). Every side-effecting action (run, retry, login/re-login, pause/resume) first shows the action and target accounts and requires `y` to confirm, cancelling by default. Daily check-in, account sign-in and renewal remain owned by Magpie's official WorkBuddy plugin: the TUI never triggers daily check-in, never changes official check-in settings or records, and has no token file import. Sign-in only invokes Magpie's native login entry, may open a browser, and never saves or displays tokens or full proxy credentials.
+
 <details>
 <summary>More actions and arguments</summary>
 
@@ -382,7 +393,7 @@ Use the returned run ID to check the result in the panel or through `status`.
 - Logs, run records, errors and view data generated and saved by the backend keep their original Chinese fields and add stable message IDs and parameters; pages and MCP render them in the client's language. Backend HTTP error responses follow the request's `Accept-Language` while retaining the original Chinese text and error metadata; raw status and board responses stay Chinese for older clients.
 - Toggling Chinese / English on the same run record re-renders it immediately without rerunning the job. Recognizable older history is translated; unrecognized old text, upstream natural-language errors, account names, model IDs, task codes, URLs and user input stay unchanged. Old records are never rewritten, cleared or cleaned up.
 - Magpie MCP tools `status`, `run`, `board` and `schedules` (plus `sync_now` when Magpie supplies its settings directory) support Chinese and English descriptions, argument descriptions, execution results and error messages; tool names, argument names, enums, result fields and error codes stay unchanged. Magpie currently does not pass a language in MCP requests or plugin-host input, so Plus reads `lang` from `settings.json` in the active Magpie settings directory when loading the plugin for tool descriptions and re-reads it for each execution result and error. New calls follow the changed language. If a client still shows the previous descriptions, reload the plugin and refresh its tool list.
-- CLI usage, results and errors, the installer and backend startup messages follow the environment language variables (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), defaulting to Chinese when none is available.
+- CLI usage, results and errors (including the `tui` terminal interface), the installer and backend startup messages follow the environment language variables (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`), defaulting to Chinese when none is available.
 
 <details>
 <summary>How the Magpie page works</summary>
