@@ -589,6 +589,11 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.63 changes**
+
+- Added an optional interactive terminal interface: run `bun cli.mjs tui` from the plugin directory to view both WorkBuddy providers, quotas, account status, tasks and run history, or confirm existing actions. Supports Chinese and English, keyboard navigation and compact layouts; the existing web interface is unchanged.
+- Login still uses the native Magpie entry point; token-file import is not provided.
+
 **v0.8.62 changes**
 
 - Fixed account sync on WebDAV servers such as rclone that return a decimal lock token in angle brackets. Previously the master could acquire a lock but fail to publish a snapshot. Once the master publishes and obtains a valid lease, enabled schedules for both WorkBuddy China and WorkBuddy AI resume without reselecting accounts.
