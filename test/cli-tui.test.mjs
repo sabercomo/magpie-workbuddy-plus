@@ -1088,3 +1088,12 @@ test("existing JSON CLI output is unchanged and tui help needs no service", asyn
   assert.match(unknown.stderr, /Usage: bun cli\.mjs status/);
   assert.match(unknown.stderr, /\| tui/);
 });
+
+// Magpie 把入口模块的所有导出函数都当成插件入口调用，TUI 用的本机请求助手
+// 不能因此被宿主以非字符串参数触发网络请求。
+test("index.mjs 只导出插件入口与既有函数，TUI 请求助手不是导出函数", async () => {
+  const entries = await import("../index.mjs");
+  const functions = Object.entries(entries).filter(([, value]) => typeof value === "function").map(([name]) => name).sort();
+  assert.deepEqual(functions, ["WorkBuddyPlusPlugin", "describeFault", "handoff", "portOf"]);
+  assert.equal(typeof entries.service.request, "function");
+});
