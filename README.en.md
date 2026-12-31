@@ -589,6 +589,10 @@ Turning off the plugin in Magpie only disables its tools. **To stop automatic ta
 | From 0.5.5 onward | Magpie asks the old service to hand off when loading an update. It waits until the current job finishes, retrying each minute. |
 | 0.5.4 or earlier | Stop the old service once, or log out, restart the computer or restart the container. |
 
+**v0.8.64 changes**
+
+- Fix `TypeError: Invalid URL` when Magpie loads v0.8.63 ([#122](https://github.com/sabercomo/magpie-workbuddy-plus/issues/122)). The internal TUI request helper is no longer mistaken for a plugin entry point. Existing functionality and account settings are unchanged.
+
 **v0.8.63 changes**
 
 - Added an optional interactive terminal interface: run `bun cli.mjs tui` from the plugin directory to view both WorkBuddy providers, quotas, account status, tasks and run history, or confirm existing actions. Supports Chinese and English, keyboard navigation and compact layouts; the existing web interface is unchanged.
