@@ -40,6 +40,12 @@ Magpie 已经续期但 Plus 还报过期时，先比较状态接口和看板读�
 
 校验 npm 原始包时，发布端的 `umask 077` 会让普通解包把源码权限收成 `0600`，即使内容相同，重新打包后的完整性值也会改变。2026-12-23 回访旧 Issue 时用 v0.8.57 复现：只在私有临时目录中用 `tar -xpf` 保留 Git 归档权限后，包与 npm 原始包一致。不要放宽服务权限或跳过校验。见 [离线权限回归](test/maintenance-gate.test.mjs)。
 
+## 插件加载错误不能只凭侧栏正常判断
+
+Magpie 会调用插件入口模块导出的函数；新增供 TUI 使用的本地请求助手若作为函数导出，就可能被宿主以插件参数调用。即使侧栏仍能打开，宿主也可能持续报加载错误。对照同一隔离宿主的旧版与候选日志，同时验证实际侧栏、看板 HTTP 状态和 iframe 沙箱。只改调用入口，不改请求、账号和网络行为。
+
+[#122](https://github.com/sabercomo/magpie-workbuddy-plus/issues/122) 的 v0.8.63 已在 Magpie 0.1.8056 / Bun 1.5.0 复现；候选修复通过真实红绿验证和原有七项宿主验收，随 [v0.8.64](https://github.com/sabercomo/magpie-workbuddy-plus/releases/tag/v0.8.64) 发布。GitHub CI 通过或原 PR 已合并都不等于 npm 正式版可安装；必须核对发布流程和 registry latest。
+
 ## 侧栏修复要从真实 Magpie 宿主触发并等到重载
 
 在隔离 Magpie 中触发侧栏任务，等沙箱页面真实重载，再检查仍在原来的标签页、任务没有重复执行；设置保存后还要检查回执在另一次任务和重载后仍正确。只有 DOM 或 mock 的断言，不足以证实宿主的 options 写入与重载流程正常。
