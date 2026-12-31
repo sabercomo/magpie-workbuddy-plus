@@ -1664,8 +1664,8 @@ function withTimeout(promise, ms, onTimeout) {
 }
 
 export async function createLiveService(locale = envLocale()) {
-  const { serviceRequest } = await import("./index.mjs");
-  const call = (path, body) => serviceRequest(path, body, locale);
+  const { service } = await import("./index.mjs");
+  const call = (path, body) => service.request(path, body, locale);
   return {
     status: () => call("/api/status"),
     board: () => call("/api/board"),

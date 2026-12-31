@@ -113,10 +113,11 @@ async function rpc(path, body, locale = "zh") {
 }
 
 // Local terminal clients reuse the same service start, timeout and error
-// handling as the plugin and CLI commands.
-export function serviceRequest(path, body, locale = envLocale()) {
-  return rpc(path, body, locale);
-}
+// handling as the plugin and CLI commands. Magpie calls every exported
+// function of the entry module as a plugin entry, so this stays an object.
+export const service = {
+  request: (path, body, locale = envLocale()) => rpc(path, body, locale)
+};
 
 const pageFile = join(dirname(fileURLToPath(import.meta.url)), "page", "data.js");
 
