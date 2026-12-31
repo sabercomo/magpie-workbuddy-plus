@@ -85,6 +85,7 @@ WorkBuddy Plus 是 Magpie 的非官方 WorkBuddy 补充插件，同时支持国�
   - 任务列表缓存按账号/站点/客户端隔离，写操作后同号全站失效；长进度缓存只供读取失败时展示。重试快照禁止带请求正文。
   - `engine.mjs` 负责单账号单轮动作语义与 `checkpoint()`；全局账号并发（`concurrency`，1–3）、逐号队列、失败重试、并发互斥（`busy`）、定时 `tick`、跨账号间隔 `pace`、熔断与多目标快照发布归 `runner.mjs`。
   - `index.mjs` 与 `server.mjs` 只处理插件宿主协议、本机 HTTP 校验、端口争用判定与 `handoff`，不写业务规则。
+  - `tui.mjs` 只负责 `cli.mjs tui` 的终端交互、键盘导航与渲染，通过现有本机 `/api/*`（经 `index.mjs` 的 `serviceRequest`）读取公开状态/看板并提交已授权动作；所有副作用必须先展示目标并显式确认，沿用 `MESSAGES` 中英文文案，不读取凭据文件、不显示令牌或完整代理 URL。
 - **超时、取消与错误语义**：所有网络请求必须设置超时（如 `AbortSignal.timeout(...)`）并串联 `signal`；只有无 HTTP 响应的底层传输失败由 `dropped(e)` 归为网络故障，上游明确返回的 HTTP 4xx/5xx（含 429）不得触发网络暂停。
 - **文件权限与脱敏**：敏感配置/状态文件通过 `writeJSON` 保持 `0o700` 目录与 `0o600` 文件权限；持久化日志与状态字段使用简洁中文原文并附带消息元数据，显示层按客户端语言渲染；绝不打印或返回 `access`、`refresh`、完整代理账密或用户对话文本。
 - **中英文与消息标识（阶段 2）**：
@@ -164,6 +165,7 @@ WORKBUDDY_PLUS_DIR=/tmp/wb-plus-dev WORKBUDDY_PLUS_PORT=4389 bun server.mjs
 
 ```sh
 WORKBUDDY_PLUS_DIR=/tmp/wb-plus-dev WORKBUDDY_PLUS_PORT=4389 bun cli.mjs status
+WORKBUDDY_PLUS_DIR=/tmp/wb-plus-dev WORKBUDDY_PLUS_PORT=4389 bun cli.mjs tui   # 需交互式终端
 ```
 
 **重拍 README 演示截图（使用 `docs/demo-data.mjs` 虚构数据，需 Bun 与 Google Chrome）：**

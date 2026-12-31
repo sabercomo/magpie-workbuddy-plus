@@ -161,7 +161,7 @@ test("backend message catalog covers both languages, keeps placeholders aligned 
   }
   // Every literal id used by backend code exists in the catalog.
   const referenced = new Set();
-  for (const file of ["board.mjs", "campaign.mjs", "cli.mjs", "client.mjs", "engine.mjs", "events.mjs", "history.mjs", "index.mjs", "install.mjs", "models.mjs", "runner.mjs", "server.mjs", "skills.mjs", "storage.mjs", "usage-history.mjs", "webagent.mjs", "sync/host.mjs"]) {
+  for (const file of ["board.mjs", "campaign.mjs", "cli.mjs", "client.mjs", "engine.mjs", "events.mjs", "history.mjs", "index.mjs", "install.mjs", "models.mjs", "runner.mjs", "server.mjs", "skills.mjs", "storage.mjs", "tui.mjs", "usage-history.mjs", "webagent.mjs", "sync/host.mjs"]) {
     const code = read(file);
     for (const match of code.matchAll(/(?:text|translate|say|sayAppend|sayWith|error|i18nError|meta|ref|tagError|record|infoOf)\(\s*(?:[A-Za-z_$][\w$.]*\s*,\s*)?["']([a-z]+\.[A-Za-z0-9_.]+)["']/g)) referenced.add(match[1]);
     for (const match of code.matchAll(/(?:msgId|noteId)\s*[:=]\s*["']([a-z]+\.[A-Za-z0-9_.]+)["']/g)) referenced.add(match[1]);
