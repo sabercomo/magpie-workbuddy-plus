@@ -269,7 +269,7 @@ The automatic switches for skill sharing, campaign App chats and blind boxes are
 | --- | --- |
 | Today's Schedule | The result of each slot and its next run. |
 | Board alerts | Groups expired logins, failed reads, credits expiring within two days and network/proxy pauses. Other alerts fold away: credits expiring within ten days, enterprise resets and check-in notes. |
-| Quota exhausted (429 / 6004) | Each model has a 24-hour allowance per account. A refused request records the reset time. The plugin doesn't probe models, and WorkBuddy doesn't expose remaining quota. |
+| Quota exhausted (429 / 6004) | Each model has its own allowance window per account, and windows differ (for example about 5 hours for WorkBuddy AI's Kimi K3.2 Flash and about 24 hours for DeepSeek). A refused request records the reset in the UTC/GMT offset the vendor names (such as `UTC+8`, `UTC+05:30` or `GMT-5`); when the refusal has no readable reset or offset, only the limited state is recorded without guessing a time, and a later successful request clears it. The plugin doesn't probe models, and WorkBuddy doesn't expose remaining quota. |
 | Queued (429 / 6020) | Capacity limits can queue personal and enterprise requests. The position and wait are recorded and disappear at the estimated time; a queued model is checked again at most hourly. |
 | Finding quota records | Below 7-day usage in account details or under the Model quota summary and monitoring notes. No record does not mean the model was probed. |
 | Record sources | The plugin does not send its own China chat probes. WorkBuddy AI's activity chat records a failure only when it hits one. Magpie can also report `exceeded retry limit, last status: 429` after queue retries. |

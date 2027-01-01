@@ -568,12 +568,17 @@ test("the board shows limits learned from a real refusal, never by probing", asy
     if (url.pathname.endsWith("/get-user-request-usage")) return ok({ data: [{ requestId: "r", model: "glm-5.2", credit: 1, requestTime: at }] });
     return Response.json({ code: 404, msg: "not here" }, { status: 404 });
   });
-  const who = { ...account, id: "cn:u1", realm: "cn" }, memory = {}, now = Date.now();
+  const who = { ...account, id: "cn:u1", realm: "cn" }, memory = {}, now = Math.floor(Date.now() / 1000) * 1000;
   note(memory, "glm-5.2", { code: 6004 }, now);
   const row = await collect(who, new WorkBuddyClient(who, defaults, { gap: 0, fetcher: client.fetcher }), defaults, memory, async () => {});
   assert.ok(row.usage, "usage was read");
   assert.equal(probes, 0, "collect never asks a model");
-  assert.deepEqual(row.limits, [{ model: "glm-5.2", resets: now + 86400_000 }]);
+  assert.deepEqual(row.limits, [{ model: "glm-5.2", limited: true }], "no readable reset is not turned into 24 hours");
+  // A reset the vendor names is shown as named (Kimi's 5-hour window).
+  const reset = now + 5 * 3600_000;
+  note(memory, "kimi-k3.2-flash", { code: 6004, msg: `your usage will reset at ${new Date(reset + 8 * 3600_000).toISOString().slice(0, 19).replace("T", " ")} UTC+8` }, now);
+  const timed = await collect(who, new WorkBuddyClient(who, defaults, { gap: 0, fetcher: client.fetcher }), defaults, memory, async () => {});
+  assert.deepEqual(timed.limits, [{ model: "kimi-k3.2-flash", resets: reset }, { model: "glm-5.2", limited: true }]);
 });
 
 test("board travel distinguishes confirmed first Buddy from unknown or failed reads", async () => {

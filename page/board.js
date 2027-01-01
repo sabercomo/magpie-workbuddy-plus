@@ -606,8 +606,14 @@
     }
     for (const [a, c] of unsigned.filter(([a]) => a.checkin.outcome !== "off")) items.push({ tone: c.tone === "urgent" ? "urgent" : "soon", text: t("{name}：{label}", { name: a.name, label: c.label }), aside: c.note, order: 1 });
     const spent = new Map();
-    for (const a of rows) for (const l of (a.limits || []).filter(l => !l.queued)) { const s = spent.get(l.model); if (s) { s.names.push(a.name); s.resets = Math.min(s.resets, l.resets); s.last = Math.max(s.last, l.resets); } else spent.set(l.model, { names: [a.name], resets: l.resets, last: l.resets }); }
-    for (const [model, s] of spent) items.push({ kind: "limit", tone: "soon", text: t("{model} 额度已用完（{names}）", { model, names: listSep(s.names) }), aside: s.last > s.resets ? t("{when} 起陆续恢复", { when: left(s.resets, now) }) : t("{when} 恢复", { when: left(s.resets, now) }), title: t("这个模型在该账号上的 24 小时额度用完了，到点前可以换别的模型"), order: 2 });
+    for (const a of rows) for (const l of (a.limits || []).filter(l => !l.queued)) {
+      const s = spent.get(l.model) || { names: [], resets: 0, last: 0 };
+      s.names.push(a.name);
+      if (l.resets) { s.resets = s.resets ? Math.min(s.resets, l.resets) : l.resets; s.last = Math.max(s.last, l.resets); }
+      spent.set(l.model, s);
+    }
+    const recovers = s => !s.resets ? t("重置时间未知") : s.last > s.resets ? t("{when} 起陆续恢复", { when: left(s.resets, now) }) : t("{when} 恢复", { when: left(s.resets, now) });
+    for (const [model, s] of spent) items.push({ kind: "limit", tone: "soon", text: t("{model} 额度已用完（{names}）", { model, names: listSep(s.names) }), aside: recovers(s), title: t("这个模型的额度用完了，到点前可以换别的模型"), order: 2 });
     const queued = new Map();
     for (const a of rows) for (const l of (a.limits || []).filter(l => l.queued)) { const q = queued.get(l.model); if (q) { q.names.push(a.name); if (l.queued.at > q.at) Object.assign(q, l.queued); } else queued.set(l.model, { names: [a.name], ...l.queued }); }
     for (const [model, q] of queued) items.push({ kind: "limit", queued: true, tone: "soon", text: t("{model} 排队中（{names}）", { model, names: listSep(q.names) }), aside: t("预计 {when} 排到", { when: left(q.until, now) }), title: queueNote(q), order: 2.5 });
@@ -701,9 +707,9 @@
   function quotaCard(rows, now) {
     const models = new Map();
     for (const a of rows) for (const l of (a.limits || [])) {
-      const m = models.get(l.model) || { model: l.model, names: new Set(), resets: [], queued: [] };
+      const m = models.get(l.model) || { model: l.model, names: new Set(), resets: [], queued: [], limited: false };
       m.names.add(a.name);
-      if (l.queued) m.queued.push(l.queued); else if (l.resets) m.resets.push(l.resets);
+      if (l.queued) m.queued.push(l.queued); else if (l.resets) m.resets.push(l.resets); else m.limited = true;
       models.set(l.model, m);
     }
     const card = el("section", "wb-quota"), head = el("div", "wb-quota-head");
@@ -715,7 +721,7 @@
     details.append(summary);
     for (const m of models.values()) {
       const row = el("div", "wb-quota-row"), q = m.queued[0], reset = m.resets.length ? Math.min(...m.resets) : 0;
-      row.append(el("span", "wb-quota-model", m.model), el("span", "wb-quota-desc", t("{names} · {state}", { names: listSep([...m.names]), state: t(q ? "排队中" : "额度已用完") })), el("span", "wb-quota-state", q ? t("第 {position} 位 · 预计 {when} 排到", { position: q.position, when: left(q.until, now) }) : reset ? t("{when} 恢复", { when: left(reset, now) }) : t("额度受限")));
+      row.append(el("span", "wb-quota-model", m.model), el("span", "wb-quota-desc", t("{names} · {state}", { names: listSep([...m.names]), state: t(q ? "排队中" : "额度已用完") })), el("span", "wb-quota-state", q ? t("第 {position} 位 · 预计 {when} 排到", { position: q.position, when: left(q.until, now) }) : reset ? t("{when} 恢复", { when: left(reset, now) }) : m.limited ? t("重置时间未知") : t("额度受限")));
       details.append(row);
     }
     details.append(el("p", "wb-sub", t("依据真实请求拒绝和 Magpie 路由日志记录；未发现异常不代表已探测所有模型。")));
@@ -1187,8 +1193,10 @@
     for (const l of a.limits || []) {
       const row = l.queued
         ? line(el("span", "wb-name", t("{model} 排队中", { model: l.model })), el("span", "wb-when soon", t("第 {position} 位 · 预计 {when}", { position: l.queued.position, when: left(l.queued.until, now) })))
-        : line(el("span", "wb-name", t("{model} 额度已用完", { model: l.model })), el("span", "wb-when soon", t("{when} 恢复", { when: left(l.resets, now) })));
-      row.title = l.queued ? queueNote(l.queued) : t("{time} 恢复；在那之前可以换别的模型", { time: when(l.resets) });
+        : l.resets
+          ? line(el("span", "wb-name", t("{model} 额度已用完", { model: l.model })), el("span", "wb-when soon", t("{when} 恢复", { when: left(l.resets, now) })))
+          : line(el("span", "wb-name", t("{model} 额度已用完", { model: l.model })), el("span", "wb-when soon", t("重置时间未知")));
+      row.title = l.queued ? queueNote(l.queued) : l.resets ? t("{time} 恢复；在那之前可以换别的模型", { time: when(l.resets) }) : t("重置时间未知");
       left_.append(row);
     }
     left_.append(...history(a.ledger, now));

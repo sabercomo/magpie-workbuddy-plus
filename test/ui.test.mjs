@@ -174,7 +174,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
     ] }],
     travel: { state: "traveling", location: "咖啡馆", departAt: Date.now() - 3600_000, arriveAt: Date.now() + 3600_000 }, usage: { credit: 3, count: 2, days: [{ date: "2026-10-29", credit: 3, count: 2 }], models: [], charges: 14, free: 1, recent: [{ at: Date.now() - 1 * 60_000, credit: 0.37, model: "glm-5.2", client: "WorkBuddy" }, { at: Date.now() - 2 * 60_000, credit: 0.2, model: "glm-5.2", client: "WorkBuddy" }, { at: Date.now() - 3 * 60_000, credit: 0.2, model: "glm-5.2", client: "WorkBuddy" }, { at: Date.now() - 4 * 60_000, credit: 0.2, model: "glm-5.2", client: "WorkBuddy" }, { at: Date.now() - 5 * 60_000, credit: 0.2, model: "glm-5.2", client: "WorkBuddy" }, { at: Date.now() - 6 * 60_000, credit: 0.2, model: "glm-5.2", client: "WorkBuddy" }, { at: Date.now() - 7 * 60_000, credit: 0.2, model: "glm-5.2", client: "WorkBuddy" }, { at: Date.now() - 8 * 60_000, credit: 0.2, model: "glm-5.2", client: "WorkBuddy" }, { at: Date.now() - 9 * 60_000, credit: 0.2, model: "glm-5.2", client: "WorkBuddy" }, { at: Date.now() - 10 * 60_000, credit: 0.2, model: "glm-5.2", client: "WorkBuddy" }, { at: Date.now() - 11 * 60_000, credit: 0.2, model: "glm-5.2", client: "WorkBuddy" }, { at: Date.now() - 12 * 60_000, credit: 0.2, model: "glm-5.2", client: "WorkBuddy" }] },
     checkin: { outcome: "claimed", credit: 100, streak: 11, at: Date.now() },
-    limits: [{ model: "kimi-k3-1", resets: Date.now() + 3600_000 }],
+    limits: [{ model: "kimi-k3-1", resets: Date.now() + 3600_000 }, { model: "glm-5.2", limited: true }],
     ledger: { gained: 110, used: 3, sources: [["每日签到", 100], ["猫猫旅行", 10]], entries: [{ at: Date.now() - 60_000, credit: 10, name: "CodeBuddy个人版国内运营裂变包", left: 0, source: "猫猫旅行" }, { at: Date.now() - 3600_000, credit: 100, name: "CodeBuddy个人版国内运营裂变包", left: 100, ends: Date.now() + 20 * 86400_000, source: "每日签到" }] } },
     { id: "cn:e", name: "企业号", enterprise: true, expires: 0, errors: {}, health: { state: "paused", failures: 0, lastSuccess: null, cooldownUntil: 0, next: null }, checkin: { outcome: "inactive" }, limits: [{ model: "kimi-k3.1-pro", queued: { position: 907, size: 908, at: Date.now() - 60_000, until: Date.now() + 3600_000 } }] },
     { id: "intl:x", name: "海外号", realm: "intl", expires: 0, errors: {}, health: { state: "failed", failures: 3, lastSuccess: new Date(Date.now() - 7200_000).toISOString(), cooldownUntil: Date.now() + 20_000, next: "21:01" }, travel: { state: "none" }, streak: { days: 2, active: false, makeupCards: 0 }, tasks: { claimed: 0, total: 1, open: [{ code: "first_chat", title: "完成一次对话", state: "manual" }] }, growth: { energy: 0, buddies: 0, draws: 0, rarity: {} }, checkin: { outcome: "closed" },
@@ -407,6 +407,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   }
   assert.ok(text(nodes.get("board")).indexOf("国内测试 个人 · 连登 8 天") < text(nodes.get("board")).indexOf("模型额度"));
   assert.match(text(nodes.get("board")), /模型额度[\s\S]*kimi-k3-1[\s\S]*国内测试[\s\S]*额度已用完[\s\S]*kimi-k3\.1-pro[\s\S]*企业号[\s\S]*排队中/);
+  assert.match(text(nodes.get("board")), /glm-5\.2[\s\S]*国内测试 · 额度已用完[\s\S]*重置时间未知/);
   alertFooter.open = true;
   alertFooter.ontoggle();
   assert.match(text(alertSummary), /收起/);
@@ -517,7 +518,9 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   findNode(nodes.get("board"), n => n.dataset?.tab === "board").onclick();
   assert.equal(findNode(nodes.get("board"), n => n.className === "wb-reward-cards"), undefined, "Board stays read-only for task actions");
   assert.match(text(nodes.get("board")), /kimi-k3-1 额度已用完 (今天|明天) \d\d:\d\d 恢复[\s\S]*kimi-k3.1-pro 排队中 第 907 位 · 预计 (今天|明天) \d\d:\d\d/);
+  assert.match(text(nodes.get("board")), /glm-5\.2 额度已用完 重置时间未知/);
   assert.match(text(nodes.get("board")), /模型额度[\s\S]*kimi-k3-1[\s\S]*国内测试 · 额度已用完[\s\S]*kimi-k3\.1-pro[\s\S]*企业号 · 排队中[\s\S]*第 907 位/);
+  assert.doesNotMatch(text(nodes.get("board")), /24 小时额度/);
   assert.match(text(nodes.get("board")), /积分流水 · 近 7 天 获得 \+110 · 用掉 3[\s\S]*每日签到 \+100 · 猫猫旅行 \+10[\s\S]*\+10 猫猫旅行 已用完[\s\S]*\+100 每日签到 余 100 · \d\d\/\d\d 作废/);
   assert.match(text(nodes.get("board")), /扣分明细 · 近 7 天 14 次扣分 · 另有 1 次免费[\s\S]*−0.37 glm-5.2 WorkBuddy[\s\S]*再显示 2 条[\s\S]*只保留最近 12 条/);
   const find = (node, cls) => typeof node === "string" ? undefined : node.className === cls ? node : node.children.map(c => find(c, cls)).find(Boolean);
