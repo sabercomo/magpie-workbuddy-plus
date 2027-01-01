@@ -69,6 +69,22 @@
   const days = (ms, now) => Math.round((new Date(ms).setHours(0, 0, 0, 0) - new Date(now).setHours(0, 0, 0, 0)) / DAY);
   const queueNote = q => t("{when} 查到这个模型算力不足在排队：第 {position} 位{queue}，预计 {until} 排到。企业账号也一样，可以先换别的模型", { when: when(q.at), position: q.position, queue: q.size ? t("（队列 {size}）", { size: q.size }) : "", until: when(q.until) });
   const left = (ms, now) => { const d = days(ms, now); return d <= 0 ? t("今天 {time}", { time: clock(ms) }) : d === 1 ? t("明天 {time}", { time: clock(ms) }) : t("{days} 天后", { days: d }); };
+  // A model can be limited on several accounts: some name a reset, others
+  // have none. Keep the known recoveries apart from the unknown ones so one
+  // known time never speaks for every account.
+  function limitRecovery(resets, known, unknown, now) {
+    const reset = resets.length ? Math.min(...resets) : 0;
+    const parts = [];
+    if (reset) {
+      const spread = Math.max(...resets) > reset, time = left(reset, now);
+      if (!unknown.length) parts.push(spread ? t("{when} 起陆续恢复", { when: time }) : t("{when} 恢复", { when: time }));
+      else parts.push(spread
+        ? t("{when} 起陆续恢复（{names}）", { when: time, names: listSep(known) })
+        : t("{when} 恢复（{names}）", { when: time, names: listSep(known) }));
+    }
+    if (unknown.length) parts.push(reset ? t("重置时间未知（{names}）", { names: listSep(unknown) }) : t("重置时间未知"));
+    return parts.join(" · ");
+  }
   const tone = (ms, now) => { if (!ms) return "long"; const d = (ms - now) / DAY; return d <= 2 ? "urgent" : d <= 10 ? "soon" : ""; };
   const short = name => String(name).replace(/^CodeBuddy\s*/i, "").replace(/^个人版(?=.)/, "") || name;
   const lapse = p => t(p.resets ? "重置" : "作废");
@@ -607,13 +623,12 @@
     for (const [a, c] of unsigned.filter(([a]) => a.checkin.outcome !== "off")) items.push({ tone: c.tone === "urgent" ? "urgent" : "soon", text: t("{name}：{label}", { name: a.name, label: c.label }), aside: c.note, order: 1 });
     const spent = new Map();
     for (const a of rows) for (const l of (a.limits || []).filter(l => !l.queued)) {
-      const s = spent.get(l.model) || { names: [], resets: 0, last: 0 };
+      const s = spent.get(l.model) || { names: [], known: [], unknown: [], resets: [] };
       s.names.push(a.name);
-      if (l.resets) { s.resets = s.resets ? Math.min(s.resets, l.resets) : l.resets; s.last = Math.max(s.last, l.resets); }
+      if (l.resets) { s.known.push(a.name); s.resets.push(l.resets); } else s.unknown.push(a.name);
       spent.set(l.model, s);
     }
-    const recovers = s => !s.resets ? t("重置时间未知") : s.last > s.resets ? t("{when} 起陆续恢复", { when: left(s.resets, now) }) : t("{when} 恢复", { when: left(s.resets, now) });
-    for (const [model, s] of spent) items.push({ kind: "limit", tone: "soon", text: t("{model} 额度已用完（{names}）", { model, names: listSep(s.names) }), aside: recovers(s), title: t("这个模型的额度用完了，到点前可以换别的模型"), order: 2 });
+    for (const [model, s] of spent) items.push({ kind: "limit", tone: "soon", text: t("{model} 额度已用完（{names}）", { model, names: listSep(s.names) }), aside: limitRecovery(s.resets, s.known, s.unknown, now), title: t("这个模型的额度用完了，到点前可以换别的模型"), order: 2 });
     const queued = new Map();
     for (const a of rows) for (const l of (a.limits || []).filter(l => l.queued)) { const q = queued.get(l.model); if (q) { q.names.push(a.name); if (l.queued.at > q.at) Object.assign(q, l.queued); } else queued.set(l.model, { names: [a.name], ...l.queued }); }
     for (const [model, q] of queued) items.push({ kind: "limit", queued: true, tone: "soon", text: t("{model} 排队中（{names}）", { model, names: listSep(q.names) }), aside: t("预计 {when} 排到", { when: left(q.until, now) }), title: queueNote(q), order: 2.5 });
@@ -707,9 +722,9 @@
   function quotaCard(rows, now) {
     const models = new Map();
     for (const a of rows) for (const l of (a.limits || [])) {
-      const m = models.get(l.model) || { model: l.model, names: new Set(), resets: [], queued: [], limited: false };
+      const m = models.get(l.model) || { model: l.model, names: new Set(), resets: [], queued: [], known: new Set(), limited: new Set() };
       m.names.add(a.name);
-      if (l.queued) m.queued.push(l.queued); else if (l.resets) m.resets.push(l.resets); else m.limited = true;
+      if (l.queued) m.queued.push(l.queued); else if (l.resets) { m.resets.push(l.resets); m.known.add(a.name); } else m.limited.add(a.name);
       models.set(l.model, m);
     }
     const card = el("section", "wb-quota"), head = el("div", "wb-quota-head");
@@ -720,8 +735,10 @@
     summary.append(head, el("span", "wb-quota-toggle", models.size ? t("查看记录") : t("监测说明")), caret);
     details.append(summary);
     for (const m of models.values()) {
-      const row = el("div", "wb-quota-row"), q = m.queued[0], reset = m.resets.length ? Math.min(...m.resets) : 0;
-      row.append(el("span", "wb-quota-model", m.model), el("span", "wb-quota-desc", t("{names} · {state}", { names: listSep([...m.names]), state: t(q ? "排队中" : "额度已用完") })), el("span", "wb-quota-state", q ? t("第 {position} 位 · 预计 {when} 排到", { position: q.position, when: left(q.until, now) }) : reset ? t("{when} 恢复", { when: left(reset, now) }) : m.limited ? t("重置时间未知") : t("额度受限")));
+      const row = el("div", "wb-quota-row"), q = m.queued[0], states = [];
+      if (q) states.push(t("第 {position} 位 · 预计 {when} 排到", { position: q.position, when: left(q.until, now) }));
+      if (m.resets.length || m.limited.size) states.push(limitRecovery(m.resets, [...m.known], [...m.limited], now));
+      row.append(el("span", "wb-quota-model", m.model), el("span", "wb-quota-desc", t("{names} · {state}", { names: listSep([...m.names]), state: t(q ? "排队中" : "额度已用完") })), el("span", "wb-quota-state", states.join(" · ") || t("额度受限")));
       details.append(row);
     }
     details.append(el("p", "wb-sub", t("依据真实请求拒绝和 Magpie 路由日志记录；未发现异常不代表已探测所有模型。")));
@@ -2885,5 +2902,5 @@
     return { normalize, load(config) { values = normalize(config); paint(); }, redraw: paint, value: () => ({ ...values }) };
   }
 
-  globalThis.WBBoard = { refreshEditor, balanceStatus, showRecords, render, renderKey, when, showVersion, serviceStatus, boardPlaceholder, keepHeaderMenusInBounds, picker, zonePicker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges, navOrder, navigationOrderEditor };
+  globalThis.WBBoard = { refreshEditor, balanceStatus, showRecords, render, renderKey, when, showVersion, serviceStatus, boardPlaceholder, keepHeaderMenusInBounds, limitRecovery, picker, zonePicker, modelChoices, goTab, setMode, scheduleTimes, hasScheduleFields, settingsChanges, navOrder, navigationOrderEditor };
 })();

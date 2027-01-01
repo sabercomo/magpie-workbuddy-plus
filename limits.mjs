@@ -19,10 +19,13 @@
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 
-// The UTC offset a refusal spells out, in minutes: "UTC+8", "UTC+05:30",
-// "GMT-5". null when it spells out none, which is not the same as +08:00.
-function windowOffset(text) {
-  const m = /\b(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?\b/i.exec(String(text ?? ""));
+// The UTC offset a refusal spells out right after its reset stamp, in
+// minutes: "UTC+8", "UTC+05:30", "GMT-5". An offset elsewhere in the message
+// is not this stamp's, and a malformed one ("UTC+05:xx", "UTC+05:",
+// "UTC+05:300") is not read as UTC+05. null when none can be read, which is
+// not the same as +08:00.
+function windowOffset(rest) {
+  const m = /^(?:\s*[,，])?\s*(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::(\d{2}))?(?![\w:+-]|\.\d)/i.exec(String(rest ?? ""));
   if (!m) return null;
   const hours = Number(m[2]), minutes = Number(m[3] ?? 0);
   if (hours > 14 || minutes > 59 || hours * 60 + minutes > 14 * 60) return null;
@@ -31,14 +34,15 @@ function windowOffset(text) {
 }
 
 // The instant a refusal names, or null when it names none, names no UTC/GMT
-// offset, or names a date or time that doesn't exist. WorkBuddy AI says
-// "reset at …" and the China build "将在 … 重置", both with the same stamp.
+// offset right after the stamp, or names a date or time that doesn't exist.
+// WorkBuddy AI says "reset at …" and the China build "将在 … 重置", both with
+// the same stamp followed by the offset.
 export function parseReset(text) {
   const s = String(text ?? "");
   const at = /reset at (\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(s)
     || /将在\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(s);
   if (!at) return null;
-  const offset = windowOffset(s);
+  const offset = windowOffset(s.slice(at.index + at[0].length));
   if (offset === null) return null;
   const [y, mo, d, h, mi, se] = at.slice(1).map(Number);
   if (mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || se > 59) return null;

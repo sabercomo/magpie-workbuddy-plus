@@ -78,6 +78,18 @@ test("the status line says what is wrong when the service cannot be reached, and
   assert.equal(context.WBPLUS, undefined, "reading the status writes nothing");
 });
 
+test("model quota recovery keeps known and unknown-reset accounts apart", () => {
+  const context = vm.createContext({});
+  vm.runInContext(readFileSync(new URL("../page/board.js", import.meta.url), "utf8"), context);
+  const { limitRecovery } = context.WBBoard;
+  const now = new Date(2026, 11, 15, 12, 0, 0).getTime(), at = (hour) => new Date(2026, 11, 15, hour, 0, 0).getTime();
+  assert.equal(limitRecovery([at(13)], ["主号"], [], now), "今天 13:00 恢复");
+  assert.equal(limitRecovery([], [], ["主号"], now), "重置时间未知");
+  assert.equal(limitRecovery([at(13), at(14)], ["主号", "三号"], [], now), "今天 13:00 起陆续恢复");
+  assert.equal(limitRecovery([at(13)], ["主号"], ["备用号"], now), "今天 13:00 恢复（主号） · 重置时间未知（备用号）");
+  assert.equal(limitRecovery([at(13), at(14)], ["主号", "三号"], ["备用号"], now), "今天 13:00 起陆续恢复（主号、三号） · 重置时间未知（备用号）");
+});
+
 test("header menus stay inside the panel when the actions wrap or the panel narrows", () => {
   let resize, bounds = { left: 24, right: 600, width: 576 };
   const header = { getBoundingClientRect: () => bounds };
@@ -178,6 +190,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
     ledger: { gained: 110, used: 3, sources: [["每日签到", 100], ["猫猫旅行", 10]], entries: [{ at: Date.now() - 60_000, credit: 10, name: "CodeBuddy个人版国内运营裂变包", left: 0, source: "猫猫旅行" }, { at: Date.now() - 3600_000, credit: 100, name: "CodeBuddy个人版国内运营裂变包", left: 100, ends: Date.now() + 20 * 86400_000, source: "每日签到" }] } },
     { id: "cn:e", name: "企业号", enterprise: true, expires: 0, errors: {}, health: { state: "paused", failures: 0, lastSuccess: null, cooldownUntil: 0, next: null }, checkin: { outcome: "inactive" }, limits: [{ model: "kimi-k3.1-pro", queued: { position: 907, size: 908, at: Date.now() - 60_000, until: Date.now() + 3600_000 } }] },
     { id: "intl:x", name: "海外号", realm: "intl", expires: 0, errors: {}, health: { state: "failed", failures: 3, lastSuccess: new Date(Date.now() - 7200_000).toISOString(), cooldownUntil: Date.now() + 20_000, next: "21:01" }, travel: { state: "none" }, streak: { days: 2, active: false, makeupCards: 0 }, tasks: { claimed: 0, total: 1, open: [{ code: "first_chat", title: "完成一次对话", state: "manual" }] }, growth: { energy: 0, buddies: 0, draws: 0, rarity: {} }, checkin: { outcome: "closed" },
+      limits: [{ model: "glm-5.2", resets: Date.now() + 7200_000 }],
       ledger: { gained: 30, used: 0, sources: [["每日活跃奖励", 30]], entries: [{ at: Date.now() - 1000, credit: 30, name: "Bonus Pack", left: 30, source: "每日活跃奖励" }] } }],
     models: { at: Date.now(),
       ent: { account: "企业号", plan: { name: "企业", paid: true }, models: [
@@ -407,7 +420,9 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   }
   assert.ok(text(nodes.get("board")).indexOf("国内测试 个人 · 连登 8 天") < text(nodes.get("board")).indexOf("模型额度"));
   assert.match(text(nodes.get("board")), /模型额度[\s\S]*kimi-k3-1[\s\S]*国内测试[\s\S]*额度已用完[\s\S]*kimi-k3\.1-pro[\s\S]*企业号[\s\S]*排队中/);
-  assert.match(text(nodes.get("board")), /glm-5\.2[\s\S]*国内测试 · 额度已用完[\s\S]*重置时间未知/);
+  // glm-5.2 is limited without a reset on 国内测试 and has a known reset on 海外号:
+  // the quota card names both sides instead of letting one time speak for both.
+  assert.match(text(nodes.get("board")), /glm-5\.2[\s\S]*国内测试、海外号 · 额度已用完[\s\S]*(今天|明天) \d\d:\d\d 恢复（海外号） · 重置时间未知（国内测试）/);
   alertFooter.open = true;
   alertFooter.ontoggle();
   assert.match(text(alertSummary), /收起/);
@@ -519,6 +534,7 @@ test("panel runs selected accounts and saves deduplicated schedule times", async
   assert.equal(findNode(nodes.get("board"), n => n.className === "wb-reward-cards"), undefined, "Board stays read-only for task actions");
   assert.match(text(nodes.get("board")), /kimi-k3-1 额度已用完 (今天|明天) \d\d:\d\d 恢复[\s\S]*kimi-k3.1-pro 排队中 第 907 位 · 预计 (今天|明天) \d\d:\d\d/);
   assert.match(text(nodes.get("board")), /glm-5\.2 额度已用完 重置时间未知/);
+  assert.match(text(nodes.get("board")), /glm-5\.2 额度已用完 (今天|明天) \d\d:\d\d 恢复/);
   assert.match(text(nodes.get("board")), /模型额度[\s\S]*kimi-k3-1[\s\S]*国内测试 · 额度已用完[\s\S]*kimi-k3\.1-pro[\s\S]*企业号 · 排队中[\s\S]*第 907 位/);
   assert.doesNotMatch(text(nodes.get("board")), /24 小时额度/);
   assert.match(text(nodes.get("board")), /积分流水 · 近 7 天 获得 \+110 · 用掉 3[\s\S]*每日签到 \+100 · 猫猫旅行 \+10[\s\S]*\+10 猫猫旅行 已用完[\s\S]*\+100 每日签到 余 100 · \d\d\/\d\d 作废/);

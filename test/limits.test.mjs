@@ -33,6 +33,24 @@ test("a 6004 reply's reset time is read in the UTC/GMT offset it names, never gu
   assert.equal(parseReset("your usage will reset at 2026-01-01 10:60:00 UTC+8"), null);
 });
 
+test("a reset's offset is bound to its stamp and malformed offsets are not partially read", () => {
+  // Another timezone earlier in the message is not this stamp's offset.
+  assert.equal(parseReset("Your local timezone is UTC-5. Your usage will reset at 2026-12-15 09:00:00 UTC+8."), Date.parse("2026-12-15T01:00:00Z"));
+  assert.equal(parseReset("Your local timezone is UTC+8. Your usage will reset at 2026-12-15 09:00:00."), null);
+  // An offset elsewhere in the message does not place the stamp either.
+  assert.equal(parseReset("your usage will reset at 2026-12-15 09:00:00. Check UTC+8 for details."), null);
+  // Malformed offsets are not partially matched as UTC+05.
+  for (const offset of ["UTC+05:xx", "UTC+05:", "UTC+05:300", "UTC+05:30:00", "UTC+05:3", "UTC+05:30x", "UTC+8.5", "UTC+05:30-5", "UTC+123", "UTC+0530"]) {
+    assert.equal(parseReset(`your usage will reset at 2026-12-15 14:30:00 ${offset}`), null, `English ${offset}`);
+    assert.equal(parseReset(`将在 2026-12-15 14:30:00 ${offset} 重置`), null, `Chinese ${offset}`);
+  }
+  // Comma-separated and real China/WorkBuddy AI wording still parse.
+  assert.equal(parseReset("your usage will reset at 2026-12-15 14:30:00, UTC+05:30"), Date.parse("2026-12-15T09:00:00Z"));
+  assert.equal(parseReset("将在 2026-12-15 14:30:00，UTC+05:30 重置"), Date.parse("2026-12-15T09:00:00Z"));
+  assert.equal(parseReset("您的使用量已超出频率限制，将在 2026-11-09 00:14:03 UTC+8 重置，您也可以切换其他模型继续使用。"), Date.parse("2026-11-08T16:14:03Z"));
+  assert.equal(parseReset("Too many requests, your usage will reset at 2026-09-19 18:29:03 UTC+8."), Date.parse("2026-09-19T10:29:03Z"));
+});
+
 test("a real refusal is recorded: 6004 keeps the reset the vendor named, 6020 its queue, a plain 429 nothing", () => {
   const now = Date.parse("2026-11-09T06:15:00Z"), memory = {};
   assert.equal(note(memory, "kimi-k3-1", { code: 6004, msg: "您的使用量已超出频率限制，将在 2026-11-09 00:14:03 UTC+8 重置" }, now), true);
