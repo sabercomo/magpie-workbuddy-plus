@@ -6,44 +6,108 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkBuddyClient, RateLimited } from "../client.mjs";
 import { limits, note, forget, parseReset, routingRefusals } from "../limits.mjs";
-import { routingLimits } from "../runner.mjs";
+import { Runner, routingLimits } from "../runner.mjs";
 
 const HOUR = 3600_000, DAY = 24 * HOUR;
 
-test("a 6004 reply's reset time is read in its own UTC offset, China's and WorkBuddy AI's wording alike", () => {
+test("a 6004 reply's reset time is read in the UTC/GMT offset it names, never guessed", () => {
   assert.equal(parseReset("您的使用量已超出频率限制，将在 2026-11-09 00:14:03 UTC+8 重置，您也可以切换其他模型继续使用。"), Date.parse("2026-11-08T16:14:03Z"));
   assert.equal(parseReset("Too many requests, your usage will reset at 2026-09-19 18:29:03 UTC+8."), Date.parse("2026-09-19T10:29:03Z"));
   assert.equal(parseReset("usage will reset at 2026-09-19 10:29:03 UTC+0"), Date.parse("2026-09-19T10:29:03Z"));
-  assert.equal(parseReset("将在 2026-11-09 00:14:03 重置"), Date.parse("2026-11-08T16:14:03Z"));
+  assert.equal(parseReset("your usage will reset at 2026-12-15 14:30:00 UTC+05:30"), Date.parse("2026-12-15T09:00:00Z"));
+  assert.equal(parseReset("将在 2026-12-15 14:30:00 UTC+05:30 重置"), Date.parse("2026-12-15T09:00:00Z"));
+  assert.equal(parseReset("your usage will reset at 2026-12-15 09:00:00 GMT-5"), Date.parse("2026-12-15T14:00:00Z"));
+  assert.equal(parseReset("将在 2026-12-15 09:00:00 GMT-5 重置"), Date.parse("2026-12-15T14:00:00Z"));
+  assert.equal(parseReset("your usage will reset at 2026-12-15 09:00:00 GMT+8"), Date.parse("2026-12-15T01:00:00Z"));
+  assert.equal(parseReset("your usage will reset at 2026-12-15 14:30:00, UTC+05:30"), Date.parse("2026-12-15T09:00:00Z"));
+  // No offset is not +08:00: an unplaced stamp is not taken as a reset.
+  assert.equal(parseReset("将在 2026-11-09 00:14:03 重置"), null);
+  assert.equal(parseReset("your usage will reset at 2026-09-19 18:29:03"), null);
   assert.equal(parseReset("rate limited"), null);
+  assert.equal(parseReset("将在 2026-11-09 00:14:03 UTC+15 重置"), null);
+  assert.equal(parseReset("your usage will reset at 2026-11-09 00:14:03 UTC+05:60"), null);
+  // Invalid calendar dates and clock times are not a reset.
+  assert.equal(parseReset("your usage will reset at 2026-02-30 10:00:00 UTC+8"), null);
+  assert.equal(parseReset("your usage will reset at 2026-13-01 10:00:00 UTC+8"), null);
+  assert.equal(parseReset("your usage will reset at 2026-01-01 24:00:00 UTC+8"), null);
+  assert.equal(parseReset("your usage will reset at 2026-01-01 10:60:00 UTC+8"), null);
 });
 
-test("a real refusal is recorded: 6004 keeps its reset, 6020 its queue, a plain 429 nothing", () => {
+test("a reset's offset is bound to its stamp and malformed offsets are not partially read", () => {
+  // Another timezone earlier in the message is not this stamp's offset.
+  assert.equal(parseReset("Your local timezone is UTC-5. Your usage will reset at 2026-12-15 09:00:00 UTC+8."), Date.parse("2026-12-15T01:00:00Z"));
+  assert.equal(parseReset("Your local timezone is UTC+8. Your usage will reset at 2026-12-15 09:00:00."), null);
+  // An offset elsewhere in the message does not place the stamp either.
+  assert.equal(parseReset("your usage will reset at 2026-12-15 09:00:00. Check UTC+8 for details."), null);
+  // Malformed offsets are not partially matched as UTC+05.
+  for (const offset of ["UTC+05:xx", "UTC+05:", "UTC+05:300", "UTC+05:30:00", "UTC+05:3", "UTC+05:30x", "UTC+8.5", "UTC+05:30-5", "UTC+123", "UTC+0530"]) {
+    assert.equal(parseReset(`your usage will reset at 2026-12-15 14:30:00 ${offset}`), null, `English ${offset}`);
+    assert.equal(parseReset(`将在 2026-12-15 14:30:00 ${offset} 重置`), null, `Chinese ${offset}`);
+  }
+  // Comma-separated and real China/WorkBuddy AI wording still parse.
+  assert.equal(parseReset("your usage will reset at 2026-12-15 14:30:00, UTC+05:30"), Date.parse("2026-12-15T09:00:00Z"));
+  assert.equal(parseReset("将在 2026-12-15 14:30:00，UTC+05:30 重置"), Date.parse("2026-12-15T09:00:00Z"));
+  assert.equal(parseReset("您的使用量已超出频率限制，将在 2026-11-09 00:14:03 UTC+8 重置，您也可以切换其他模型继续使用。"), Date.parse("2026-11-08T16:14:03Z"));
+  assert.equal(parseReset("Too many requests, your usage will reset at 2026-09-19 18:29:03 UTC+8."), Date.parse("2026-09-19T10:29:03Z"));
+});
+
+test("a real refusal is recorded: 6004 keeps the reset the vendor named, 6020 its queue, a plain 429 nothing", () => {
   const now = Date.parse("2026-11-09T06:15:00Z"), memory = {};
   assert.equal(note(memory, "kimi-k3-1", { code: 6004, msg: "您的使用量已超出频率限制，将在 2026-11-09 00:14:03 UTC+8 重置" }, now), true);
   assert.deepEqual(memory["kimi-k3-1"], { checked: now, resets: Date.parse("2026-11-08T16:14:03Z") });
+  // Kimi K3.2 Flash's 5-hour window and DeepSeek's 24-hour one keep the
+  // reset each body names, not a fixed 24 hours.
+  const kimi = now + 5 * HOUR, deepseek = now + DAY;
+  const said = ms => `${new Date(ms + 8 * HOUR).toISOString().slice(0, 19).replace("T", " ")} UTC+8`;
+  assert.equal(note(memory, "kimi-k3.2-flash", { code: 6004, msg: `your usage will reset at ${said(kimi)}` }, now), true);
+  assert.deepEqual(memory["kimi-k3.2-flash"], { checked: now, resets: kimi });
+  assert.equal(note(memory, "deepseek-v4.1-flash", { code: 6004, msg: `your usage will reset at ${said(deepseek)}` }, now), true);
+  assert.deepEqual(memory["deepseek-v4.1-flash"], { checked: now, resets: deepseek });
+  assert.deepEqual(limits(memory, now), [
+    { model: "kimi-k3.2-flash", resets: kimi },
+    { model: "deepseek-v4.1-flash", resets: deepseek }
+  ]);
+  // A 6004 with no readable reset (or no offset) is recorded as limited
+  // without inventing a 24-hour reset; a later real success clears it.
+  assert.equal(note(memory, "glm-5.2", { code: 6004, msg: "您的使用量已超出频率限制，将在 2026-11-09 00:14:03 重置" }, now), true);
+  assert.deepEqual(memory["glm-5.2"], { checked: now, limited: true });
+  assert.deepEqual(limits(memory, now).filter(l => l.limited), [{ model: "glm-5.2", limited: true }]);
+  forget(memory, "glm-5.2");
+  assert.equal(memory["glm-5.2"], undefined);
+  // An invalid date is no reset either; a later refusal without a time
+  // keeps a reset that is still known to be ahead.
+  assert.equal(note(memory, "glm-5.2", { code: 6004, msg: "your usage will reset at 2026-02-30 10:00:00 UTC+8" }, now), true);
+  assert.deepEqual(memory["glm-5.2"], { checked: now, limited: true });
+  note(memory, "glm-5.2", { code: 6004, msg: "your usage will reset at 2026-12-15 14:30:00 UTC+05:30" }, now);
+  assert.equal(note(memory, "glm-5.2", { code: 6004, msg: "额度已用完" }, now + 1000), true);
+  assert.deepEqual(memory["glm-5.2"], { checked: now + 1000, resets: Date.parse("2026-12-15T09:00:00Z") });
+  forget(memory, "glm-5.2");
   assert.equal(note(memory, "kimi-k3.1-pro", { code: 6020, msg: "queue.waiting.title", data: { queue_position: 907, queue_size: "999+", estimated_wait: 4535 } }, now), true);
   assert.deepEqual(memory["kimi-k3.1-pro"], { checked: now, queued: { position: 907, size: "999+", wait: 4535_000 } });
   // A plain 429 is rate limiting on the request, not the model's allowance.
   assert.equal(note(memory, "glm-5.3", { code: 1, msg: "slow down" }, now), false);
   assert.equal(memory["glm-5.3"], undefined);
   assert.equal(note(memory, "glm-5.3", null, now), false);
-  forget(memory, "kimi-k3-1");
-  assert.equal(memory["kimi-k3-1"], undefined);
 });
 
-test("the board lists a spent model and then a queued one, dropping each once its time is up", () => {
+test("the board lists spent, unknown-reset limited and queued models, dropping each once its time is up", () => {
   const now = Date.parse("2026-11-09T06:15:00Z"), memory = {};
   note(memory, "kimi-k3-1", { code: 6004, msg: "将在 2026-11-09 19:15:00 UTC+8 重置" }, now);
+  note(memory, "glm-5.2", { code: 6004, msg: "额度已用完" }, now);
   note(memory, "kimi-k3.1-pro", { code: 6020, msg: "queue.waiting.title", data: { queue_position: 3, queue_size: 40, estimated_wait: 30 } }, now);
   assert.deepEqual(limits(memory, now), [
     { model: "kimi-k3-1", resets: now + 5 * HOUR },
+    { model: "glm-5.2", limited: true },
     { model: "kimi-k3.1-pro", queued: { position: 3, size: 40, at: now, until: now + 10 * 60_000 } }
   ]);
-  // A short queue stays listed for at least ten minutes.
+  // A short queue stays listed for at least ten minutes; a limited model
+  // stays until a real success clears it, not for a made-up 24 hours.
   assert.deepEqual(limits(memory, now + 9 * 60_000).at(-1), { model: "kimi-k3.1-pro", queued: { position: 3, size: 40, at: now, until: now + 10 * 60_000 } });
-  assert.deepEqual(limits(memory, now + 11 * 60_000), [{ model: "kimi-k3-1", resets: now + 5 * HOUR }]);
+  assert.deepEqual(limits(memory, now + 11 * 60_000), [{ model: "kimi-k3-1", resets: now + 5 * HOUR }, { model: "glm-5.2", limited: true }]);
   // Past its reset the model is gone; the empty entry is dropped too.
+  assert.deepEqual(limits(memory, now + 6 * HOUR), [{ model: "glm-5.2", limited: true }]);
+  assert.deepEqual(Object.keys(memory), ["glm-5.2"]);
+  forget(memory, "glm-5.2");
   assert.deepEqual(limits(memory, now + 6 * HOUR), []);
   assert.deepEqual(memory, {});
 });
@@ -58,6 +122,22 @@ test("a real chat refused with 6004 is recorded by the client; a later success c
   reply = () => Response.json({ code: 0, data: { ok: true } });
   assert.deepEqual(await client.request("/v2/chat/completions", { body: { model: "glm-5.2" } }), { ok: true });
   assert.deepEqual(memory, {});
+  reply = () => Response.json({ code: 6004, msg: "您的使用量已超出频率限制" }, { status: 429 });
+  await assert.rejects(client.request("/v2/chat/completions", { body: { model: "glm-5.2" } }), RateLimited);
+  assert.deepEqual(memory["glm-5.2"], { checked: memory["glm-5.2"].checked, limited: true });
+  reply = () => Response.json({ code: 0, data: { ok: true } });
+  assert.deepEqual(await client.request("/v2/chat/completions", { body: { model: "glm-5.2" } }), { ok: true });
+  assert.deepEqual(memory, {});
+});
+
+test("a 6004 with no readable reset still marks the account's model quota as used up", () => {
+  const runner = {
+    state: { jobs: [], limits: { "cn:u1": { "glm-5.2": { checked: 1000, limited: true } } } },
+    networkPause: () => null
+  };
+  const account = { id: "cn:u1", realm: "cn", expires: 0 };
+  const health = Runner.prototype.accountHealth.call(runner, account, { disabledAccounts: [], pausedAccounts: [] }, "2026-12-15", { slots: [] }, 2000);
+  assert.equal(health.state, "quota");
 });
 
 test("Magpie's routing trace names the account and model a quota refusal rests", () => {
@@ -77,6 +157,44 @@ test("Magpie's routing trace names the account and model a quota refusal rests",
   ]);
 });
 
+test("routing refusals take only the vendor's own reset and leave guessed or derived rests alone", () => {
+  const event = {
+    time: "2026-12-15T10:00:00+08:00",
+    provider: "workbuddy-ai",
+    order: [{ id: "workbuddy-ai", who: "Mercury" }, { id: "workbuddy-ai@💤", who: "💤" }],
+    tries: [
+      // Kimi K3.2 Flash's 5-hour window, named by the vendor.
+      { id: "workbuddy-ai", model: "kimi-k3.2-flash", status: 429, start: "2026-12-15T10:00:00+08:00", rest: { why: "quota", by: "resets", until: "2026-12-15T15:00:00+08:00", key: "workbuddy-ai@mercury/kimi-k3.2-flash" } },
+      // A rest Magpie derived from a window estimate, not the vendor's word.
+      { id: "workbuddy-ai", model: "deepseek-v4.1-flash", status: 429, start: "2026-12-15T10:01:00+08:00", rest: { why: "quota", by: "window", until: "2026-12-15T12:00:00+08:00", key: "workbuddy-ai@mercury/deepseek-v4.1-flash" } },
+      // A guessed rest with no time from the vendor.
+      { id: "workbuddy-ai", model: "deepseek-v4.1-flash", status: 429, start: "2026-12-15T10:02:00+08:00", rest: { why: "quota", by: "quota", until: "2026-12-15T10:32:00+08:00", key: "workbuddy-ai@mercury/deepseek-v4.1-flash" } },
+      // The order and rest.key name different accounts: not guessed onto one.
+      { id: "workbuddy-ai", model: "kimi-k3.2-flash", status: 429, start: "2026-12-15T10:03:00+08:00", rest: { why: "quota", by: "resets", until: "2026-12-15T15:03:00+08:00", key: "workbuddy-ai@other/kimi-k3.2-flash" } },
+      { id: "workbuddy-ai", model: "kimi-k3.2-flash", status: 200, start: "2026-12-15T10:04:00+08:00" }
+    ]
+  };
+  assert.deepEqual(routingRefusals(event), [
+    { provider: "workbuddy-ai", account: "Mercury", model: "kimi-k3.2-flash", until: Date.parse("2026-12-15T15:00:00+08:00"), at: Date.parse("2026-12-15T10:00:00+08:00") },
+    { provider: "workbuddy-ai", account: "Mercury", model: "kimi-k3.2-flash", ok: true, at: Date.parse("2026-12-15T10:04:00+08:00") }
+  ]);
+});
+
+test("routing refusals ignore another provider's key and resolve an ambiguous order by its key alone", () => {
+  const event = {
+    time: "2026-12-15T10:00:00+08:00",
+    provider: "workbuddy-ai",
+    order: [{ id: "dup", who: "One" }, { id: "dup", who: "Two" }],
+    tries: [
+      { id: "workbuddy", model: "glm-5.2", status: 429, start: "2026-12-15T10:00:00+08:00", rest: { why: "quota", by: "resets", until: "2026-12-15T11:00:00+08:00", key: "workbuddy@mercury/glm-5.2" } },
+      { id: "dup", model: "glm-5.2", status: 429, start: "2026-12-15T10:01:00+08:00", rest: { why: "quota", by: "resets", until: "2026-12-15T11:01:00+08:00", key: "workbuddy-ai@mercury/glm-5.2" } }
+    ]
+  };
+  assert.deepEqual(routingRefusals(event), [
+    { provider: "workbuddy-ai", account: "mercury", model: "glm-5.2", until: Date.parse("2026-12-15T11:01:00+08:00"), at: Date.parse("2026-12-15T10:01:00+08:00") }
+  ]);
+});
+
 test("routing limits are read per account from today's and yesterday's traces", () => {
   const dir = mkdtempSync(join(tmpdir(), "wb-routing-"));
   const routing = join(dir, "routing");
@@ -86,8 +204,8 @@ test("routing limits are read per account from today's and yesterday's traces", 
     provider: "workbuddy",
     order: [{ id: "workbuddy", who: "Mercury" }, { id: "workbuddy@💤", who: "💤" }],
     tries: [
-      { id: "workbuddy", model: "kimi-k3-1", status: 429, start: "2026-11-14T00:39:32.107661+08:00", rest: { why: "quota", until: "2026-11-14T05:16:39+08:00", key: "workbuddy@mercury/kimi-k3-1" } },
-      { id: "workbuddy@💤", model: "kimi-k3-1", status: 429, start: "2026-11-14T00:57:41.819008+08:00", rest: { why: "quota", until: "2026-11-14T05:07:04+08:00", key: "workbuddy@💤/kimi-k3-1" } }
+      { id: "workbuddy", model: "kimi-k3-1", status: 429, start: "2026-11-14T00:39:32.107661+08:00", rest: { why: "quota", by: "resets", until: "2026-11-14T05:16:39+08:00", key: "workbuddy@mercury/kimi-k3-1" } },
+      { id: "workbuddy@💤", model: "kimi-k3-1", status: 429, start: "2026-11-14T00:57:41.819008+08:00", rest: { why: "quota", by: "resets", until: "2026-11-14T05:07:04+08:00", key: "workbuddy@💤/kimi-k3-1" } }
     ]
   };
   writeFileSync(join(routing, "2026-11-14.jsonl"), `${JSON.stringify(event)}\n`);
@@ -110,7 +228,7 @@ test("routingLimits caches unchanged trace files and refreshes on edit or remova
   const list = [{ id: "cn:m", name: "Mercury", realm: "cn" }];
   const make = (model, time) => JSON.stringify({
     time, provider: "workbuddy", order: [{ id: "workbuddy", who: "Mercury" }],
-    tries: [{ id: "workbuddy", model, status: 429, start: time, rest: { why: "quota", until: "2026-11-14T05:00:00+08:00", key: `workbuddy@mercury/${model}` } }]
+    tries: [{ id: "workbuddy", model, status: 429, start: time, rest: { why: "quota", by: "resets", until: "2026-11-14T05:00:00+08:00", key: `workbuddy@mercury/${model}` } }]
   });
   const todayFile = join(routing, "2026-11-14.jsonl");
   const prevFile = join(routing, "2026-11-13.jsonl.gz");

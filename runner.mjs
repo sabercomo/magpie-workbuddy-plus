@@ -404,7 +404,7 @@ export class Runner {
     const expires = account.expires;
     const state = config.disabledAccounts.includes(account.id) ? "disabled" : config.pausedAccounts.includes(account.id) ? "paused"
       : expires && expires <= now ? "expired" : this.state.restricted?.[account.id]?.day === day ? "restricted"
-      : limited ? "limited" : Object.values(limits).some(l => l.resets > now) ? "quota" : failures >= 3 ? "failed" : failures ? "attention" : "normal";
+      : limited ? "limited" : Object.values(limits).some(l => l.resets > now || l.limited) ? "quota" : failures >= 3 ? "failed" : failures ? "attention" : "normal";
     const active = this.state.jobs.flatMap(j => j.queue || []).find(r => r.account === account.id && r.status === "running");
     const next = today.slots.find(s => s.kind.startsWith("intl-") === (account.realm === "intl") && s.status === "upcoming" && !s.paused);
     const pause = this.networkPause(config, account.realm, now);
